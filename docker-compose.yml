@@ -1,0 +1,16 @@
+services:
+  glazion-postgres:
+    image: postgres:16-alpine
+    container_name: glazion-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: glazion
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - glazion-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  glazion-postgres-data:
