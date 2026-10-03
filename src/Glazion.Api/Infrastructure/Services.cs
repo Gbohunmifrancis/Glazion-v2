@@ -31,6 +31,29 @@ public sealed class SessionOptions
     public int LifetimeHours { get; set; } = 24;
 }
 
+public sealed class IngestionOptions
+{
+    public string QualityPolicyVersion { get; set; } = "quality-policy-v1";
+    public int MinWidth { get; set; } = 1200;
+    public int MinHeight { get; set; } = 1200;
+    /// <summary>Decompression-bomb guard: width × height above this fails validation before any decoder sees the bytes.</summary>
+    public long MaxPixels { get; set; } = 80_000_000;
+    public int HeaderBufferBytes { get; set; } = 1024 * 1024;
+    public string[] AllowedTileVariants { get; set; } = ["white", "off_white", "pink"];
+    public string[] AllowedAtmospheres { get; set; } = ["oxidation", "reduction", "neutral"];
+    public int MaxImportRecordsPerRequest { get; set; } = 200;
+    public int ImportHeadConcurrency { get; set; } = 8;
+}
+
+public sealed class WorkerOptions
+{
+    public bool Enabled { get; set; } = true;
+    public int Concurrency { get; set; } = 4;
+    public int PollIntervalSeconds { get; set; } = 2;
+    public int LeaseSeconds { get; set; } = 300;
+    public int RetryBaseSeconds { get; set; } = 10;
+}
+
 public interface IPasswordService
 {
     string Hash(string password);
@@ -77,13 +100,18 @@ public sealed record StoredObject(long Size, string? ETag, string? ContentType);
 
 public interface IR2ObjectStorage
 {
-    Task<PresignedUpload> CreatePutUrlAsync(string objectKey, string contentType, CancellationToken cancellationToken);
+    /// <summary>Signs a PUT for exactly one key and content type. Metadata keys are bare names (e.g. "upload-id"); the x-amz-meta- prefix is added and the header becomes part of the signature, so the client must send it.</summary>
+    Task<PresignedUpload> CreatePutUrlAsync(string objectKey, string contentType, IReadOnlyDictionary<string, string>? metadata, CancellationToken cancellationToken);
     Task<Uri> CreateGetUrlAsync(string objectKey, CancellationToken cancellationToken);
     Task<StoredObject?> HeadAsync(string objectKey, CancellationToken cancellationToken);
+    Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken);
+    Task CopyAsync(string sourceKey, string destinationKey, CancellationToken cancellationToken);
+    Task DeleteAsync(string objectKey, CancellationToken cancellationToken);
 }
 
 public sealed class R2ObjectStorage : IR2ObjectStorage
 {
+    private const string MetadataPrefix = "x-amz-meta-";
     private readonly IAmazonS3 _client;
     private readonly R2Options _options;
 
@@ -93,7 +121,7 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
         _options = options.Value;
     }
 
-    public Task<PresignedUpload> CreatePutUrlAsync(string objectKey, string contentType, CancellationToken cancellationToken)
+    public Task<PresignedUpload> CreatePutUrlAsync(string objectKey, string contentType, IReadOnlyDictionary<string, string>? metadata, CancellationToken cancellationToken)
     {
         EnsureConfigured();
         var expires = DateTime.UtcNow.AddMinutes(_options.PresignedUploadMinutes);
@@ -103,10 +131,21 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
             Key = objectKey,
             Verb = HttpVerb.PUT,
             Expires = expires,
-            ContentType = contentType
+            ContentType = contentType,
+            Protocol = PresignProtocol
         };
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["Content-Type"] = contentType };
+        if (metadata is not null)
+        {
+            foreach (var (key, value) in metadata)
+            {
+                var bare = key.StartsWith(MetadataPrefix, StringComparison.OrdinalIgnoreCase) ? key[MetadataPrefix.Length..] : key;
+                request.Metadata[bare] = value;
+                headers[MetadataPrefix + bare] = value;
+            }
+        }
         var url = _client.GetPreSignedURL(request);
-        return Task.FromResult(new PresignedUpload(url, objectKey, new DateTimeOffset(expires), new Dictionary<string, string> { ["Content-Type"] = contentType }));
+        return Task.FromResult(new PresignedUpload(url, objectKey, new DateTimeOffset(expires), headers));
     }
 
     public Task<Uri> CreateGetUrlAsync(string objectKey, CancellationToken cancellationToken)
@@ -117,7 +156,8 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
             BucketName = _options.Bucket,
             Key = objectKey,
             Verb = HttpVerb.GET,
-            Expires = DateTime.UtcNow.AddMinutes(_options.PresignedReadMinutes)
+            Expires = DateTime.UtcNow.AddMinutes(_options.PresignedReadMinutes),
+            Protocol = PresignProtocol
         };
         return Task.FromResult(new Uri(_client.GetPreSignedURL(request)));
     }
@@ -135,6 +175,28 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
             return null;
         }
     }
+
+    public async Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        var response = await _client.GetObjectAsync(new GetObjectRequest { BucketName = _options.Bucket, Key = objectKey }, cancellationToken);
+        return response.ResponseStream;
+    }
+
+    public async Task CopyAsync(string sourceKey, string destinationKey, CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        await _client.CopyObjectAsync(new CopyObjectRequest { SourceBucket = _options.Bucket, SourceKey = sourceKey, DestinationBucket = _options.Bucket, DestinationKey = destinationKey }, cancellationToken);
+    }
+
+    public async Task DeleteAsync(string objectKey, CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        await _client.DeleteObjectAsync(new DeleteObjectRequest { BucketName = _options.Bucket, Key = objectKey }, cancellationToken);
+    }
+
+    /// <summary>Cloudflare R2 is always HTTPS; plain HTTP is only honoured for a local S3 emulator configured with an http:// service URL.</summary>
+    private Protocol PresignProtocol => _options.ServiceUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ? Protocol.HTTP : Protocol.HTTPS;
 
     private void EnsureConfigured()
     {

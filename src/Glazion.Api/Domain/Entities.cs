@@ -2,6 +2,15 @@ namespace Glazion.Api.Domain;
 
 public enum UserRole { Admin, User }
 public enum UploadStatus { Created, AwaitingUpload, Uploaded, Validating, NeedsReview, Approved, Rejected, Failed, Cancelled }
+public enum RecipeSourceType { Manual, Imported }
+public enum ImageSourceType { UserUpload, Import }
+public enum QualityStatus { Pending, Passed, NeedsReview, Failed }
+public enum ApprovalStatus { Pending, Approved, Rejected, Superseded }
+public enum ChemistryStatus { Missing, Pending, Linked, Invalid }
+public enum ImportBatchStatus { Open, Closed }
+public enum ImportRecordStatus { Registered, Uploaded, Validated, NeedsReview, Failed }
+public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
+public enum RecipeImageRelationship { TestTile, Reference, Variant }
 
 public sealed class AppUser
 {
@@ -47,10 +56,15 @@ public sealed class Recipe
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
     public string RecipeJson { get; set; } = "{}";
+    public RecipeSourceType SourceType { get; set; } = RecipeSourceType.Manual;
+    /// <summary>Provenance pointer for imported recipes, e.g. "{batchId}:{externalRecordId}". Never user-facing.</summary>
+    public string? SourceReference { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<CodeRecipe> Codes { get; set; } = new List<CodeRecipe>();
+    public ICollection<RecipeCalculationResult> CalculationResults { get; set; } = new List<RecipeCalculationResult>();
+    public ICollection<RecipeImage> Images { get; set; } = new List<RecipeImage>();
 }
 
 public sealed class CodeRecipe
@@ -82,4 +96,154 @@ public sealed class Upload
     public DateTimeOffset? UploadedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
+    public ImageAsset? ImageAsset { get; set; }
+}
+
+/// <summary>
+/// Immutable UMF/chemistry snapshot for a recipe. A new calculation (different profile, versions, or inputs)
+/// always produces a new row; rows are never updated in place so an indexed image can pin exactly what it used.
+/// </summary>
+public sealed class RecipeCalculationResult
+{
+    public Guid Id { get; set; }
+    public Guid RecipeId { get; set; }
+    public Recipe Recipe { get; set; } = null!;
+    public string CalculationProfile { get; set; } = string.Empty;
+    public string CalculationVersion { get; set; } = string.Empty;
+    public string MaterialAnalysisVersion { get; set; } = string.Empty;
+    public string ChemistrySchemaVersion { get; set; } = string.Empty;
+    /// <summary>SHA-256 of the canonical input. Same input + same versions = same hash.</summary>
+    public string InputHash { get; set; } = string.Empty;
+    public string OxideWeightPercentJson { get; set; } = "{}";
+    public string RawMolesJson { get; set; } = "{}";
+    public decimal FluxTotal { get; set; }
+    public string UmfJson { get; set; } = "{}";
+    public string OxideGroupsJson { get; set; } = "{}";
+    public string RatiosJson { get; set; } = "{}";
+    public string WarningsJson { get; set; } = "[]";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class RecipeImage
+{
+    public Guid RecipeId { get; set; }
+    public Recipe Recipe { get; set; } = null!;
+    public Guid ImageId { get; set; }
+    public ImageAsset Image { get; set; } = null!;
+    public RecipeImageRelationship RelationshipType { get; set; } = RecipeImageRelationship.TestTile;
+    public bool Verified { get; set; }
+    public Guid? CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
+/// The canonical image identity. Everything downstream (labels, vectors, search results, feedback) references Id.
+/// Exactly one of UploadId / ImportRecordId is set.
+/// </summary>
+public sealed class ImageAsset
+{
+    public Guid Id { get; set; }
+    public ImageSourceType SourceType { get; set; }
+    public Guid? UploadId { get; set; }
+    public Upload? Upload { get; set; }
+    public Guid? ImportRecordId { get; set; }
+    public ImportRecord? ImportRecord { get; set; }
+    public Guid? OwnerUserId { get; set; }
+    public string TileVariantKey { get; set; } = "white";
+    public string OriginalKey { get; set; } = string.Empty;
+    public string? DisplayKey { get; set; }
+    public string? ThumbnailKey { get; set; }
+    public string DeclaredContentType { get; set; } = string.Empty;
+    public long DeclaredSizeBytes { get; set; }
+    public string? DeclaredSha256 { get; set; }
+    public string? Format { get; set; }
+    public int? Width { get; set; }
+    public int? Height { get; set; }
+    public long? SizeBytes { get; set; }
+    public string? Sha256 { get; set; }
+    public string? ETag { get; set; }
+    public QualityStatus QualityStatus { get; set; } = QualityStatus.Pending;
+    public string QualityReasonsJson { get; set; } = "[]";
+    public string? QualityPolicyVersion { get; set; }
+    public ApprovalStatus ApprovalStatus { get; set; } = ApprovalStatus.Pending;
+    public DateTimeOffset? ApprovedAt { get; set; }
+    public Guid? ApprovedBy { get; set; }
+    public ChemistryStatus ChemistryStatus { get; set; } = ChemistryStatus.Missing;
+    public Guid? CalculationResultId { get; set; }
+    public RecipeCalculationResult? CalculationResult { get; set; }
+    public Guid? DuplicateOfImageId { get; set; }
+    public decimal? ConeMin { get; set; }
+    public decimal? ConeMax { get; set; }
+    public string? Atmosphere { get; set; }
+    /// <summary>Controlled labels supplied at ingestion (colourFamily, surface, opacity...). Proposed, not approved, until review.</summary>
+    public string LabelsJson { get; set; } = "{}";
+    /// <summary>Increments on every label/recipe/approval change. Indexing supersedes an old vector only after a newer SourceVersion is live.</summary>
+    public long SourceVersion { get; set; } = 1;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ValidatedAt { get; set; }
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
+    public ICollection<RecipeImage> Recipes { get; set; } = new List<RecipeImage>();
+}
+
+public sealed class ImportBatch
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string SourceLabel { get; set; } = "curated_dataset";
+    public string DefaultTileVariantKey { get; set; } = "white";
+    /// <summary>When true the worker approves images that pass validation cleanly. Never approves NeedsReview. Default false (explicit policy per batch).</summary>
+    public bool AutoApprove { get; set; }
+    public ImportBatchStatus Status { get; set; } = ImportBatchStatus.Open;
+    public Guid CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? ClosedAt { get; set; }
+    public ICollection<ImportRecord> Records { get; set; } = new List<ImportRecord>();
+}
+
+public sealed class ImportRecord
+{
+    public Guid Id { get; set; }
+    public Guid BatchId { get; set; }
+    public ImportBatch Batch { get; set; } = null!;
+    public string ExternalRecordId { get; set; } = string.Empty;
+    public string ObjectKey { get; set; } = string.Empty;
+    public string FileName { get; set; } = string.Empty;
+    public string DeclaredContentType { get; set; } = string.Empty;
+    public long DeclaredSizeBytes { get; set; }
+    public string? DeclaredSha256 { get; set; }
+    public string TileVariantKey { get; set; } = "white";
+    public decimal? ConeMin { get; set; }
+    public decimal? ConeMax { get; set; }
+    public string? Atmosphere { get; set; }
+    public string LabelsJson { get; set; } = "{}";
+    public Guid? RecipeId { get; set; }
+    public string? UmfJson { get; set; }
+    public string ChemistryWarningsJson { get; set; } = "[]";
+    public ImportRecordStatus Status { get; set; } = ImportRecordStatus.Registered;
+    public string? FailureCode { get; set; }
+    public string? FailureDetail { get; set; }
+    public ImageAsset? ImageAsset { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? UploadedAt { get; set; }
+}
+
+public sealed class ProcessingJob
+{
+    public Guid Id { get; set; }
+    public string JobType { get; set; } = string.Empty;
+    public string EntityType { get; set; } = string.Empty;
+    public Guid EntityId { get; set; }
+    public JobStatus Status { get; set; } = JobStatus.Queued;
+    public int Attempts { get; set; }
+    public int MaxAttempts { get; set; } = 5;
+    public string DedupeKey { get; set; } = string.Empty;
+    public string PayloadJson { get; set; } = "{}";
+    public string? ErrorCode { get; set; }
+    public string? ErrorDetail { get; set; }
+    public DateTimeOffset AvailableAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? StartedAt { get; set; }
+    public DateTimeOffset? LeaseExpiresAt { get; set; }
+    public DateTimeOffset? CompletedAt { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

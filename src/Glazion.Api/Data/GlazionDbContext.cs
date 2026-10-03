@@ -11,6 +11,12 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<Recipe> Recipes => Set<Recipe>();
     public DbSet<CodeRecipe> CodeRecipes => Set<CodeRecipe>();
     public DbSet<Upload> Uploads => Set<Upload>();
+    public DbSet<ImageAsset> ImageAssets => Set<ImageAsset>();
+    public DbSet<RecipeCalculationResult> RecipeCalculationResults => Set<RecipeCalculationResult>();
+    public DbSet<RecipeImage> RecipeImages => Set<RecipeImage>();
+    public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
+    public DbSet<ImportRecord> ImportRecords => Set<ImportRecord>();
+    public DbSet<ProcessingJob> ProcessingJobs => Set<ProcessingJob>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -46,6 +52,9 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasKey(x => x.Id);
             entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
             entity.Property(x => x.RecipeJson).HasColumnType("jsonb");
+            entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.SourceReference).HasMaxLength(256);
+            entity.HasIndex(x => x.SourceReference);
         });
 
         modelBuilder.Entity<CodeRecipe>(entity =>
@@ -67,6 +76,118 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.Uploads).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.CaptureCode).WithMany(x => x.Uploads).HasForeignKey(x => x.CaptureCodeId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<RecipeCalculationResult>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.CalculationProfile).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CalculationVersion).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.MaterialAnalysisVersion).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.ChemistrySchemaVersion).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.InputHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.FluxTotal).HasPrecision(18, 10);
+            entity.Property(x => x.OxideWeightPercentJson).HasColumnType("jsonb");
+            entity.Property(x => x.RawMolesJson).HasColumnType("jsonb");
+            entity.Property(x => x.UmfJson).HasColumnType("jsonb");
+            entity.Property(x => x.OxideGroupsJson).HasColumnType("jsonb");
+            entity.Property(x => x.RatiosJson).HasColumnType("jsonb");
+            entity.Property(x => x.WarningsJson).HasColumnType("jsonb");
+            entity.HasIndex(x => new { x.RecipeId, x.CalculationProfile, x.InputHash }).IsUnique();
+            entity.HasIndex(x => x.InputHash);
+            entity.HasOne(x => x.Recipe).WithMany(x => x.CalculationResults).HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<RecipeImage>(entity =>
+        {
+            entity.HasKey(x => new { x.RecipeId, x.ImageId });
+            entity.Property(x => x.RelationshipType).HasConversion<string>().HasMaxLength(16);
+            entity.HasOne(x => x.Recipe).WithMany(x => x.Images).HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Image).WithMany(x => x.Recipes).HasForeignKey(x => x.ImageId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.ImageId);
+        });
+
+        modelBuilder.Entity<ImageAsset>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.QualityStatus).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.ApprovalStatus).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.ChemistryStatus).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.TileVariantKey).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.OriginalKey).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.DisplayKey).HasMaxLength(512);
+            entity.Property(x => x.ThumbnailKey).HasMaxLength(512);
+            entity.Property(x => x.DeclaredContentType).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.DeclaredSha256).HasMaxLength(64);
+            entity.Property(x => x.Sha256).HasMaxLength(64);
+            entity.Property(x => x.Format).HasMaxLength(16);
+            entity.Property(x => x.ETag).HasMaxLength(128);
+            entity.Property(x => x.QualityPolicyVersion).HasMaxLength(64);
+            entity.Property(x => x.Atmosphere).HasMaxLength(32);
+            entity.Property(x => x.ConeMin).HasPrecision(6, 2);
+            entity.Property(x => x.ConeMax).HasPrecision(6, 2);
+            entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");
+            entity.Property(x => x.LabelsJson).HasColumnType("jsonb");
+            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            entity.HasIndex(x => x.OriginalKey).IsUnique();
+            entity.HasIndex(x => x.UploadId).IsUnique();
+            entity.HasIndex(x => x.ImportRecordId).IsUnique();
+            entity.HasIndex(x => x.Sha256);
+            entity.HasIndex(x => new { x.ApprovalStatus, x.QualityStatus, x.CreatedAt });
+            entity.HasIndex(x => new { x.OwnerUserId, x.CreatedAt });
+            entity.ToTable(t => t.HasCheckConstraint("CK_ImageAssets_OneProvenance",
+                "(\"UploadId\" IS NOT NULL AND \"ImportRecordId\" IS NULL) OR (\"UploadId\" IS NULL AND \"ImportRecordId\" IS NOT NULL)"));
+            entity.HasOne(x => x.Upload).WithOne(x => x.ImageAsset).HasForeignKey<ImageAsset>(x => x.UploadId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.ImportRecord).WithOne(x => x.ImageAsset).HasForeignKey<ImageAsset>(x => x.ImportRecordId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.CalculationResult).WithMany().HasForeignKey(x => x.CalculationResultId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<ImportBatch>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
+            entity.Property(x => x.SourceLabel).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.DefaultTileVariantKey).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            entity.HasIndex(x => x.CreatedAt);
+        });
+
+        modelBuilder.Entity<ImportRecord>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ExternalRecordId).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.ObjectKey).HasMaxLength(512).IsRequired();
+            entity.Property(x => x.FileName).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.DeclaredContentType).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.DeclaredSha256).HasMaxLength(64);
+            entity.Property(x => x.TileVariantKey).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Atmosphere).HasMaxLength(32);
+            entity.Property(x => x.ConeMin).HasPrecision(6, 2);
+            entity.Property(x => x.ConeMax).HasPrecision(6, 2);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.FailureCode).HasMaxLength(64);
+            entity.Property(x => x.LabelsJson).HasColumnType("jsonb");
+            entity.Property(x => x.UmfJson).HasColumnType("jsonb");
+            entity.Property(x => x.ChemistryWarningsJson).HasColumnType("jsonb");
+            entity.HasIndex(x => new { x.BatchId, x.ExternalRecordId }).IsUnique();
+            entity.HasIndex(x => x.ObjectKey).IsUnique();
+            entity.HasIndex(x => new { x.BatchId, x.Status });
+            entity.HasOne(x => x.Batch).WithMany(x => x.Records).HasForeignKey(x => x.BatchId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ProcessingJob>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.JobType).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.EntityType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.DedupeKey).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.ErrorCode).HasMaxLength(64);
+            entity.Property(x => x.PayloadJson).HasColumnType("jsonb");
+            entity.HasIndex(x => x.DedupeKey).IsUnique();
+            entity.HasIndex(x => new { x.Status, x.AvailableAt }).HasFilter("\"Status\" = 'Queued'");
+            entity.HasIndex(x => new { x.EntityType, x.EntityId });
         });
     }
 }

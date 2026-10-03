@@ -15,18 +15,23 @@ try
     builder.Services.Configure<R2Options>(builder.Configuration.GetSection("R2"));
     builder.Services.Configure<UploadOptions>(builder.Configuration.GetSection("Uploads"));
     builder.Services.Configure<Glazion.Api.Infrastructure.SessionOptions>(builder.Configuration.GetSection("Sessions"));
+    builder.Services.Configure<IngestionOptions>(builder.Configuration.GetSection("Ingestion"));
+    builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
     builder.Services.AddSingleton<IPasswordService, PasswordService>();
     builder.Services.AddScoped<IR2ObjectStorage, R2ObjectStorage>();
+    builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
+    builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
+    if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<JobWorker>();
     var r2 = builder.Configuration.GetSection("R2").Get<R2Options>() ?? new R2Options();
     var r2Config = new AmazonS3Config { ServiceURL = string.IsNullOrWhiteSpace(r2.ServiceUrl) ? "http://127.0.0.1:9000" : r2.ServiceUrl, AuthenticationRegion = r2.Region, ForcePathStyle = true };
     builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(r2.AccessKey ?? "not-configured", r2.SecretKey ?? "not-configured", r2Config));
 
     builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>("Session", _ => { });
     builder.Services.AddAuthorization();
-    builder.Services.AddControllers();
+    builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
     builder.Services.AddHealthChecks();
