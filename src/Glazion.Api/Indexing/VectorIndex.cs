@@ -5,6 +5,7 @@ namespace Glazion.Api.Indexing;
 public sealed record VectorRecord(string Id, float[] Values, IReadOnlyDictionary<string, object>? Metadata = null);
 public sealed record VectorMatch(string Id, double Score, IReadOnlyDictionary<string, object>? Metadata);
 public sealed record VectorQuery(string Namespace, float[] Vector, int TopK, VectorFilter? Filter = null, bool IncludeMetadata = true);
+/// <summary>Dimension is 0 when the store spans several dimensions (one per modality index).</summary>
 public sealed record VectorIndexStats(int Dimension, long TotalVectorCount, IReadOnlyDictionary<string, long> NamespaceCounts);
 
 public enum VectorIndexErrorCode { InvalidRequest, Unauthorized, NotFound, RateLimited, Unavailable, Unknown }
@@ -90,9 +91,12 @@ public interface IVectorIndex
 
 public static class VectorNamespaces
 {
-    public static string ImageChemistry(string chemistrySchemaVersion) => $"images-chemistry-{chemistrySchemaVersion}";
-    public static string ImageText(string embeddingVersion) => $"images-text-{embeddingVersion}";
-    public static string ImageVisual(string embeddingVersion) => $"images-visual-{embeddingVersion}";
+    public static string ImageChemistry(string chemistrySchemaVersion) => "images-chemistry-" + Safe(chemistrySchemaVersion);
+    public static string ImageText(string embeddingVersion) => "images-text-" + Safe(embeddingVersion);
+    public static string ImageVisual(string embeddingVersion) => "images-visual-" + Safe(embeddingVersion);
+
+    /// <summary>Namespace names stay within [A-Za-z0-9._-] so every provider accepts them; a version like "model:2026-09" becomes "model-2026-09".</summary>
+    public static string Safe(string value) => string.Concat(value.Select(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-' ? c : '-'));
 }
 
 /// <summary>Vector IDs are "{entityType}:{entityId}:{version}" so the same source/version always maps to one vector (plan §12.3).</summary>
@@ -117,7 +121,7 @@ public static class VectorIds
 public sealed class InMemoryVectorIndex : IVectorIndex
 {
     private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, VectorRecord>> _namespaces = new(StringComparer.Ordinal);
-    private int _dimension;
+    private readonly ConcurrentDictionary<string, int> _dimensions = new(StringComparer.Ordinal);
 
     public string ProviderName => "InMemory";
 
@@ -127,8 +131,9 @@ public sealed class InMemoryVectorIndex : IVectorIndex
         foreach (var record in records)
         {
             if (record.Values.Length == 0) throw new VectorIndexException(VectorIndexErrorCode.InvalidRequest, $"Vector '{record.Id}' is empty.");
-            var dimension = Interlocked.CompareExchange(ref _dimension, record.Values.Length, 0);
-            if (dimension != 0 && dimension != record.Values.Length) throw new VectorIndexException(VectorIndexErrorCode.InvalidRequest, $"Vector '{record.Id}' has dimension {record.Values.Length}; index dimension is {dimension}.");
+            // Dimension is fixed per namespace (each modality lives in its own namespace/index), not per store.
+            var dimension = _dimensions.GetOrAdd(@namespace, record.Values.Length);
+            if (dimension != record.Values.Length) throw new VectorIndexException(VectorIndexErrorCode.InvalidRequest, $"Vector '{record.Id}' has dimension {record.Values.Length}; namespace '{@namespace}' dimension is {dimension}.");
             ns[record.Id] = record with { Values = (float[])record.Values.Clone(), Metadata = record.Metadata is null ? null : new Dictionary<string, object>(record.Metadata, StringComparer.Ordinal) };
         }
         return Task.CompletedTask;
@@ -162,6 +167,7 @@ public sealed class InMemoryVectorIndex : IVectorIndex
     public Task<VectorIndexStats> DescribeAsync(CancellationToken cancellationToken)
     {
         var counts = _namespaces.ToDictionary(x => x.Key, x => (long)x.Value.Count, StringComparer.Ordinal);
-        return Task.FromResult(new VectorIndexStats(_dimension, counts.Values.Sum(), counts));
+        var dimension = _dimensions.Values.Distinct().Count() == 1 ? _dimensions.Values.First() : 0;
+        return Task.FromResult(new VectorIndexStats(dimension, counts.Values.Sum(), counts));
     }
 }

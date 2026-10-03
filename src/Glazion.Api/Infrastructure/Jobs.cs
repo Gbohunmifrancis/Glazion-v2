@@ -9,9 +9,10 @@ namespace Glazion.Api.Infrastructure;
 public static class JobTypes
 {
     public const string ImageValidate = "image.validate";
+    public const string IndexImageUpsert = "index.image.upsert";
+    public const string IndexImageRemove = "index.image.remove";
     // Reserved for the next slices (PRD §11.4). Declared here so dedupe keys and dashboards share one vocabulary.
     public const string ImageDerivativesCreate = "image.derivatives.create";
-    public const string IndexImageUpsert = "index.image.upsert";
 }
 
 public static class EntityTypes

@@ -19,13 +19,21 @@ try
     builder.Services.Configure<IngestionOptions>(builder.Configuration.GetSection("Ingestion"));
     builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
     builder.Services.Configure<VectorIndexOptions>(builder.Configuration.GetSection("VectorIndex"));
+    builder.Services.Configure<EmbeddingOptions>(builder.Configuration.GetSection("Embeddings"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
     builder.Services.AddSingleton<IPasswordService, PasswordService>();
     builder.Services.AddScoped<IR2ObjectStorage, R2ObjectStorage>();
     builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
+    builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
+    builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
+    builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();
+    if (string.Equals(builder.Configuration["Embeddings:Provider"], "OpenAI", StringComparison.OrdinalIgnoreCase))
+        builder.Services.AddHttpClient<ITextEmbeddingProvider, OpenAiCompatibleTextEmbeddingProvider>(client => client.Timeout = TimeSpan.FromSeconds(60));
+    else
+        builder.Services.AddSingleton<ITextEmbeddingProvider, HashingTextEmbeddingProvider>();
     if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<JobWorker>();
     if (string.Equals(builder.Configuration["VectorIndex:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))
         builder.Services.AddHttpClient<IVectorIndex, PineconeVectorIndex>(client => client.Timeout = TimeSpan.FromSeconds(30));

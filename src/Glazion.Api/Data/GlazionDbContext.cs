@@ -17,6 +17,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
     public DbSet<ImportRecord> ImportRecords => Set<ImportRecord>();
     public DbSet<ProcessingJob> ProcessingJobs => Set<ProcessingJob>();
+    public DbSet<IndexRecord> IndexRecords => Set<IndexRecord>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -174,6 +175,27 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => x.ObjectKey).IsUnique();
             entity.HasIndex(x => new { x.BatchId, x.Status });
             entity.HasOne(x => x.Batch).WithMany(x => x.Records).HasForeignKey(x => x.BatchId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<IndexRecord>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.EntityType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.ApprovalStatus).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.Modality).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.ChemistrySchemaVersion).HasMaxLength(64);
+            entity.Property(x => x.ChemistryVectorHash).HasMaxLength(64);
+            entity.Property(x => x.CanonicalTextHash).HasMaxLength(64);
+            entity.Property(x => x.ImageSha256).HasMaxLength(64);
+            entity.Property(x => x.EmbeddingModel).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.EmbeddingVersion).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.VectorNamespace).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.VectorId).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.LastErrorCode).HasMaxLength(64);
+            entity.Property(x => x.MetadataJson).HasColumnType("jsonb");
+            entity.HasIndex(x => new { x.EntityType, x.EntityId, x.EmbeddingVersion, x.VectorNamespace }).IsUnique();
+            entity.HasIndex(x => new { x.VectorNamespace, x.VectorId }).IsUnique();
+            entity.HasIndex(x => new { x.EntityType, x.Indexable, x.ApprovalStatus }).HasFilter("\"Indexable\" = TRUE");
         });
 
         modelBuilder.Entity<ProcessingJob>(entity =>

@@ -17,8 +17,14 @@ public sealed class VectorIndexOptions
 public sealed class PineconeOptions
 {
     public string ApiKey { get; set; } = string.Empty;
-    /// <summary>Index data-plane host, e.g. https://glazion-abc123.svc.aped-4627-b74a.pinecone.io</summary>
+    /// <summary>Default index data-plane host, e.g. https://glazion-abc123.svc.aped-4627-b74a.pinecone.io</summary>
     public string IndexHost { get; set; } = string.Empty;
+    /// <summary>
+    /// Optional namespace-prefix → index host overrides. Pinecone fixes one dimension per index, so chemistry (22) and
+    /// text (model-sized) vectors need separate indexes: e.g. { "images-text-": "https://glazion-text-....pinecone.io" }.
+    /// Longest matching prefix wins; namespaces without a match use IndexHost.
+    /// </summary>
+    public Dictionary<string, string> NamespaceIndexHosts { get; set; } = new(StringComparer.Ordinal);
     public string ApiVersion { get; set; } = "2025-01";
     public int UpsertBatchSize { get; set; } = 100;
     public int MaxRetries { get; set; } = 4;
@@ -44,7 +50,6 @@ public sealed class PineconeVectorIndex : IVectorIndex
         _logger = logger;
         if (string.IsNullOrWhiteSpace(_options.IndexHost) || string.IsNullOrWhiteSpace(_options.ApiKey))
             throw new InvalidOperationException("Pinecone is not configured. Set VectorIndex__Pinecone__IndexHost and VectorIndex__Pinecone__ApiKey.");
-        _http.BaseAddress = new Uri(_options.IndexHost.TrimEnd('/') + "/");
         _http.DefaultRequestHeaders.Remove("Api-Key");
         _http.DefaultRequestHeaders.Add("Api-Key", _options.ApiKey);
         _http.DefaultRequestHeaders.Remove("X-Pinecone-API-Version");
@@ -59,7 +64,7 @@ public sealed class PineconeVectorIndex : IVectorIndex
         foreach (var batch in records.Chunk(Math.Max(1, _options.UpsertBatchSize)))
         {
             var body = new { vectors = batch.Select(r => new PineconeVector(r.Id, r.Values, r.Metadata)).ToArray(), @namespace };
-            var response = await SendAsync<UpsertResponse>(HttpMethod.Post, "vectors/upsert", body, cancellationToken);
+            var response = await SendAsync<UpsertResponse>(HttpMethod.Post, HostFor(@namespace), "vectors/upsert", body, cancellationToken);
             if (response is not null && response.UpsertedCount != batch.Length)
                 _logger.LogWarning("Pinecone upsert to {Namespace} reported {Reported} of {Sent} vectors", @namespace, response.UpsertedCount, batch.Length);
         }
@@ -69,7 +74,7 @@ public sealed class PineconeVectorIndex : IVectorIndex
     {
         if (ids.Count == 0) return;
         foreach (var batch in ids.Chunk(1000))
-            await SendAsync<JsonElement?>(HttpMethod.Post, "vectors/delete", new { ids = batch, @namespace }, cancellationToken);
+            await SendAsync<JsonElement?>(HttpMethod.Post, HostFor(@namespace), "vectors/delete", new { ids = batch, @namespace }, cancellationToken);
     }
 
     public async Task<IReadOnlyList<VectorMatch>> QueryAsync(VectorQuery query, CancellationToken cancellationToken)
@@ -84,7 +89,7 @@ public sealed class PineconeVectorIndex : IVectorIndex
             includeValues = false,
             filter = query.Filter is null ? null : TranslateFilter(query.Filter)
         };
-        var response = await SendAsync<QueryResponse>(HttpMethod.Post, "query", body, cancellationToken);
+        var response = await SendAsync<QueryResponse>(HttpMethod.Post, HostFor(query.Namespace), "query", body, cancellationToken);
         return response?.Matches?.Select(m => new VectorMatch(m.Id, m.Score, ToMetadata(m.Metadata))).ToList() ?? [];
     }
 
@@ -93,7 +98,7 @@ public sealed class PineconeVectorIndex : IVectorIndex
         var result = new Dictionary<string, VectorRecord>(StringComparer.Ordinal);
         if (ids.Count == 0) return result;
         var path = "vectors/fetch?namespace=" + Uri.EscapeDataString(@namespace) + string.Concat(ids.Select(id => "&ids=" + Uri.EscapeDataString(id)));
-        var response = await SendAsync<FetchResponse>(HttpMethod.Get, path, null, cancellationToken);
+        var response = await SendAsync<FetchResponse>(HttpMethod.Get, HostFor(@namespace), path, null, cancellationToken);
         if (response?.Vectors is null) return result;
         foreach (var (id, vector) in response.Vectors) result[id] = new VectorRecord(id, vector.Values ?? [], ToMetadata(vector.Metadata));
         return result;
@@ -101,10 +106,28 @@ public sealed class PineconeVectorIndex : IVectorIndex
 
     public async Task<VectorIndexStats> DescribeAsync(CancellationToken cancellationToken)
     {
-        var response = await SendAsync<StatsResponse>(HttpMethod.Post, "describe_index_stats", new { }, cancellationToken) ?? new StatsResponse(0, 0, null);
-        var counts = response.Namespaces?.ToDictionary(x => x.Key, x => x.Value.VectorCount, StringComparer.Ordinal) ?? new Dictionary<string, long>(StringComparer.Ordinal);
-        return new VectorIndexStats(response.Dimension, response.TotalVectorCount, counts);
+        var hosts = new[] { _options.IndexHost }.Concat(_options.NamespaceIndexHosts.Values).Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var counts = new Dictionary<string, long>(StringComparer.Ordinal);
+        var dimensions = new HashSet<int>();
+        long total = 0;
+        foreach (var host in hosts)
+        {
+            var response = await SendAsync<StatsResponse>(HttpMethod.Post, host, "describe_index_stats", new { }, cancellationToken) ?? new StatsResponse(0, 0, null);
+            total += response.TotalVectorCount;
+            dimensions.Add(response.Dimension);
+            foreach (var (ns, stats) in response.Namespaces ?? []) counts[ns] = stats.VectorCount;
+        }
+        return new VectorIndexStats(dimensions.Count == 1 ? dimensions.First() : 0, total, counts);
     }
+
+    /// <summary>Resolves the index host for a namespace by longest configured prefix. Public for tests.</summary>
+    public string HostFor(string @namespace)
+    {
+        var match = _options.NamespaceIndexHosts.Where(x => @namespace.StartsWith(x.Key, StringComparison.Ordinal)).OrderByDescending(x => x.Key.Length).Select(x => x.Value).FirstOrDefault();
+        return Normalize(match ?? _options.IndexHost);
+    }
+
+    private static string Normalize(string host) => host.TrimEnd('/') + "/";
 
     /// <summary>Translates the neutral filter into Pinecone's operator syntax. Public for contract tests.</summary>
     public static Dictionary<string, object> TranslateFilter(VectorFilter filter) => filter switch
@@ -117,14 +140,14 @@ public sealed class PineconeVectorIndex : IVectorIndex
         _ => throw new NotSupportedException(filter.GetType().Name)
     };
 
-    private async Task<T?> SendAsync<T>(HttpMethod method, string path, object? body, CancellationToken cancellationToken)
+    private async Task<T?> SendAsync<T>(HttpMethod method, string host, string path, object? body, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
         {
             HttpResponseMessage response;
             try
             {
-                using var request = new HttpRequestMessage(method, path);
+                using var request = new HttpRequestMessage(method, new Uri(new Uri(host), path));
                 if (body is not null) request.Content = JsonContent.Create(body, options: Json);
                 response = await _http.SendAsync(request, cancellationToken);
             }

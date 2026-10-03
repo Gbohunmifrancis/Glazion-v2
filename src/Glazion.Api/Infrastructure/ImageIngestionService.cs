@@ -243,6 +243,7 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
                 asset.ApprovedAt = DateTimeOffset.UtcNow;
                 asset.ApprovedBy = record.Batch.CreatedBy;
                 asset.SourceVersion++;
+                await Glazion.Api.Indexing.IndexJobs.EnqueueUpsertAsync(db, asset.Id, cancellationToken);
             }
         }
 

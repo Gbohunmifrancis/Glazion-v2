@@ -11,6 +11,7 @@ public enum ImportBatchStatus { Open, Closed }
 public enum ImportRecordStatus { Registered, Uploaded, Validated, NeedsReview, Failed }
 public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
 public enum RecipeImageRelationship { TestTile, Reference, Variant }
+public enum IndexModality { Chemistry, Text, Visual }
 
 public sealed class AppUser
 {
@@ -246,4 +247,35 @@ public sealed class ProcessingJob
     public DateTimeOffset? LeaseExpiresAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
+/// The immutable-ish manifest of what is in the vector index for one entity, one modality, one embedding version.
+/// Written only after the vector provider confirms success (plan §12.3). A superseded row keeps its history; the
+/// vector it points at has already been deleted.
+/// </summary>
+public sealed class IndexRecord
+{
+    public Guid Id { get; set; }
+    public string EntityType { get; set; } = "image";
+    public Guid EntityId { get; set; }
+    public long SourceVersion { get; set; }
+    public bool Indexable { get; set; }
+    public ApprovalStatus ApprovalStatus { get; set; }
+    public IndexModality Modality { get; set; }
+    public string? ChemistrySchemaVersion { get; set; }
+    public string? ChemistryVectorHash { get; set; }
+    public string? CanonicalTextHash { get; set; }
+    public string? ImageSha256 { get; set; }
+    public string EmbeddingModel { get; set; } = string.Empty;
+    public string EmbeddingVersion { get; set; } = string.Empty;
+    public string VectorNamespace { get; set; } = string.Empty;
+    public string VectorId { get; set; } = string.Empty;
+    public string MetadataJson { get; set; } = "{}";
+    public DateTimeOffset? IndexedAt { get; set; }
+    public DateTimeOffset? SupersededAt { get; set; }
+    public string? LastErrorCode { get; set; }
+    public string? LastErrorDetail { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

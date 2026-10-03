@@ -239,6 +239,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
             byStatus.GetValueOrDefault(ImportRecordStatus.NeedsReview),
             byStatus.GetValueOrDefault(ImportRecordStatus.Failed),
             await assets.CountAsync(x => x.ApprovalStatus == ApprovalStatus.Approved, cancellationToken),
+            await db.IndexRecords.Where(r => r.EntityType == "image" && r.Indexable && r.IndexedAt != null && assets.Select(a => a.Id).Contains(r.EntityId)).Select(r => r.EntityId).Distinct().CountAsync(cancellationToken),
             await assets.CountAsync(x => x.ChemistryStatus == ChemistryStatus.Linked, cancellationToken),
             await assets.CountAsync(x => x.ChemistryStatus == ChemistryStatus.Missing, cancellationToken),
             await assets.CountAsync(x => x.ChemistryStatus == ChemistryStatus.Invalid, cancellationToken));
@@ -254,8 +255,27 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 [ApiController]
 [Route("api/v1/admin/images")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage) : ControllerBase
+public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals) : ControllerBase
 {
+    /// <summary>Approve any image (upload or import) once validated; optional recipeId is attached and verified. Queues index sync.</summary>
+    [HttpPost("{imageId:guid}/approve")]
+    public async Task<IActionResult> Approve(Guid imageId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] ApproveUploadRequest? request, CancellationToken cancellationToken)
+    {
+        var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
+        if (asset is null) return NotFound();
+        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, cancellationToken);
+        return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
+    }
+
+    [HttpPost("{imageId:guid}/reject")]
+    public async Task<IActionResult> Reject(Guid imageId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] RejectUploadRequest? request, CancellationToken cancellationToken)
+    {
+        var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
+        if (asset is null) return NotFound();
+        var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request?.Reason, cancellationToken);
+        return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
+    }
+
     [HttpGet("{imageId:guid}")]
     public async Task<ActionResult<ImageAssetResponse>> Get(Guid imageId, CancellationToken cancellationToken)
     {

@@ -52,7 +52,7 @@ public sealed record ApproveUploadRequest(Guid? RecipeId, string? Notes);
 
 // ---- Bulk import ----
 public sealed record CreateImportBatchRequest(string Name, string? SourceLabel, string? DefaultTileVariantKey, bool AutoApprove);
-public sealed record ImportBatchCounts(int Total, int Registered, int Uploaded, int Validated, int NeedsReview, int Failed, int Approved, int ChemistryLinked, int ChemistryMissing, int ChemistryInvalid);
+public sealed record ImportBatchCounts(int Total, int Registered, int Uploaded, int Validated, int NeedsReview, int Failed, int Approved, int Indexed, int ChemistryLinked, int ChemistryMissing, int ChemistryInvalid);
 public sealed record ImportBatchResponse(Guid Id, string Name, string SourceLabel, string DefaultTileVariantKey, bool AutoApprove, ImportBatchStatus Status, Guid CreatedBy, DateTimeOffset CreatedAt, DateTimeOffset? ClosedAt, ImportBatchCounts Counts);
 
 /// <summary>One manifest line. The server generates the object key; sizeBytes/sha256 are declarations to be verified.</summary>
