@@ -40,7 +40,12 @@ public sealed class ImageApprovalService(GlazionDbContext db, IImageIngestionSer
         asset.UpdatedAt = now;
         asset.ConcurrencyStamp = Guid.NewGuid();
         if (asset.Upload is { } u) { u.Status = UploadStatus.Approved; u.ConcurrencyStamp = Guid.NewGuid(); }
-        if (asset.ImportRecord is { } r && r.Status == ImportRecordStatus.NeedsReview) r.Status = ImportRecordStatus.Validated;
+        if (asset.ImportRecord is { } r && (r.Status == ImportRecordStatus.NeedsReview || r.FailureCode == "rejected_by_admin"))
+        {
+            r.Status = ImportRecordStatus.Validated; // includes re-approval after an admin rejection
+            r.FailureCode = null;
+            r.FailureDetail = null;
+        }
 
         await IndexJobs.EnqueueUpsertAsync(db, asset.Id, cancellationToken);
         await db.SaveChangesAsync(cancellationToken);

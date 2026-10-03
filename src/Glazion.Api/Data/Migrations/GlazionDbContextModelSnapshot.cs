@@ -847,6 +847,123 @@ namespace Glazion.Api.Data.Migrations
                     b.ToTable("RecipeImages", "glazion");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.SearchFeedback", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Feedback")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ImageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<Guid>("RequesterUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("SearchRunId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("RequesterUserId");
+
+                    b.HasIndex("ImageId", "Feedback");
+
+                    b.HasIndex("SearchRunId", "ImageId", "RequesterUserId")
+                        .IsUnique();
+
+                    b.ToTable("SearchFeedback", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_SearchFeedback_Value", "\"Feedback\" IN ('relevant', 'not_relevant')");
+                        });
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.SearchRun", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CandidateCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("FiltersJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("IdempotencyKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("InputHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<int?>("LatencyMs")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("QuerySnapshotJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("QueryType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("RankerVersion")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid>("RequesterUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("ResultCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ResultsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("WarningsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("InputHash");
+
+                    b.HasIndex("RequesterUserId", "CreatedAt");
+
+                    b.HasIndex("RequesterUserId", "IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
+                    b.ToTable("SearchRuns", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')");
+                        });
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.Upload", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1076,6 +1193,38 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("Image");
 
                     b.Navigation("Recipe");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.SearchFeedback", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.ImageAsset", null)
+                        .WithMany()
+                        .HasForeignKey("ImageId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Glazion.Api.Domain.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("RequesterUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Glazion.Api.Domain.SearchRun", "SearchRun")
+                        .WithMany()
+                        .HasForeignKey("SearchRunId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("SearchRun");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.SearchRun", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("RequesterUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.Upload", b =>

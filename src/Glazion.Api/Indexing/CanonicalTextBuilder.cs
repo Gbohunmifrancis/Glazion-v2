@@ -56,7 +56,8 @@ public static class CanonicalTextBuilder
             sb.Append("cone: ").Append(min == max ? Cone(min) : Cone(min) + "-" + Cone(max)).Append('\n');
         }
         if (!string.IsNullOrWhiteSpace(input.Atmosphere)) sb.Append("atmosphere: ").Append(input.Atmosphere.Trim().ToLowerInvariant()).Append('\n');
-        sb.Append("tile_variant: ").Append(input.TileVariantKey.Trim().ToLowerInvariant()).Append('\n');
+        // Images always carry a variant. A query that spans several variants (or none) omits the line rather than guessing.
+        if (!string.IsNullOrWhiteSpace(input.TileVariantKey)) sb.Append("tile_variant: ").Append(input.TileVariantKey.Trim().ToLowerInvariant()).Append('\n');
         foreach (var (key, line) in LabelLines)
         {
             if (input.Labels.TryGetValue(key, out var value) && !string.IsNullOrWhiteSpace(value))

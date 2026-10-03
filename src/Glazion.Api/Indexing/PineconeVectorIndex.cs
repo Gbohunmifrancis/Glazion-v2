@@ -97,10 +97,14 @@ public sealed class PineconeVectorIndex : IVectorIndex
     {
         var result = new Dictionary<string, VectorRecord>(StringComparer.Ordinal);
         if (ids.Count == 0) return result;
-        var path = "vectors/fetch?namespace=" + Uri.EscapeDataString(@namespace) + string.Concat(ids.Select(id => "&ids=" + Uri.EscapeDataString(id)));
-        var response = await SendAsync<FetchResponse>(HttpMethod.Get, HostFor(@namespace), path, null, cancellationToken);
-        if (response?.Vectors is null) return result;
-        foreach (var (id, vector) in response.Vectors) result[id] = new VectorRecord(id, vector.Values ?? [], ToMetadata(vector.Metadata));
+        // Fetch is a GET with ids in the query string; chunk so the URL stays well under proxy limits.
+        foreach (var chunk in ids.Chunk(100))
+        {
+            var path = "vectors/fetch?namespace=" + Uri.EscapeDataString(@namespace) + string.Concat(chunk.Select(id => "&ids=" + Uri.EscapeDataString(id)));
+            var response = await SendAsync<FetchResponse>(HttpMethod.Get, HostFor(@namespace), path, null, cancellationToken);
+            if (response?.Vectors is null) continue;
+            foreach (var (id, vector) in response.Vectors) result[id] = new VectorRecord(id, vector.Values ?? [], ToMetadata(vector.Metadata));
+        }
         return result;
     }
 

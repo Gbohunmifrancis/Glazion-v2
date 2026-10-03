@@ -325,3 +325,40 @@ public sealed class IndexRecord
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+/// <summary>One executed recipe-to-image search with the exact inputs, versions, and ranked results used at query time (plan §5.8).</summary>
+public sealed class SearchRun
+{
+    public Guid Id { get; set; }
+    public Guid RequesterUserId { get; set; }
+    /// <summary>"umf" or "recipe". Raw recipes are canonicalised to one of these or rejected before a run exists.</summary>
+    public string QueryType { get; set; } = string.Empty;
+    /// <summary>SHA-256 of the canonical query (chemistry, firing, filters, topK).</summary>
+    public string InputHash { get; set; } = string.Empty;
+    public string? IdempotencyKey { get; set; }
+    /// <summary>Canonical query plus every version that influenced ranking (schema, embedding, ranker, weights, thresholds).</summary>
+    public string QuerySnapshotJson { get; set; } = "{}";
+    public string FiltersJson { get; set; } = "{}";
+    public int CandidateCount { get; set; }
+    public int ResultCount { get; set; }
+    public string RankerVersion { get; set; } = string.Empty;
+    public int? LatencyMs { get; set; }
+    /// <summary>Ranked items as returned, without signed URLs (those are re-issued on read).</summary>
+    public string ResultsJson { get; set; } = "[]";
+    public string WarningsJson { get; set; } = "[]";
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>Relevance judgement on one result. Evaluation data only: it never changes ranker weights or labels (R2I-08).</summary>
+public sealed class SearchFeedback
+{
+    public Guid Id { get; set; }
+    public Guid SearchRunId { get; set; }
+    public SearchRun SearchRun { get; set; } = null!;
+    public Guid ImageId { get; set; }
+    public Guid RequesterUserId { get; set; }
+    public string Feedback { get; set; } = string.Empty;
+    public string? Note { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

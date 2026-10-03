@@ -1,0 +1,567 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Glazion.Api.Data;
+using Glazion.Api.Domain;
+using Glazion.Api.Indexing;
+using Glazion.Api.Infrastructure;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+
+namespace Glazion.Api.Retrieval;
+
+/// <summary>
+/// Recipe/UMF → ranked real tile images (PRD §5.6, §11.3; plan §10–11). Steps:
+/// 1 validate and canonicalise; 2 hard approval/visibility/variant/strict-firing filters; 3–4 chemistry and text KNN in
+/// parallel; 6 union; 7 load authoritative PostgreSQL rows; 8 drop stale/inaccessible; 9 hybrid rank; 10 top K with
+/// explanations and short-lived signed URLs. The run is persisted with every version that influenced it.
+/// Vector results are candidates only and are never trusted for authorisation.
+/// </summary>
+public sealed class RecipeImageSearchService(
+    GlazionDbContext db,
+    IVectorIndex vectorIndex,
+    ITextEmbeddingProvider embeddings,
+    IR2ObjectStorage storage,
+    IOptions<RetrievalOptions> retrievalOptions,
+    IOptions<IngestionOptions> ingestionOptions,
+    ILogger<RecipeImageSearchService> logger)
+{
+    public const string ResultTypeRealTile = "real_tile";
+    public const string NoReliableMatch = "no_reliable_match";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private readonly RetrievalOptions _options = retrievalOptions.Value;
+    private readonly IngestionOptions _ingestion = ingestionOptions.Value;
+
+    private sealed record CanonicalQuery(
+        string Type, IReadOnlyDictionary<string, decimal> Umf, string? CalculationProfile, string? CalculationVersion,
+        Guid? RecipeId, string? RecipeCode, Guid? CalculationResultId,
+        FiringQuery Firing, bool Strict,
+        IReadOnlyList<string> TileVariants, IReadOnlyList<string> Surface, IReadOnlyList<string> Opacity, IReadOnlyList<string> ColourFamily,
+        int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson);
+
+    public async Task<RecipeImageSearchResponse> SearchAsync(RecipeImageSearchRequest request, SearchRequester requester, string? idempotencyKey, CancellationToken cancellationToken)
+    {
+        var stopwatch = Stopwatch.StartNew();
+        var query = await CanonicaliseAsync(request, requester, cancellationToken);
+        var inputHash = HashQuery(query);
+
+        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            if (idempotencyKey.Length > 128) throw Validation("Idempotency-Key", "Idempotency-Key must be at most 128 characters.");
+            var previous = await db.SearchRuns.AsNoTracking().SingleOrDefaultAsync(x => x.RequesterUserId == requester.UserId && x.IdempotencyKey == idempotencyKey, cancellationToken);
+            if (previous is not null)
+            {
+                if (previous.InputHash != inputHash)
+                    throw new SearchProblemException(422, "idempotency_key_reused", "Idempotency key reused", "This Idempotency-Key was already used for a different search. Use a new key for a new query.");
+                return await RehydrateAsync(previous, requester, cancellationToken);
+            }
+        }
+
+        var warnings = new List<string>(query.ChemistryWarnings);
+
+        // Query representations, built exactly as index documents are (same schema and canonical text versions).
+        var chemistryVector = ChemistryVectorBuilder.Build(query.Umf);
+        var labels = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (query.Surface.Count == 1) labels["surface"] = query.Surface[0];
+        if (query.Opacity.Count == 1) labels["opacity"] = query.Opacity[0];
+        if (query.ColourFamily.Count == 1) labels["colourFamily"] = query.ColourFamily[0];
+        var queryText = CanonicalTextBuilder.Build(new CanonicalTextInput(query.CalculationProfile, query.Umf, query.Firing.ConeMin, query.Firing.ConeMax, query.Firing.Atmosphere,
+            query.TileVariants.Count == 1 ? query.TileVariants[0] : string.Empty, labels));
+
+        var filter = BuildVectorFilter(query);
+        var poolSize = Math.Min(_options.MaxCandidates, Math.Max(_options.MinCandidates, query.TopK * _options.CandidateMultiplier));
+        var chemistryNamespace = VectorNamespaces.ImageChemistry(ChemistrySchema.Version);
+        var textNamespace = VectorNamespaces.ImageText(embeddings.Version);
+
+        float[]? textVector = null;
+        try { textVector = (await embeddings.EmbedAsync([queryText], cancellationToken))[0]; }
+        catch (VectorIndexException ex) { logger.LogWarning(ex, "Query embedding failed; continuing with chemistry only"); }
+
+        var chemistryTask = QuerySafeAsync(new VectorQuery(chemistryNamespace, chemistryVector.Normalized(), poolSize, filter, IncludeMetadata: false), cancellationToken);
+        var textTask = textVector is null ? Task.FromResult<IReadOnlyList<VectorMatch>?>(null) : QuerySafeAsync(new VectorQuery(textNamespace, textVector, poolSize, filter, IncludeMetadata: false), cancellationToken);
+        await Task.WhenAll(chemistryTask, textTask);
+        var chemistryMatches = chemistryTask.Result;
+        var textMatches = textTask.Result;
+        if (chemistryMatches is null && textMatches is null)
+            throw new SearchProblemException(503, "vector_index_unavailable", "Search temporarily unavailable", "The vector index could not be queried. Retry shortly.");
+        if (chemistryMatches is null) warnings.Add("chemistry_search_unavailable");
+        if (textMatches is null) warnings.Add("text_search_unavailable");
+
+        // Union candidate IDs, remembering which namespaces produced each one and the text score where known.
+        var matchedIn = new Dictionary<Guid, HashSet<string>>();
+        var textScores = new Dictionary<Guid, double>();
+        void Collect(IReadOnlyList<VectorMatch>? matches, string ns, bool isText)
+        {
+            if (matches is null) return;
+            foreach (var m in matches)
+            {
+                if (!VectorIds.TryParse(m.Id, out var type, out var imageId, out _) || type != EntityTypes.Image) continue;
+                if (!matchedIn.TryGetValue(imageId, out var set)) matchedIn[imageId] = set = new HashSet<string>(StringComparer.Ordinal);
+                set.Add(ns);
+                if (isText) textScores[imageId] = Math.Max(0, m.Score);
+            }
+        }
+        Collect(chemistryMatches, chemistryNamespace, false);
+        Collect(textMatches, textNamespace, true);
+        var candidateIds = matchedIn.Keys.ToList();
+
+        // Authoritative rows: approval and quality come from PostgreSQL, never from vector metadata.
+        var assets = candidateIds.Count == 0 ? [] : await db.ImageAssets.AsNoTracking()
+            .Include(x => x.CalculationResult).Include(x => x.Recipes).ThenInclude(x => x.Recipe)
+            .Where(x => candidateIds.Contains(x.Id) && x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed)
+            .ToListAsync(cancellationToken);
+        var liveNamespaces = candidateIds.Count == 0 ? [] : (await db.IndexRecords.AsNoTracking()
+            .Where(x => x.EntityType == EntityTypes.Image && candidateIds.Contains(x.EntityId) && x.Indexable && x.SupersededAt == null && x.IndexedAt != null)
+            .Select(x => new { x.EntityId, x.VectorNamespace }).ToListAsync(cancellationToken))
+            .GroupBy(x => x.EntityId).ToDictionary(g => g.Key, g => g.Select(x => x.VectorNamespace).ToHashSet(StringComparer.Ordinal));
+
+        var eligible = new List<ImageAsset>();
+        var staleOrInaccessible = candidateIds.Count - assets.Count;
+        foreach (var asset in assets)
+        {
+            // A match from a namespace with no live manifest row is a stale vector (superseded or never confirmed).
+            var live = liveNamespaces.GetValueOrDefault(asset.Id);
+            if (live is null || !matchedIn[asset.Id].Any(live.Contains)) { staleOrInaccessible++; continue; }
+            if (!PassesHardFilters(asset, query)) { staleOrInaccessible++; continue; }
+            eligible.Add(asset);
+        }
+
+        // Text similarity for candidates that only the chemistry KNN found: fetch their stored text vectors.
+        if (textVector is not null && textMatches is not null)
+        {
+            var missing = eligible.Where(a => !textScores.ContainsKey(a.Id) && liveNamespaces[a.Id].Contains(textNamespace)).Select(a => VectorIds.Image(a.Id, embeddings.Version)).ToList();
+            if (missing.Count > 0)
+            {
+                try
+                {
+                    var fetched = await vectorIndex.FetchAsync(textNamespace, missing, cancellationToken);
+                    foreach (var (id, record) in fetched)
+                        if (VectorIds.TryParse(id, out _, out var imageId, out _) && record.Values.Length == textVector.Length)
+                            textScores[imageId] = Math.Max(0, ChemistryVectorBuilder.CosineSimilarity(textVector, record.Values));
+                }
+                catch (VectorIndexException ex) { logger.LogWarning(ex, "Text vector fetch failed; affected candidates rank without text similarity"); }
+            }
+        }
+
+        var scored = eligible.Select(a => Score(a, query, textScores.TryGetValue(a.Id, out var t) ? t : null, requester)).ToList();
+        var ranked = scored.Where(x => x.Item.Score >= _options.MinimumConfidence)
+            .OrderByDescending(x => x.Item.Score)
+            .ThenByDescending(x => x.VerifiedRecipe)
+            .ThenByDescending(x => x.QualityPassed)
+            .ThenByDescending(x => x.Item.ScoreBreakdown.ChemistryCoverage ?? 0)
+            .ThenBy(x => x.Item.ImageId)
+            .Take(query.TopK)
+            .Select((x, i) => x.Item with { Rank = i + 1 })
+            .ToList();
+        if (ranked.Count == 0) warnings.Add(NoReliableMatch);
+
+        var run = new SearchRun
+        {
+            Id = Guid.CreateVersion7(),
+            RequesterUserId = requester.UserId,
+            QueryType = query.Type,
+            InputHash = inputHash,
+            IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey,
+            QuerySnapshotJson = JsonSerializer.Serialize(new
+            {
+                query = new { query.Type, umf = JsonSerializer.Deserialize<JsonElement>(ChemistrySchema.CanonicalJson(query.Umf)), query.CalculationProfile, query.CalculationVersion, query.RecipeId, query.RecipeCode, query.CalculationResultId, firing = query.Firing, query.Strict, query.TopK, query.IncludeRecipeMetadata, oxideWeightPercent = query.OxideWeightPercentJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(query.OxideWeightPercentJson) },
+                canonicalText = queryText,
+                versions = new { chemistrySchema = ChemistrySchema.Version, canonicalText = CanonicalTextBuilder.Version, embeddingModel = embeddings.Model, embeddingVersion = embeddings.Version, ranker = _options.RankerVersion, vectorProvider = vectorIndex.ProviderName },
+                ranker = new { _options.Weights, _options.MinimumConfidence, _options.HighConfidence, _options.MediumConfidence, _options.ConeTolerance, _options.ChemistryCosineShare, _options.MinimumChemistryCoverage, poolSize },
+                diagnostics = new { chemistryMatches = chemistryMatches?.Count, textMatches = textMatches?.Count, staleOrInaccessible, scored = scored.Count }
+            }, Json),
+            FiltersJson = JsonSerializer.Serialize(new { tileVariantKeys = query.TileVariants, surface = query.Surface, opacity = query.Opacity, colourFamily = query.ColourFamily, strictFiring = query.Strict }, Json),
+            CandidateCount = candidateIds.Count,
+            ResultCount = ranked.Count,
+            RankerVersion = _options.RankerVersion,
+            ResultsJson = JsonSerializer.Serialize(ranked, Json),
+            WarningsJson = JsonSerializer.Serialize(warnings, Json)
+        };
+        stopwatch.Stop();
+        run.LatencyMs = (int)stopwatch.ElapsedMilliseconds;
+        db.SearchRuns.Add(run);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateException ex) when (ex.InnerException is Npgsql.PostgresException { SqlState: "23505" } && run.IdempotencyKey is not null)
+        {
+            // A concurrent request with the same key won; return its run.
+            db.ChangeTracker.Clear();
+            var winner = await db.SearchRuns.AsNoTracking().SingleAsync(x => x.RequesterUserId == requester.UserId && x.IdempotencyKey == run.IdempotencyKey, cancellationToken);
+            return await RehydrateAsync(winner, requester, cancellationToken);
+        }
+
+        logger.LogInformation("Search {SearchId} ({Type}) candidates={Candidates} eligible={Eligible} returned={Returned} latencyMs={Latency}", run.Id, query.Type, candidateIds.Count, eligible.Count, ranked.Count, run.LatencyMs);
+        var signed = await SignAsync(ranked, cancellationToken);
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(query.Type, "sha256:" + inputHash, query.CalculationProfile, query.RecipeCode),
+            new SearchRankerSummary(_options.RankerVersion, candidateIds.Count, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt);
+    }
+
+    /// <summary>Returns a stored run with freshly signed URLs. Items whose image is no longer approved are withheld (re-authorised on every read).</summary>
+    public async Task<RecipeImageSearchResponse?> GetAsync(Guid searchId, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        var run = await db.SearchRuns.AsNoTracking().SingleOrDefaultAsync(x => x.Id == searchId, cancellationToken);
+        if (run is null || (run.RequesterUserId != requester.UserId && !requester.IsAdmin)) return null;
+        return await RehydrateAsync(run, requester, cancellationToken);
+    }
+
+    public async Task<SearchFeedbackResponse> RecordFeedbackAsync(SearchFeedbackRequest request, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        var value = request.Feedback?.Trim().ToLowerInvariant();
+        if (value is not ("relevant" or "not_relevant")) throw Validation("feedback", "Feedback must be 'relevant' or 'not_relevant'.");
+        var note = string.IsNullOrWhiteSpace(request.Note) ? null : request.Note.Trim();
+        if (note is { Length: > 1000 }) throw Validation("note", "Note must be at most 1000 characters.");
+
+        var run = await db.SearchRuns.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SearchId && x.RequesterUserId == requester.UserId, cancellationToken)
+                  ?? throw new SearchProblemException(404, "search_not_found", "Search not found", "No search with this ID belongs to you.");
+        var items = JsonSerializer.Deserialize<List<SearchResultItem>>(run.ResultsJson, Json) ?? [];
+        if (items.All(x => x.ImageId != request.ImageId))
+            throw new SearchProblemException(422, "image_not_in_results", "Image not in results", "Feedback can only be given on an image returned by this search.");
+
+        var existing = await db.SearchFeedback.SingleOrDefaultAsync(x => x.SearchRunId == run.Id && x.ImageId == request.ImageId && x.RequesterUserId == requester.UserId, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        if (existing is null)
+        {
+            existing = new SearchFeedback { Id = Guid.CreateVersion7(), SearchRunId = run.Id, ImageId = request.ImageId, RequesterUserId = requester.UserId, Feedback = value, Note = note, CreatedAt = now, UpdatedAt = now };
+            db.SearchFeedback.Add(existing);
+        }
+        else { existing.Feedback = value; existing.Note = note; existing.UpdatedAt = now; }
+        await db.SaveChangesAsync(cancellationToken);
+        return new SearchFeedbackResponse(existing.Id, run.Id, existing.ImageId, existing.Feedback, existing.Note, existing.CreatedAt, existing.UpdatedAt);
+    }
+
+    // ---- Canonicalisation (R2I-01, R2I-02) ----
+
+    private async Task<CanonicalQuery> CanonicaliseAsync(RecipeImageSearchRequest request, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        var errors = new Dictionary<string, string[]>(StringComparer.Ordinal);
+        var type = request.Query?.Type?.Trim().ToLowerInvariant();
+        if (type is not ("umf" or "recipe" or "raw_recipe")) errors["query.type"] = ["query.type must be 'umf', 'recipe', or 'raw_recipe'."];
+
+        var topK = request.TopK ?? _options.DefaultTopK;
+        if (topK < 1 || topK > _options.MaxTopK) errors["topK"] = [$"topK must be between 1 and {_options.MaxTopK}."];
+
+        var firing = request.Firing;
+        var atmosphere = string.IsNullOrWhiteSpace(firing?.Atmosphere) ? null : firing.Atmosphere.Trim().ToLowerInvariant();
+        if (atmosphere is not null && !_ingestion.AllowedAtmospheres.Contains(atmosphere)) errors["firing.atmosphere"] = [$"Atmosphere must be one of {string.Join(", ", _ingestion.AllowedAtmospheres)}."];
+        if (firing?.ConeMin is < -20 or > 20 || firing?.ConeMax is < -20 or > 20) errors["firing.cone"] = ["Cone values must be between -20 and 20 (negative values are 0x cones, e.g. -6 for cone 06)."];
+        if (firing?.ConeMin is { } cmin && firing.ConeMax is { } cmax && cmin > cmax) errors["firing.cone"] = ["coneMin must not exceed coneMax."];
+        var coneMin = firing?.ConeMin ?? firing?.ConeMax;
+        var coneMax = firing?.ConeMax ?? firing?.ConeMin;
+        var strict = firing?.Strict == true;
+        if (strict && coneMin is null && atmosphere is null) errors["firing.strict"] = ["Strict firing requires a cone or an atmosphere."];
+
+        var variants = Normalise(request.Filters?.TileVariantKeys);
+        var unknownVariants = variants.Where(v => !_ingestion.AllowedTileVariants.Contains(v)).ToList();
+        if (unknownVariants.Count > 0) errors["filters.tileVariantKeys"] = [$"Unknown tile variant(s): {string.Join(", ", unknownVariants)}."];
+
+        IReadOnlyDictionary<string, decimal> umf = new Dictionary<string, decimal>();
+        var chemistryWarnings = new List<string>();
+        string? profile = null, version = null, recipeCode = null, oxideWeightPercentJson = null;
+        Guid? recipeId = null, calculationResultId = null;
+
+        if (type == "umf")
+        {
+            if (request.Query!.Umf is not { ValueKind: JsonValueKind.Object } umfElement) errors["query.umf"] = ["query.umf must be an object of oxide → UMF value."];
+            else
+            {
+                var validation = ChemistrySchema.ValidateUmf(umfElement);
+                if (!validation.IsValid) errors["query.umf"] = validation.Errors.ToArray();
+                else { umf = validation.Umf; chemistryWarnings.AddRange(validation.Warnings); }
+            }
+            profile = Trim(request.Query.CalculationProfile, 64);
+            version = Trim(request.Query.CalculationVersion, 64);
+            if (request.Query.OxideWeightPercent is { ValueKind: JsonValueKind.Object } owp) oxideWeightPercentJson = owp.GetRawText();
+        }
+        else if (type == "raw_recipe")
+        {
+            // R2I-02 / plan §10.3: every raw material must resolve to a versioned canonical material before search.
+            // The materials catalogue and UMF engine (Phase 3) are not implemented yet, so no row can resolve; say so
+            // per row instead of silently dropping rows or guessing analyses (UMF-02).
+            var rows = request.Query!.Materials ?? [];
+            if (rows.Count == 0) errors["query.materials"] = ["query.materials must list at least one material row."];
+            if (errors.Count > 0) throw ValidationProblem(errors);
+            throw new SearchProblemException(422, "materials_unresolved", "Materials could not be resolved",
+                "Raw recipes need every material resolved to a versioned material analysis before chemistry can be calculated. The materials catalogue is not available yet. Search with a UMF, or with a recipe that has a calculation snapshot.",
+                new Dictionary<string, object?> { ["resolutions"] = rows.Select((r, i) => new { position = i + 1, rawName = r.RawName, status = "unresolved", choices = Array.Empty<object>() }).ToList() });
+        }
+        else if (type == "recipe")
+        {
+            Recipe? recipe = null;
+            if (request.Query!.RecipeId is { } id) recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == id && x.IsActive, cancellationToken);
+            else if (LabCode.NormalizeRecipe(request.Query.RecipeCode) is { } code) recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Code == code && x.IsActive, cancellationToken);
+            else errors["query.recipeId"] = ["Provide query.recipeId or a lab code in query.recipeCode (e.g. A03-B2-009)."];
+
+            if (errors.Count == 0)
+            {
+                if (recipe is null || !await CanUseRecipeAsync(recipe, requester, cancellationToken))
+                    throw new SearchProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not visible to you.");
+                var snapshot = await db.RecipeCalculationResults.AsNoTracking().Where(x => x.RecipeId == recipe.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
+                if (snapshot is null)
+                    throw new SearchProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
+                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot yet, so there is no chemistry to search with. Search with its UMF instead.");
+                using var document = JsonDocument.Parse(snapshot.UmfJson);
+                var validation = ChemistrySchema.ValidateUmf(document.RootElement);
+                if (!validation.IsValid)
+                    throw new SearchProblemException(422, "recipe_chemistry_invalid", "Recipe chemistry is invalid", "The recipe's stored calculation snapshot does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
+                umf = validation.Umf;
+                chemistryWarnings.AddRange(validation.Warnings);
+                profile = snapshot.CalculationProfile;
+                version = snapshot.CalculationVersion;
+                recipeId = recipe.Id;
+                recipeCode = recipe.Code;
+                calculationResultId = snapshot.Id;
+            }
+        }
+
+        if (errors.Count > 0) throw ValidationProblem(errors);
+        return new CanonicalQuery(type!, umf, profile, version, recipeId, recipeCode, calculationResultId,
+            new FiringQuery(coneMin, coneMax, atmosphere), strict, variants,
+            Normalise(request.Filters?.Surface), Normalise(request.Filters?.Opacity), Normalise(request.Filters?.ColourFamily),
+            topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson);
+    }
+
+    /// <summary>Who may search by a stored recipe: admins; the owner; anyone a capture code assigns it to; and anyone for imported corpus recipes.</summary>
+    private async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
+        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive, cancellationToken);
+    }
+
+    // ---- Filters (plan §11.6) ----
+
+    private static VectorFilter BuildVectorFilter(CanonicalQuery query)
+    {
+        var parts = new List<VectorFilter>
+        {
+            VectorFilter.Eq(VectorMetadataKeys.ApprovalStatus, "approved"),
+            VectorFilter.Eq(VectorMetadataKeys.Indexable, true)
+        };
+        if (query.TileVariants.Count > 0) parts.Add(VectorFilter.AnyOf(VectorMetadataKeys.TileVariant, query.TileVariants));
+        if (query.Strict)
+        {
+            // Ranges overlap: image.coneMin <= query.coneMax AND image.coneMax >= query.coneMin. Unrecorded cones fail strict filters.
+            if (query.Firing.ConeMin is { } min && query.Firing.ConeMax is { } max)
+            {
+                parts.Add(VectorFilter.Lte(VectorMetadataKeys.ConeMin, (double)max));
+                parts.Add(VectorFilter.Gte(VectorMetadataKeys.ConeMax, (double)min));
+            }
+            if (query.Firing.Atmosphere is { } atm) parts.Add(VectorFilter.Eq(VectorMetadataKeys.Atmosphere, atm));
+        }
+        return VectorFilter.All(parts.ToArray());
+    }
+
+    /// <summary>The same hard filters re-applied to authoritative PostgreSQL values, so stale vector metadata cannot leak a result.</summary>
+    private static bool PassesHardFilters(ImageAsset asset, CanonicalQuery query)
+    {
+        if (query.TileVariants.Count > 0 && !query.TileVariants.Contains(asset.TileVariantKey, StringComparer.OrdinalIgnoreCase)) return false;
+        if (!query.Strict) return true;
+        if (query.Firing.ConeMin is { } min && query.Firing.ConeMax is { } max)
+        {
+            var cMin = asset.ConeMin ?? asset.ConeMax;
+            var cMax = asset.ConeMax ?? asset.ConeMin;
+            if (cMin is null || cMax is null || cMin > max || cMax < min) return false;
+        }
+        if (query.Firing.Atmosphere is { } atm && !string.Equals(asset.Atmosphere, atm, StringComparison.OrdinalIgnoreCase)) return false;
+        return true;
+    }
+
+    // ---- Ranking (plan §11.5) ----
+
+    private sealed record Scored(SearchResultItem Item, bool VerifiedRecipe, bool QualityPassed);
+
+    private Scored Score(ImageAsset asset, CanonicalQuery query, double? textSimilarity, SearchRequester requester)
+    {
+        var labels = ParseLabels(asset.LabelsJson);
+        var limitations = new List<string>();
+        var matched = new List<string>();
+        var reductions = 0;
+
+        // Chemistry: authoritative UMF from the pinned snapshot, compared locally (cosine + bounded weighted distance).
+        ChemistryComparison? chemistry = null;
+        IReadOnlyDictionary<string, decimal>? candidateUmf = null;
+        if (asset.ChemistryStatus == ChemistryStatus.Linked && asset.CalculationResult is { } snapshot)
+        {
+            using var document = JsonDocument.Parse(snapshot.UmfJson);
+            var validation = ChemistrySchema.ValidateUmf(document.RootElement);
+            if (validation.IsValid) candidateUmf = validation.Umf;
+            if (candidateUmf is not null)
+            {
+                chemistry = HybridRanker.CompareChemistry(query.Umf, candidateUmf, _options.ChemistryCosineShare);
+                if (query.CalculationProfile is { } qp && !string.Equals(qp, snapshot.CalculationProfile, StringComparison.Ordinal))
+                    limitations.Add($"Chemistry compared across calculation profiles {qp} and {snapshot.CalculationProfile}.");
+                if (snapshot.CalculationProfile == ChemistrySchema.ProvidedUmfProfile)
+                    limitations.Add("Tile chemistry is a supplied UMF, not calculated from verified materials.");
+            }
+        }
+        if (chemistry is null) { reductions++; limitations.Add("No chemistry is recorded for this tile; it matched on firing and labels only."); }
+        else
+        {
+            if (chemistry.Coverage < _options.MinimumChemistryCoverage)
+            {
+                reductions++;
+                limitations.Add($"Tile chemistry does not report {string.Join(", ", chemistry.MissingQueryOxides)} from the query; unmeasured is not treated as zero.");
+            }
+            if (chemistry.FluxCosine is >= 0.95) matched.Add("fluxBalance");
+            if (chemistry.SilicaDelta is { } ds && ds <= 0.25m) matched.Add("silica");
+            if (chemistry.AluminaDelta is { } da && da <= 0.05m) matched.Add("alumina");
+            if (chemistry.BoronDelta is { } db && db <= 0.05m) matched.Add("boron");
+            if (chemistry.SilicaAluminaRatioDelta is <= 0.10) matched.Add("silicaAluminaRatio");
+        }
+
+        var firing = HybridRanker.Firing(query.Firing, asset.ConeMin, asset.ConeMax, asset.Atmosphere, _options.ConeTolerance);
+        if (firing.Cone is ConeMatch.Exact or ConeMatch.Compatible) matched.Add("cone");
+        if (firing.Atmosphere == AtmosphereMatch.Exact) matched.Add("atmosphere");
+        if (asset.ConeMin is null && asset.ConeMax is null) limitations.Add("Firing cone was not recorded for this tile.");
+        if (string.IsNullOrWhiteSpace(asset.Atmosphere)) limitations.Add("Firing atmosphere was not recorded for this tile.");
+        limitations.Add("Exact firing schedule was not recorded.");
+        if (query.TileVariants.Count > 0) matched.Add("tileVariant");
+
+        // Label/text: text-embedding cosine, blended with the share of requested soft labels the tile carries.
+        double? labelMatch = null;
+        var requested = new List<(string Key, IReadOnlyList<string> Values)>();
+        if (query.Surface.Count > 0) requested.Add(("surface", query.Surface));
+        if (query.Opacity.Count > 0) requested.Add(("opacity", query.Opacity));
+        if (query.ColourFamily.Count > 0) requested.Add(("colourFamily", query.ColourFamily));
+        if (requested.Count > 0)
+        {
+            var hits = 0;
+            foreach (var (key, values) in requested)
+                if (labels.TryGetValue(key, out var v) && values.Contains(v.ToLowerInvariant(), StringComparer.Ordinal)) { hits++; matched.Add(key); }
+            labelMatch = (double)hits / requested.Count;
+        }
+        double? labelOrText = (textSimilarity, labelMatch) switch
+        {
+            ({ } t, { } l) => 0.5 * t + 0.5 * l,
+            ({ } t, null) => t,
+            (null, { } l) => l,
+            _ => null
+        };
+        if (textSimilarity is null) reductions++;
+
+        // Image similarity only exists for image queries, which this release does not accept; it is renormalised away
+        // without a confidence penalty because the query never offered that modality.
+        double? imageSimilarity = null;
+
+        var score = HybridRanker.Combine(_options.Weights, chemistry?.Similarity, firing.Score, labelOrText, imageSimilarity);
+        var band = HybridRanker.Band(score, reductions, _options);
+
+        var primary = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).FirstOrDefault();
+        if (primary is { Verified: false }) limitations.Add("The recipe link has not been verified by a curator.");
+        if (asset.QualityStatus == QualityStatus.NeedsReview) limitations.Add("Approved with image-quality notes: " + string.Join(", ", ParseList(asset.QualityReasonsJson)) + ".");
+
+        var mayShowRecipe = primary?.Recipe is { } r && query.IncludeRecipeMetadata && (requester.IsAdmin || r.OwnerUserId == requester.UserId || r.SourceType == RecipeSourceType.Imported);
+        var source = mayShowRecipe
+            ? new SearchSourceSummary("approved_image", primary!.RecipeId, primary.Recipe!.Code, "recipe")
+            : new SearchSourceSummary("approved_image", null, null, "image_only");
+
+        var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
+            new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch)),
+            matched.Distinct().ToList(),
+            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily")),
+            new SearchFiringSummary(asset.ConeMin, asset.ConeMax, asset.Atmosphere),
+            source, limitations);
+        return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed);
+    }
+
+    // ---- Persistence and URLs ----
+
+    private async Task<RecipeImageSearchResponse> RehydrateAsync(SearchRun run, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        var items = JsonSerializer.Deserialize<List<SearchResultItem>>(run.ResultsJson, Json) ?? [];
+        var warnings = JsonSerializer.Deserialize<List<string>>(run.WarningsJson, Json) ?? [];
+        var ids = items.Select(x => x.ImageId).ToList();
+        var stillApproved = ids.Count == 0 ? [] : await db.ImageAssets.AsNoTracking()
+            .Where(x => ids.Contains(x.Id) && x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed)
+            .Select(x => x.Id).ToHashSetAsync(cancellationToken);
+        var visible = items.Where(x => stillApproved.Contains(x.ImageId)).ToList();
+        if (visible.Count < items.Count) warnings.Add("results_changed_since_search");
+        var signed = await SignAsync(visible, cancellationToken);
+        using var snapshot = JsonDocument.Parse(run.QuerySnapshotJson);
+        var q = snapshot.RootElement.GetProperty("query");
+        string? Str(string name) => q.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(run.QueryType, "sha256:" + run.InputHash, Str("calculationProfile"), Str("recipeCode")),
+            new SearchRankerSummary(run.RankerVersion, run.CandidateCount, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt);
+    }
+
+    private async Task<List<SearchResultItem>> SignAsync(IReadOnlyList<SearchResultItem> items, CancellationToken cancellationToken)
+    {
+        if (items.Count == 0) return [];
+        var ids = items.Select(x => x.ImageId).ToList();
+        var assets = await db.ImageAssets.AsNoTracking().Include(x => x.Recipes).ThenInclude(x => x.Recipe)
+            .Where(x => ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
+        var result = new List<SearchResultItem>(items.Count);
+        foreach (var item in items)
+        {
+            if (!assets.TryGetValue(item.ImageId, out var asset)) continue;
+            // Lab code as filename (same code everywhere). Derivatives are used when they exist; until the derivatives
+            // slice ships, both URLs point at the validated original.
+            var code = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).Select(x => x.Recipe?.Code).FirstOrDefault(x => x is not null) ?? asset.Id.ToString("D");
+            var ext = ObjectKeyPolicy.ExtensionFor(asset.DeclaredContentType);
+            var display = await storage.CreateGetUrlAsync(asset.DisplayKey ?? asset.OriginalKey, $"{code}.{(asset.DisplayKey is null ? ext : "webp")}", cancellationToken);
+            var thumbnail = await storage.CreateGetUrlAsync(asset.ThumbnailKey ?? asset.OriginalKey, $"{code}-thumb.{(asset.ThumbnailKey is null ? ext : "webp")}", cancellationToken);
+            result.Add(item with { DisplayUrl = display, ThumbnailUrl = thumbnail });
+        }
+        return result;
+    }
+
+    // ---- Helpers ----
+
+    private async Task<IReadOnlyList<VectorMatch>?> QuerySafeAsync(VectorQuery query, CancellationToken cancellationToken)
+    {
+        try { return await vectorIndex.QueryAsync(query, cancellationToken); }
+        catch (VectorIndexException ex)
+        {
+            logger.LogWarning(ex, "Vector query on {Namespace} failed ({Code})", query.Namespace, ex.Code);
+            return null;
+        }
+    }
+
+    private static string HashQuery(CanonicalQuery q)
+    {
+        var canonical = JsonSerializer.Serialize(new
+        {
+            q.Type,
+            umf = ChemistrySchema.CanonicalJson(q.Umf),
+            q.CalculationProfile,
+            q.RecipeId,
+            q.CalculationResultId,
+            firing = new { q.Firing.ConeMin, q.Firing.ConeMax, q.Firing.Atmosphere, q.Strict },
+            filters = new { q.TileVariants, q.Surface, q.Opacity, q.ColourFamily },
+            q.TopK,
+            q.IncludeRecipeMetadata
+        });
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
+    }
+
+    private static List<string> Normalise(IReadOnlyList<string>? values) =>
+        values is null ? [] : values.Where(v => !string.IsNullOrWhiteSpace(v)).Select(v => v.Trim().ToLowerInvariant()).Distinct(StringComparer.Ordinal).OrderBy(v => v, StringComparer.Ordinal).ToList();
+
+    private static string? Trim(string? value, int max)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return null;
+        var trimmed = value.Trim();
+        return trimmed.Length > max ? trimmed[..max] : trimmed;
+    }
+    private static double? R(double? value) => value is null ? null : Math.Round(value.Value, 4);
+
+    private static Dictionary<string, string> ParseLabels(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+            return document.RootElement.ValueKind != JsonValueKind.Object ? [] : document.RootElement.EnumerateObject()
+                .Where(p => p.Value.ValueKind == JsonValueKind.String).ToDictionary(p => p.Name, p => p.Value.GetString()!, StringComparer.Ordinal);
+        }
+        catch (JsonException) { return []; }
+    }
+
+    private static List<string> ParseList(string json)
+    {
+        try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; } catch (JsonException) { return []; }
+    }
+
+    private static SearchProblemException Validation(string field, string message) => ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
+
+    private static SearchProblemException ValidationProblem(Dictionary<string, string[]> errors) =>
+        new(400, "validation_error", "Validation failed", "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+}

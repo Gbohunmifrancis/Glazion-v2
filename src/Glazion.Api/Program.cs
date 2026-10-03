@@ -3,6 +3,7 @@ using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
 using Glazion.Api.Infrastructure;
+using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
@@ -20,6 +21,8 @@ try
     builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
     builder.Services.Configure<VectorIndexOptions>(builder.Configuration.GetSection("VectorIndex"));
     builder.Services.Configure<EmbeddingOptions>(builder.Configuration.GetSection("Embeddings"));
+    builder.Services.Configure<RetrievalOptions>(builder.Configuration.GetSection("Retrieval"));
+    builder.Services.Configure<FeatureOptions>(builder.Configuration.GetSection("Features"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
@@ -28,6 +31,7 @@ try
     builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
+    builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();
@@ -77,6 +81,7 @@ try
         var db = scope.ServiceProvider.GetRequiredService<GlazionDbContext>();
         if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup")) await db.Database.MigrateAsync();
         await BootstrapAdminAsync(db, scope.ServiceProvider.GetRequiredService<IPasswordService>(), builder.Configuration);
+        await RehydrateInMemoryIndexAsync(db, scope.ServiceProvider.GetRequiredService<IVectorIndex>(), builder.Configuration);
     }
 
     await app.RunAsync();
@@ -86,6 +91,17 @@ catch (Exception ex)
     Log.Fatal(ex, "Glazion API terminated unexpectedly");
 }
 finally { await Log.CloseAndFlushAsync(); }
+
+// The in-memory vector index lives in this process only and starts empty, while IndexRecords persist. Re-queue sync
+// for every approved image so local search matches the manifest. A durable provider (Pinecone) never needs this.
+static async Task RehydrateInMemoryIndexAsync(GlazionDbContext db, IVectorIndex index, IConfiguration configuration)
+{
+    if (index is not InMemoryVectorIndex || !configuration.GetValue("Worker:Enabled", true)) return;
+    var ids = await db.ImageAssets.Where(x => x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed).Select(x => x.Id).ToListAsync();
+    foreach (var id in ids) await IndexJobs.EnqueueUpsertAsync(db, id, CancellationToken.None);
+    await db.SaveChangesAsync();
+    if (ids.Count > 0) Log.Information("In-memory vector index: re-queued index sync for {Count} approved images", ids.Count);
+}
 
 static async Task BootstrapAdminAsync(GlazionDbContext db, IPasswordService passwords, IConfiguration configuration)
 {

@@ -19,6 +19,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<ImportRecord> ImportRecords => Set<ImportRecord>();
     public DbSet<ProcessingJob> ProcessingJobs => Set<ProcessingJob>();
     public DbSet<IndexRecord> IndexRecords => Set<IndexRecord>();
+    public DbSet<SearchRun> SearchRuns => Set<SearchRun>();
+    public DbSet<SearchFeedback> SearchFeedback => Set<SearchFeedback>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -223,6 +225,37 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => new { x.EntityType, x.EntityId, x.EmbeddingVersion, x.VectorNamespace }).IsUnique();
             entity.HasIndex(x => new { x.VectorNamespace, x.VectorId }).IsUnique();
             entity.HasIndex(x => new { x.EntityType, x.Indexable, x.ApprovalStatus }).HasFilter("\"Indexable\" = TRUE");
+        });
+
+        modelBuilder.Entity<SearchRun>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.QueryType).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.InputHash).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.IdempotencyKey).HasMaxLength(128);
+            entity.Property(x => x.RankerVersion).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.QuerySnapshotJson).HasColumnType("jsonb");
+            entity.Property(x => x.FiltersJson).HasColumnType("jsonb");
+            entity.Property(x => x.ResultsJson).HasColumnType("jsonb");
+            entity.Property(x => x.WarningsJson).HasColumnType("jsonb");
+            entity.HasIndex(x => new { x.RequesterUserId, x.CreatedAt });
+            entity.HasIndex(x => new { x.RequesterUserId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
+            entity.HasIndex(x => x.InputHash);
+            entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')"));
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequesterUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<SearchFeedback>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Feedback).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.SearchRunId, x.ImageId, x.RequesterUserId }).IsUnique();
+            entity.HasIndex(x => new { x.ImageId, x.Feedback });
+            entity.ToTable(t => t.HasCheckConstraint("CK_SearchFeedback_Value", "\"Feedback\" IN ('relevant', 'not_relevant')"));
+            entity.HasOne(x => x.SearchRun).WithMany().HasForeignKey(x => x.SearchRunId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<ImageAsset>().WithMany().HasForeignKey(x => x.ImageId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequesterUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ProcessingJob>(entity =>
