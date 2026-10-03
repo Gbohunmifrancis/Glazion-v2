@@ -1,6 +1,7 @@
 using Amazon.S3;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
+using Glazion.Api.Indexing;
 using Glazion.Api.Infrastructure;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.EntityFrameworkCore;
@@ -17,6 +18,7 @@ try
     builder.Services.Configure<Glazion.Api.Infrastructure.SessionOptions>(builder.Configuration.GetSection("Sessions"));
     builder.Services.Configure<IngestionOptions>(builder.Configuration.GetSection("Ingestion"));
     builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
+    builder.Services.Configure<VectorIndexOptions>(builder.Configuration.GetSection("VectorIndex"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
@@ -25,6 +27,10 @@ try
     builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
     if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<JobWorker>();
+    if (string.Equals(builder.Configuration["VectorIndex:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))
+        builder.Services.AddHttpClient<IVectorIndex, PineconeVectorIndex>(client => client.Timeout = TimeSpan.FromSeconds(30));
+    else
+        builder.Services.AddSingleton<IVectorIndex, InMemoryVectorIndex>();
     var r2 = builder.Configuration.GetSection("R2").Get<R2Options>() ?? new R2Options();
     var r2Config = new AmazonS3Config { ServiceURL = string.IsNullOrWhiteSpace(r2.ServiceUrl) ? "http://127.0.0.1:9000" : r2.ServiceUrl, AuthenticationRegion = r2.Region, ForcePathStyle = true };
     builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(r2.AccessKey ?? "not-configured", r2.SecretKey ?? "not-configured", r2Config));
