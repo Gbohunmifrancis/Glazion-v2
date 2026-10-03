@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using System.Text.Json;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
@@ -44,7 +45,7 @@ public sealed class AuthController(GlazionDbContext db, IPasswordService passwor
 [ApiController]
 [Route("api/v1/admin")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminController(GlazionDbContext db, IPasswordService passwords) : ControllerBase
+public sealed class AdminController(GlazionDbContext db, IPasswordService passwords, LabCodeService labCodes) : ControllerBase
 {
     [HttpGet("overview")]
     public async Task<ActionResult<AdminOverviewResponse>> Overview(CancellationToken cancellationToken) => Ok(new AdminOverviewResponse(
@@ -61,9 +62,99 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var username = request.Username.Trim();
         if (await db.Users.AnyAsync(x => x.Username == username, cancellationToken)) return Conflict(new { error = "Username already exists." });
         var user = new AppUser { Id = Guid.NewGuid(), Username = username, DisplayName = request.DisplayName.Trim(), PasswordHash = passwords.Hash(request.Password), Role = UserRole.User };
+        if (!string.IsNullOrWhiteSpace(request.ParticipantCode))
+        {
+            try { await labCodes.AssignParticipantCodeAsync(user, request.ParticipantCode, cancellationToken); }
+            catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+        }
         db.Users.Add(user);
         await db.SaveChangesAsync(cancellationToken);
-        return Created($"/api/v1/admin/users/{user.Id}", new CreateUserResponse(user.Id, user.Username, user.DisplayName, user.Role, user.CreatedAt));
+        return Created($"/api/v1/admin/users/{user.Id}", ToUser(user));
+    }
+
+    [HttpPatch("users/{userId:guid}")]
+    public async Task<ActionResult<CreateUserResponse>> UpdateUser(Guid userId, UpdateUserRequest request, CancellationToken cancellationToken)
+    {
+        var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken);
+        if (user is null) return NotFound();
+        if (!string.IsNullOrWhiteSpace(request.ParticipantCode))
+        {
+            try { await labCodes.AssignParticipantCodeAsync(user, request.ParticipantCode, cancellationToken); }
+            catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+        }
+        if (!string.IsNullOrWhiteSpace(request.DisplayName)) user.DisplayName = request.DisplayName.Trim();
+        if (request.IsActive is { } active && user.Role != UserRole.Admin) user.IsActive = active;
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(ToUser(user));
+    }
+
+    // ---- Base-glaze register and coded variations (docs/lab-code-naming.md) ----
+
+    [HttpPost("base-glazes")]
+    public async Task<ActionResult<BaseGlazeResponse>> RegisterBase(RegisterBaseGlazeRequest request, CancellationToken cancellationToken)
+    {
+        AppUser? owner = null;
+        if (request.UserId is { } id) owner = await db.Users.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+        else if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) owner = await db.Users.SingleOrDefaultAsync(x => x.ParticipantCode == LabCode.NormalizeParticipant(request.ParticipantCode), cancellationToken);
+        if (owner is null) return BadRequest(new { error = "Provide the participantCode (e.g. A03) or userId of an existing participant.", code = "participant_not_found" });
+        try
+        {
+            var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, User.GetUserId(), cancellationToken);
+            return Created($"/api/v1/admin/base-glazes/{entity.Code}", await LabCodeViews.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
+        }
+        catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+    }
+
+    [HttpGet("base-glazes")]
+    public async Task<ActionResult<IReadOnlyCollection<BaseGlazeResponse>>> BaseGlazes([FromQuery] string? participantCode, CancellationToken cancellationToken)
+    {
+        var query = db.BaseGlazes.AsNoTracking().AsQueryable();
+        if (!string.IsNullOrWhiteSpace(participantCode)) query = query.Where(x => x.ParticipantCode == LabCode.NormalizeParticipant(participantCode));
+        var ids = await query.OrderBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).Select(x => x.Id).Take(500).ToListAsync(cancellationToken);
+        var result = new List<BaseGlazeResponse>(ids.Count);
+        foreach (var id in ids) result.Add(await LabCodeViews.BaseAsync(db, id, includeRecipes: false, cancellationToken));
+        return Ok(result);
+    }
+
+    [HttpGet("base-glazes/{code}")]
+    public async Task<ActionResult<BaseGlazeResponse>> BaseGlaze(string code, CancellationToken cancellationToken)
+    {
+        var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant()).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        return id is null ? NotFound() : Ok(await LabCodeViews.BaseAsync(db, id.Value, includeRecipes: true, cancellationToken));
+    }
+
+    [HttpPost("base-glazes/{code}/recipes")]
+    public async Task<ActionResult<RecipeResponse>> RegisterVariation(string code, RegisterVariationRequest request, CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken);
+        if (baseGlaze is null) return NotFound(new { error = $"Base {code} does not exist.", code = "base_not_found" });
+        try
+        {
+            var recipe = await labCodes.RegisterVariationAsync(baseGlaze, request.Name, request.Description, request.Additions ?? [], baseGlaze.OwnerUserId, cancellationToken);
+            return Created($"/api/v1/admin/recipes/by-code/{recipe.Code}", LabCodeViews.Recipe(recipe, baseGlaze.Code));
+        }
+        catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+    }
+
+    [HttpGet("recipes/by-code/{code}")]
+    public async Task<ActionResult<RecipeResponse>> RecipeByCode(string code, CancellationToken cancellationToken)
+    {
+        var recipe = await labCodes.FindByCodeAsync(code, cancellationToken);
+        return recipe is null ? NotFound() : Ok(LabCodeViews.Recipe(recipe, recipe.BaseGlaze?.Code));
+    }
+
+    /// <summary>Outcome and active flag only. The number and the formulation of a coded recipe are never edited.</summary>
+    [HttpPatch("recipes/by-code/{code}")]
+    public async Task<ActionResult<RecipeResponse>> UpdateRecipe(string code, UpdateRecipeRequest request, CancellationToken cancellationToken)
+    {
+        var recipe = await labCodes.FindByCodeAsync(code, cancellationToken);
+        if (recipe is null) return NotFound();
+        if (request.OutcomeNote is not null) recipe.OutcomeNote = request.OutcomeNote.Trim() is { Length: > 0 } note ? (note.Length > 500 ? note[..500] : note) : null;
+        if (request.IsActive is { } active) recipe.IsActive = active;
+        recipe.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(LabCodeViews.Recipe(recipe, recipe.BaseGlaze?.Code));
     }
 
     [HttpPost("codes")]
@@ -103,26 +194,83 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     }
 
     [HttpGet("users")]
-    public async Task<ActionResult<IReadOnlyCollection<CreateUserResponse>>> Users(CancellationToken cancellationToken) => Ok(await db.Users.AsNoTracking().OrderBy(x => x.Username).Select(x => new CreateUserResponse(x.Id, x.Username, x.DisplayName, x.Role, x.CreatedAt)).ToListAsync(cancellationToken));
+    public async Task<ActionResult<IReadOnlyCollection<CreateUserResponse>>> Users(CancellationToken cancellationToken) => Ok(await db.Users.AsNoTracking().OrderBy(x => x.Username).Select(x => new CreateUserResponse(x.Id, x.Username, x.DisplayName, x.Role, x.CreatedAt, x.ParticipantCode, x.IsActive)).ToListAsync(cancellationToken));
 
     [HttpGet("recipes")]
-    public async Task<ActionResult<IReadOnlyCollection<RecipeResponse>>> Recipes(CancellationToken cancellationToken) => Ok(await db.Recipes.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.Name).Select(x => new RecipeResponse(x.Id, x.Name, x.Description, x.RecipeJson, x.IsActive)).ToListAsync(cancellationToken));
+    public async Task<ActionResult<IReadOnlyCollection<RecipeResponse>>> Recipes(CancellationToken cancellationToken) => Ok(await db.Recipes.AsNoTracking().Where(x => x.IsActive).OrderBy(x => x.Name).Select(x => new RecipeResponse(x.Id, x.Name, x.Description, x.RecipeJson, x.IsActive, x.Code, x.BaseGlaze != null ? x.BaseGlaze.Code : null, x.RecipeNumber, x.AdditionsJson, x.OutcomeNote)).ToListAsync(cancellationToken));
 
-    private static RecipeResponse ToRecipe(Recipe x) => new(x.Id, x.Name, x.Description, x.RecipeJson, x.IsActive);
+    private static RecipeResponse ToRecipe(Recipe x) => LabCodeViews.Recipe(x, x.BaseGlaze?.Code);
+    private static CreateUserResponse ToUser(AppUser u) => new(u.Id, u.Username, u.DisplayName, u.Role, u.CreatedAt, u.ParticipantCode, u.IsActive);
 }
 
 [ApiController]
 [Route("api/v1/me")]
 [Authorize]
-public sealed class MeController(GlazionDbContext db) : ControllerBase
+public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) : ControllerBase
 {
+    [HttpGet("base-glazes")]
+    public async Task<ActionResult<IReadOnlyCollection<BaseGlazeResponse>>> MyBases(CancellationToken cancellationToken)
+    {
+        var userId = User.GetUserId();
+        var ids = await db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId).OrderBy(x => x.BaseNumber).Select(x => x.Id).ToListAsync(cancellationToken);
+        var result = new List<BaseGlazeResponse>(ids.Count);
+        foreach (var id in ids) result.Add(await LabCodeViews.BaseAsync(db, id, includeRecipes: false, cancellationToken));
+        return Ok(result);
+    }
+
+    [HttpPost("base-glazes")]
+    public async Task<ActionResult<BaseGlazeResponse>> RegisterMyBase(RegisterBaseGlazeRequest request, CancellationToken cancellationToken)
+    {
+        var owner = await db.Users.SingleAsync(x => x.Id == User.GetUserId(), cancellationToken);
+        try
+        {
+            var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, owner.Id, cancellationToken);
+            if (entity.DerivedFromBaseId is { } parentId && await db.BaseGlazes.AnyAsync(x => x.Id == parentId && x.OwnerUserId != owner.Id, cancellationToken))
+            { /* deriving from another participant's base is allowed; the new base is still the caller's own register entry */ }
+            return Created($"/api/v1/me/base-glazes/{entity.Code}", await LabCodeViews.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
+        }
+        catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+    }
+
+    [HttpGet("base-glazes/{code}")]
+    public async Task<ActionResult<BaseGlazeResponse>> MyBase(string code, CancellationToken cancellationToken)
+    {
+        var userId = User.GetUserId();
+        var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        return id is null ? NotFound() : Ok(await LabCodeViews.BaseAsync(db, id.Value, includeRecipes: true, cancellationToken));
+    }
+
+    [HttpPost("base-glazes/{code}/recipes")]
+    public async Task<ActionResult<RecipeResponse>> RegisterMyVariation(string code, RegisterVariationRequest request, CancellationToken cancellationToken)
+    {
+        var userId = User.GetUserId();
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId, cancellationToken);
+        if (baseGlaze is null) return NotFound(new { error = $"Base {code} is not in your register.", code = "base_not_found" });
+        try
+        {
+            var recipe = await labCodes.RegisterVariationAsync(baseGlaze, request.Name, request.Description, request.Additions ?? [], userId, cancellationToken);
+            return Created($"/api/v1/me/recipes/by-code/{recipe.Code}", LabCodeViews.Recipe(recipe, baseGlaze.Code));
+        }
+        catch (LabCodeException ex) { return StatusCode(ex.StatusCode, new { error = ex.Message, code = ex.Code }); }
+    }
+
+    [HttpGet("recipes/by-code/{code}")]
+    public async Task<ActionResult<RecipeResponse>> MyRecipeByCode(string code, CancellationToken cancellationToken)
+    {
+        var userId = User.GetUserId();
+        var recipe = await labCodes.FindByCodeAsync(code, cancellationToken);
+        if (recipe is null) return NotFound();
+        var permitted = recipe.OwnerUserId == userId || await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive, cancellationToken);
+        return permitted ? Ok(LabCodeViews.Recipe(recipe, recipe.BaseGlaze?.Code)) : NotFound();
+    }
+
     [HttpGet("capture-context")]
     public async Task<ActionResult<CaptureContextResponse>> CaptureContext(CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
         var code = await db.CaptureCodes.AsNoTracking().Where(x => x.AssignedUserId == userId && x.IsActive && (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow)).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
         if (code is null) return NotFound(new { error = "No active capture code assigned." });
-        var recipes = await db.CodeRecipes.AsNoTracking().Where(x => x.CaptureCodeId == code.Id && x.Recipe.IsActive).OrderBy(x => x.Recipe.Name).Select(x => new RecipeResponse(x.Recipe.Id, x.Recipe.Name, x.Recipe.Description, x.Recipe.RecipeJson, x.Recipe.IsActive)).ToListAsync(cancellationToken);
+        var recipes = await db.CodeRecipes.AsNoTracking().Where(x => x.CaptureCodeId == code.Id && x.Recipe.IsActive).OrderBy(x => x.Recipe.Name).Select(x => new RecipeResponse(x.Recipe.Id, x.Recipe.Name, x.Recipe.Description, x.Recipe.RecipeJson, x.Recipe.IsActive, x.Recipe.Code, x.Recipe.BaseGlaze != null ? x.Recipe.BaseGlaze.Code : null, x.Recipe.RecipeNumber, x.Recipe.AdditionsJson, x.Recipe.OutcomeNote)).ToListAsync(cancellationToken);
         return Ok(new CaptureContextResponse(new CodeResponse(code.Id, code.Code, code.AssignedUserId, code.IsActive, code.CreatedAt, code.ExpiresAt), recipes));
     }
 
@@ -130,7 +278,7 @@ public sealed class MeController(GlazionDbContext db) : ControllerBase
     public async Task<ActionResult<IReadOnlyCollection<RecipeResponse>>> Recipes(CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        return Ok(await db.CodeRecipes.AsNoTracking().Where(x => x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive && x.Recipe.IsActive).OrderBy(x => x.Recipe.Name).Select(x => new RecipeResponse(x.Recipe.Id, x.Recipe.Name, x.Recipe.Description, x.Recipe.RecipeJson, x.Recipe.IsActive)).ToListAsync(cancellationToken));
+        return Ok(await db.CodeRecipes.AsNoTracking().Where(x => x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive && x.Recipe.IsActive).OrderBy(x => x.Recipe.Name).Select(x => new RecipeResponse(x.Recipe.Id, x.Recipe.Name, x.Recipe.Description, x.Recipe.RecipeJson, x.Recipe.IsActive, x.Recipe.Code, x.Recipe.BaseGlaze != null ? x.Recipe.BaseGlaze.Code : null, x.Recipe.RecipeNumber, x.Recipe.AdditionsJson, x.Recipe.OutcomeNote)).ToListAsync(cancellationToken));
     }
 }
 
@@ -138,4 +286,22 @@ public static class ClaimsPrincipalExtensions
 {
     public static Guid GetUserId(this ClaimsPrincipal user) => Guid.Parse(user.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new UnauthorizedAccessException());
     public static bool IsAdmin(this ClaimsPrincipal user) => user.IsInRole(UserRole.Admin.ToString());
+}
+
+public static class LabCodeViews
+{
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+
+    public static RecipeResponse Recipe(Recipe x, string? baseCode) => new(x.Id, x.Name, x.Description, x.RecipeJson, x.IsActive, x.Code, baseCode, x.RecipeNumber, x.AdditionsJson, x.OutcomeNote);
+
+    public static async Task<BaseGlazeResponse> BaseAsync(GlazionDbContext db, Guid baseId, bool includeRecipes, CancellationToken cancellationToken)
+    {
+        var b = await db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).SingleAsync(x => x.Id == baseId, cancellationToken);
+        var recipesQuery = db.Recipes.AsNoTracking().Where(x => x.BaseGlazeId == baseId);
+        var count = await recipesQuery.CountAsync(cancellationToken);
+        var max = await recipesQuery.MaxAsync(x => x.RecipeNumber, cancellationToken) ?? 0;
+        var recipes = includeRecipes ? (await recipesQuery.OrderBy(x => x.RecipeNumber).ToListAsync(cancellationToken)).Select(r => Recipe(r, b.Code)).ToList() : null;
+        var formulation = JsonSerializer.Deserialize<List<MaterialRow>>(b.FormulationJson, Json) ?? [];
+        return new BaseGlazeResponse(b.Id, b.Code, b.ParticipantCode, b.BaseNumber, b.Name, b.Description, formulation, b.DerivedFromBase?.Code, b.ChangeNote, count, max >= LabCode.MaxRecipeNumber ? null : max + 1, b.CreatedAt, recipes);
+    }
 }
