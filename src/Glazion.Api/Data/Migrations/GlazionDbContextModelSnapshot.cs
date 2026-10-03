@@ -39,6 +39,10 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("ParticipantCode")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
                     b.Property<string>("PasswordHash")
                         .IsRequired()
                         .HasMaxLength(512)
@@ -59,10 +63,74 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("ParticipantCode")
+                        .IsUnique();
+
                     b.HasIndex("Username")
                         .IsUnique();
 
                     b.ToTable("Users", "glazion");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.BaseGlaze", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("BaseNumber")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("ChangeNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("DerivedFromBaseId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<string>("FormulationJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(180)
+                        .HasColumnType("character varying(180)");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ParticipantCode")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("DerivedFromBaseId");
+
+                    b.HasIndex("OwnerUserId", "BaseNumber")
+                        .IsUnique();
+
+                    b.ToTable("BaseGlazes", "glazion");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.CaptureCode", b =>
@@ -605,6 +673,17 @@ namespace Glazion.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("AdditionsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<Guid?>("BaseGlazeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Code")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -620,9 +699,19 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(180)
                         .HasColumnType("character varying(180)");
 
+                    b.Property<string>("OutcomeNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid?>("OwnerUserId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("RecipeJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
+
+                    b.Property<int?>("RecipeNumber")
+                        .HasColumnType("integer");
 
                     b.Property<string>("SourceReference")
                         .HasMaxLength(256)
@@ -638,9 +727,20 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("OwnerUserId");
+
                     b.HasIndex("SourceReference");
 
-                    b.ToTable("Recipes", "glazion");
+                    b.HasIndex("BaseGlazeId", "RecipeNumber")
+                        .IsUnique();
+
+                    b.ToTable("Recipes", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_Recipes_CodedTriple", "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 999 AND \"Code\" IS NOT NULL)");
+                        });
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.RecipeCalculationResult", b =>
@@ -798,6 +898,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid>("OwnerUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("RecipeId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(24)
@@ -810,6 +913,8 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasIndex("ObjectKey")
                         .IsUnique();
+
+                    b.HasIndex("RecipeId");
 
                     b.HasIndex("OwnerUserId", "CreatedAt");
 
@@ -848,6 +953,24 @@ namespace Glazion.Api.Data.Migrations
                     b.HasIndex("UserId", "ExpiresAt");
 
                     b.ToTable("Sessions", "glazion");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.BaseGlaze", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.BaseGlaze", "DerivedFromBase")
+                        .WithMany()
+                        .HasForeignKey("DerivedFromBaseId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Glazion.Api.Domain.AppUser", "OwnerUser")
+                        .WithMany("BaseGlazes")
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("DerivedFromBase");
+
+                    b.Navigation("OwnerUser");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.CaptureCode", b =>
@@ -915,6 +1038,16 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("Batch");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.Recipe", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.BaseGlaze", "BaseGlaze")
+                        .WithMany("Recipes")
+                        .HasForeignKey("BaseGlazeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("BaseGlaze");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.RecipeCalculationResult", b =>
                 {
                     b.HasOne("Glazion.Api.Domain.Recipe", "Recipe")
@@ -959,9 +1092,16 @@ namespace Glazion.Api.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Glazion.Api.Domain.Recipe", "Recipe")
+                        .WithMany()
+                        .HasForeignKey("RecipeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("CaptureCode");
 
                     b.Navigation("OwnerUser");
+
+                    b.Navigation("Recipe");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.UserSession", b =>
@@ -979,7 +1119,14 @@ namespace Glazion.Api.Data.Migrations
                 {
                     b.Navigation("AssignedCodes");
 
+                    b.Navigation("BaseGlazes");
+
                     b.Navigation("Uploads");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.BaseGlaze", b =>
+                {
+                    b.Navigation("Recipes");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.CaptureCode", b =>

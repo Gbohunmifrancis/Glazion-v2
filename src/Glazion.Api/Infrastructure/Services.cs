@@ -103,6 +103,8 @@ public interface IR2ObjectStorage
     /// <summary>Signs a PUT for exactly one key and content type. Metadata keys are bare names (e.g. "upload-id"); the x-amz-meta- prefix is added and the header becomes part of the signature, so the client must send it.</summary>
     Task<PresignedUpload> CreatePutUrlAsync(string objectKey, string contentType, IReadOnlyDictionary<string, string>? metadata, CancellationToken cancellationToken);
     Task<Uri> CreateGetUrlAsync(string objectKey, CancellationToken cancellationToken);
+    /// <summary>Signed GET whose response carries Content-Disposition with the given filename (the lab code), so a saved photograph is named like the tile.</summary>
+    Task<Uri> CreateGetUrlAsync(string objectKey, string? downloadFileName, CancellationToken cancellationToken);
     Task<StoredObject?> HeadAsync(string objectKey, CancellationToken cancellationToken);
     Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken);
     Task CopyAsync(string sourceKey, string destinationKey, CancellationToken cancellationToken);
@@ -148,7 +150,9 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
         return Task.FromResult(new PresignedUpload(url, objectKey, new DateTimeOffset(expires), headers));
     }
 
-    public Task<Uri> CreateGetUrlAsync(string objectKey, CancellationToken cancellationToken)
+    public Task<Uri> CreateGetUrlAsync(string objectKey, CancellationToken cancellationToken) => CreateGetUrlAsync(objectKey, null, cancellationToken);
+
+    public Task<Uri> CreateGetUrlAsync(string objectKey, string? downloadFileName, CancellationToken cancellationToken)
     {
         EnsureConfigured();
         var request = new GetPreSignedUrlRequest
@@ -159,6 +163,11 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
             Expires = DateTime.UtcNow.AddMinutes(_options.PresignedReadMinutes),
             Protocol = PresignProtocol
         };
+        if (!string.IsNullOrWhiteSpace(downloadFileName))
+        {
+            var safe = string.Concat(downloadFileName.Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'));
+            if (safe.Length > 0) request.ResponseHeaderOverrides.ContentDisposition = $"inline; filename=\"{safe}\"";
+        }
         return Task.FromResult(new Uri(_client.GetPreSignedURL(request)));
     }
 

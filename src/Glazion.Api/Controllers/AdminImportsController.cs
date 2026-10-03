@@ -18,7 +18,7 @@ namespace Glazion.Api.Controllers;
 [ApiController]
 [Route("api/v1/admin/imports")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<AdminImportsController> logger) : ControllerBase
+public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<AdminImportsController> logger) : ControllerBase
 {
     private static readonly JsonSerializerOptions LabelJson = new(JsonSerializerDefaults.Web);
 
@@ -99,6 +99,8 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
         var existing = await db.ImportRecords.Where(x => x.BatchId == batchId && ids.Contains(x.ExternalRecordId)).ToDictionaryAsync(x => x.ExternalRecordId, StringComparer.Ordinal, cancellationToken);
         var recipeIds = request.Records.Where(x => x.RecipeId is not null).Select(x => x.RecipeId!.Value).Distinct().ToArray();
         var knownRecipes = recipeIds.Length == 0 ? [] : await db.Recipes.Where(x => recipeIds.Contains(x.Id) && x.IsActive).Select(x => x.Id).ToHashSetAsync(cancellationToken);
+        var recipeCodes = request.Records.Select(x => LabCode.NormalizeRecipe(x.RecipeCode)).Where(x => x is not null).Distinct().ToArray();
+        var recipesByCode = recipeCodes.Length == 0 ? new Dictionary<string, Guid>() : await db.Recipes.Where(x => x.Code != null && recipeCodes.Contains(x.Code) && x.IsActive).ToDictionaryAsync(x => x.Code!, x => x.Id, cancellationToken);
 
         var outcomes = new List<(ImportManifestRow Row, ImportRecord? Record, List<string> Errors, List<string> Warnings)>(request.Records.Count);
         var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -117,8 +119,17 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
             var atmosphere = string.IsNullOrWhiteSpace(row.Atmosphere) ? null : row.Atmosphere.Trim().ToLowerInvariant();
             if (atmosphere is not null && !options.AllowedAtmospheres.Contains(atmosphere)) errors.Add("invalid_atmosphere");
             if (row.ConeMin is < -20 or > 20 || row.ConeMax is < -20 or > 20 || (row.ConeMin is not null && row.ConeMax is not null && row.ConeMin > row.ConeMax)) errors.Add("invalid_cone_range");
+            Guid? resolvedRecipeId = row.RecipeId;
             if (row.RecipeId is { } recipeId && !knownRecipes.Contains(recipeId)) errors.Add("recipe_not_found");
-            if (row.RecipeId is not null && row.Umf is not null) errors.Add("recipe_and_umf_both_supplied");
+            if (!string.IsNullOrWhiteSpace(row.RecipeCode))
+            {
+                var normalizedCode = LabCode.NormalizeRecipe(row.RecipeCode);
+                if (normalizedCode is null) errors.Add("invalid_recipe_code");
+                else if (!recipesByCode.TryGetValue(normalizedCode, out var byCode)) errors.Add("recipe_code_not_found");
+                else if (row.RecipeId is not null && row.RecipeId != byCode) errors.Add("recipe_id_and_code_disagree");
+                else resolvedRecipeId = byCode;
+            }
+            if (resolvedRecipeId is not null && row.Umf is not null) errors.Add("recipe_and_umf_both_supplied");
             UmfValidationResult? umf = null;
             if (row.Umf is { } umfElement && umfElement.ValueKind != JsonValueKind.Null)
             {
@@ -145,7 +156,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
                 ConeMax = row.ConeMax,
                 Atmosphere = atmosphere,
                 LabelsJson = row.Labels is null ? "{}" : JsonSerializer.Serialize(row.Labels, LabelJson),
-                RecipeId = row.RecipeId,
+                RecipeId = resolvedRecipeId,
                 UmfJson = umf?.CanonicalJson,
                 ChemistryWarningsJson = JsonSerializer.Serialize(warnings)
             };
@@ -305,9 +316,11 @@ public static class ImageAssetMapper
 {
     public static async Task<ImageAssetResponse> ToResponseAsync(ImageAsset asset, IR2ObjectStorage storage, CancellationToken cancellationToken)
     {
-        Uri? url = asset.QualityStatus == QualityStatus.Failed ? null : await storage.CreateGetUrlAsync(asset.OriginalKey, cancellationToken);
+        var recipes = asset.Recipes.OrderByDescending(r => r.Verified).ThenBy(r => r.CreatedAt).Select(r => new RecipeLinkResponse(r.RecipeId, r.Recipe?.Name ?? string.Empty, r.Recipe?.Code, r.RelationshipType, r.Verified)).ToList();
+        // The same code everywhere: the signed download carries the lab code as its filename when one is linked.
+        var downloadName = (recipes.FirstOrDefault(r => r.RecipeCode is not null)?.RecipeCode ?? asset.Id.ToString("D")) + "." + ObjectKeyPolicy.ExtensionFor(asset.DeclaredContentType);
+        Uri? url = asset.QualityStatus == QualityStatus.Failed ? null : await storage.CreateGetUrlAsync(asset.OriginalKey, downloadName, cancellationToken);
         var chemistry = asset.CalculationResult is { } c ? new CalculationSnapshotResponse(c.Id, c.RecipeId, c.CalculationProfile, c.CalculationVersion, c.MaterialAnalysisVersion, c.ChemistrySchemaVersion, c.InputHash, c.FluxTotal, c.UmfJson, c.WarningsJson) : null;
-        var recipes = asset.Recipes.Select(r => new RecipeLinkResponse(r.RecipeId, r.Recipe?.Name ?? string.Empty, r.RelationshipType, r.Verified)).ToList();
         return new ImageAssetResponse(asset.Id, asset.SourceType, asset.UploadId, asset.ImportRecordId, asset.ImportRecord?.ExternalRecordId, asset.OwnerUserId,
             asset.TileVariantKey, asset.OriginalKey, asset.DisplayKey, asset.ThumbnailKey, asset.Format, asset.Width, asset.Height, asset.SizeBytes, asset.Sha256,
             asset.QualityStatus, asset.QualityReasonsJson, asset.QualityPolicyVersion, asset.ApprovalStatus, asset.ApprovedAt,

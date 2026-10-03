@@ -23,6 +23,7 @@ public static class VectorMetadataKeys
     public const string ColourFamily = "colourFamily";
     public const string QualityStatus = "qualityStatus";
     public const string RecipeId = "recipeId";
+    public const string RecipeCode = "recipeCode";
     public const string Modality = "modality";
 }
 
@@ -92,8 +93,10 @@ public static class ImageIndexDocumentBuilder
         if (labels.TryGetValue("surface", out var surface)) metadata[VectorMetadataKeys.Surface] = surface.ToLowerInvariant();
         if (labels.TryGetValue("opacity", out var opacity)) metadata[VectorMetadataKeys.Opacity] = opacity.ToLowerInvariant();
         if (labels.TryGetValue("colourFamily", out var colour)) metadata[VectorMetadataKeys.ColourFamily] = colour.ToLowerInvariant();
-        var recipeId = primaryRecipeId ?? asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).Select(x => (Guid?)x.RecipeId).FirstOrDefault();
+        var primary = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).FirstOrDefault(x => primaryRecipeId is null || x.RecipeId == primaryRecipeId);
+        var recipeId = primaryRecipeId ?? primary?.RecipeId;
         if (recipeId is { } r) metadata[VectorMetadataKeys.RecipeId] = r.ToString("D");
+        if (primary?.Recipe?.Code is { } recipeCode) metadata[VectorMetadataKeys.RecipeCode] = recipeCode;
 
         var versions = new ImageIndexVersions(ChemistrySchema.Version, CanonicalTextBuilder.Version,
             asset.CalculationResult?.CalculationProfile, asset.CalculationResult?.CalculationVersion, asset.CalculationResult?.MaterialAnalysisVersion, asset.QualityPolicyVersion);

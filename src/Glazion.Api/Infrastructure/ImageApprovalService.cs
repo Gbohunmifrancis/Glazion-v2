@@ -26,6 +26,11 @@ public sealed class ImageApprovalService(GlazionDbContext db, IImageIngestionSer
             try { await ingestion.AttachRecipeAsync(asset, id, adminId, verified: true, cancellationToken); }
             catch (InvalidOperationException ex) { return new ApprovalOutcome(false, 400, ex.Message); }
         }
+        else
+        {
+            // Approving the image confirms the lab code that was declared at capture (or auto-linked from the capture code).
+            foreach (var link in asset.Recipes.Where(x => !x.Verified)) link.Verified = true;
+        }
 
         var now = DateTimeOffset.UtcNow;
         asset.ApprovalStatus = ApprovalStatus.Approved;
@@ -62,5 +67,5 @@ public sealed class ImageApprovalService(GlazionDbContext db, IImageIngestionSer
         return new ApprovalOutcome(true, 204, null);
     }
 
-    public static IQueryable<ImageAsset> ForApproval(GlazionDbContext db) => db.ImageAssets.Include(x => x.Upload).Include(x => x.ImportRecord);
+    public static IQueryable<ImageAsset> ForApproval(GlazionDbContext db) => db.ImageAssets.Include(x => x.Upload).Include(x => x.ImportRecord).Include(x => x.Recipes);
 }

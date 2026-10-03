@@ -20,11 +20,41 @@ public sealed class AppUser
     public string PasswordHash { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public UserRole Role { get; set; }
+    /// <summary>Lab identity used in every code on tiles, sheets and files: group letter + two-digit participant number, e.g. "A03". Unique; assigned by an admin.</summary>
+    public string? ParticipantCode { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<CaptureCode> AssignedCodes { get; set; } = new List<CaptureCode>();
     public ICollection<Upload> Uploads { get; set; } = new List<Upload>();
+    public ICollection<BaseGlaze> BaseGlazes { get; set; } = new List<BaseGlaze>();
+}
+
+/// <summary>
+/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation is immutable: a changed base is a
+/// new base (B3) that records which base it was derived from and what changed. Base numbers are never reused.
+/// </summary>
+public sealed class BaseGlaze
+{
+    public Guid Id { get; set; }
+    public Guid OwnerUserId { get; set; }
+    public AppUser OwnerUser { get; set; } = null!;
+    /// <summary>Snapshot of the owner's participant code at creation, so the code stays stable even if the account changes.</summary>
+    public string ParticipantCode { get; set; } = string.Empty;
+    public int BaseNumber { get; set; }
+    /// <summary>"{ParticipantCode}-B{BaseNumber}", e.g. "A03-B2".</summary>
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    /// <summary>Complete base formulation as material rows [{ rawName, amount, unit }]. Never updated in place.</summary>
+    public string FormulationJson { get; set; } = "[]";
+    public Guid? DerivedFromBaseId { get; set; }
+    public BaseGlaze? DerivedFromBase { get; set; }
+    /// <summary>What changed relative to DerivedFromBase, e.g. "Original base + 2% rutile".</summary>
+    public string? ChangeNote { get; set; }
+    public Guid CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 }
 
 public sealed class UserSession
@@ -60,6 +90,19 @@ public sealed class Recipe
     public RecipeSourceType SourceType { get; set; } = RecipeSourceType.Manual;
     /// <summary>Provenance pointer for imported recipes, e.g. "{batchId}:{externalRecordId}". Never user-facing.</summary>
     public string? SourceReference { get; set; }
+    /// <summary>Participant who owns a coded variation; null for admin-created or imported recipes.</summary>
+    public Guid? OwnerUserId { get; set; }
+    /// <summary>Base this variation builds on. Set together with RecipeNumber and Code.</summary>
+    public Guid? BaseGlazeId { get; set; }
+    public BaseGlaze? BaseGlaze { get; set; }
+    /// <summary>1..999 within the base; never reused, even for failed tests.</summary>
+    public int? RecipeNumber { get; set; }
+    /// <summary>"{Participant}-B{Base}-{RecipeNumber:000}", e.g. "A03-B2-009". Unique. The short identifier written on the tile.</summary>
+    public string? Code { get; set; }
+    /// <summary>Additions on top of the base formulation as material rows [{ rawName, amount, unit }].</summary>
+    public string AdditionsJson { get; set; } = "[]";
+    /// <summary>Free-text outcome ("failed: crawled", "keeper") recorded against the number that stays assigned to this test.</summary>
+    public string? OutcomeNote { get; set; }
     public bool IsActive { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
@@ -84,6 +127,9 @@ public sealed class Upload
     public AppUser OwnerUser { get; set; } = null!;
     public Guid CaptureCodeId { get; set; }
     public CaptureCode CaptureCode { get; set; } = null!;
+    /// <summary>Recipe the user declared at capture (by lab code). Resolved and ownership-checked by the API; the image is linked to it on completion.</summary>
+    public Guid? RecipeId { get; set; }
+    public Recipe? Recipe { get; set; }
     public string ObjectKey { get; set; } = string.Empty;
     public string OriginalFileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = string.Empty;

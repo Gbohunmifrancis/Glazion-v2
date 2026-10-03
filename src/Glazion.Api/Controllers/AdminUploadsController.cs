@@ -17,7 +17,7 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
     [HttpGet]
     public async Task<ActionResult<IReadOnlyCollection<UploadResponse>>> List([FromQuery] UploadStatus? status, CancellationToken cancellationToken)
     {
-        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).AsQueryable();
+        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).AsQueryable();
         if (status is not null) query = query.Where(x => x.Status == status);
         var uploads = await query.OrderByDescending(x => x.CreatedAt).Take(200).ToListAsync(cancellationToken);
         var result = new List<UploadResponse>(uploads.Count);

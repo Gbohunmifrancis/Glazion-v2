@@ -12,7 +12,7 @@ namespace Glazion.Api.Controllers;
 [ApiController]
 [Route("api/v1/uploads")]
 [Authorize]
-public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, IOptions<UploadOptions> uploadOptions, ILogger<UploadsController> logger) : ControllerBase
+public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, ILogger<UploadsController> logger) : ControllerBase
 {
     [HttpPost]
     public async Task<ActionResult<UploadResponse>> Create(CreateUploadRequest request, CancellationToken cancellationToken)
@@ -22,6 +22,16 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         var code = await db.CaptureCodes.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId && x.IsActive && (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow), cancellationToken);
         if (code is null) return BadRequest(new { error = "Capture code is not active or is not assigned to this user." });
 
+        // The recipe code written on the tile. It must be a variation this participant owns, or a recipe assigned to the capture code.
+        Recipe? recipe = null;
+        if (!string.IsNullOrWhiteSpace(request.RecipeCode))
+        {
+            recipe = await labCodes.FindByCodeAsync(request.RecipeCode, cancellationToken);
+            if (recipe is null || !recipe.IsActive) return BadRequest(new { error = $"Recipe code '{request.RecipeCode}' was not found.", code = "recipe_code_not_found" });
+            var permitted = recipe.OwnerUserId == userId || await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken);
+            if (!permitted) return BadRequest(new { error = $"Recipe {recipe.Code} is not yours and is not assigned to this capture code.", code = "recipe_code_not_permitted" });
+        }
+
         var uploadId = Guid.CreateVersion7();
         var contentType = request.ContentType.ToLowerInvariant();
         var entity = new Upload
@@ -29,6 +39,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             Id = uploadId,
             OwnerUserId = userId,
             CaptureCodeId = code.Id,
+            RecipeId = recipe?.Id,
+            Recipe = recipe,
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = Path.GetFileName(request.FileName),
             ContentType = contentType,
@@ -56,7 +68,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
     public async Task<ActionResult<UploadResponse>> Complete(Guid uploadId, CompleteUploadRequest request, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var upload = await db.Uploads.Include(x => x.ImageAsset).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == userId, cancellationToken);
+        var upload = await db.Uploads.Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == userId, cancellationToken);
         if (upload is null) return NotFound();
         if (upload.Status is UploadStatus.Uploaded or UploadStatus.Validating or UploadStatus.NeedsReview or UploadStatus.Approved)
             return Ok(await BuildResponseAsync(upload, cancellationToken));
@@ -84,7 +96,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         {
             // Lost a race with a concurrent completion (stamp mismatch or the unique ImageAssets.UploadId index); return the winner's state.
             db.ChangeTracker.Clear();
-            var current = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).SingleAsync(x => x.Id == uploadId, cancellationToken);
+            var current = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).SingleAsync(x => x.Id == uploadId, cancellationToken);
             return Ok(await BuildResponseAsync(current, cancellationToken));
         }
         logger.LogInformation("Upload {UploadId} completed for user {UserId}; image {ImageId} queued for validation", uploadId, userId, upload.ImageAsset.Id);
@@ -94,14 +106,14 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
     [HttpGet("{uploadId:guid}")]
     public async Task<ActionResult<UploadResponse>> Get(Guid uploadId, CancellationToken cancellationToken)
     {
-        var upload = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken);
+        var upload = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken);
         return upload is null ? NotFound() : Ok(await BuildResponseAsync(upload, cancellationToken));
     }
 
     [HttpGet]
     public async Task<ActionResult<IReadOnlyCollection<UploadResponse>>> List(CancellationToken cancellationToken)
     {
-        var uploads = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Where(x => x.OwnerUserId == User.GetUserId()).OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(cancellationToken);
+        var uploads = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Where(x => x.OwnerUserId == User.GetUserId()).OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(cancellationToken);
         var responses = new List<UploadResponse>(uploads.Count);
         foreach (var upload in uploads) responses.Add(await BuildResponseAsync(upload, cancellationToken));
         return Ok(responses);
@@ -129,7 +141,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         return ToResponse(upload, url);
     }
 
-    public static UploadResponse ToResponse(Upload upload, Uri? url) => new(upload.Id, upload.Status, upload.ObjectKey, upload.OriginalFileName, upload.ContentType, upload.DeclaredSizeBytes, upload.CreatedAt, upload.UploadedAt, upload.CompletedAt, upload.FailureReason, url, upload.ImageAsset?.Id, NextActionFor(upload.Status));
+    public static UploadResponse ToResponse(Upload upload, Uri? url) => new(upload.Id, upload.Status, upload.ObjectKey, upload.OriginalFileName, upload.ContentType, upload.DeclaredSizeBytes, upload.CreatedAt, upload.UploadedAt, upload.CompletedAt, upload.FailureReason, url, upload.ImageAsset?.Id, NextActionFor(upload.Status), upload.Recipe?.Code);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {

@@ -9,6 +9,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<UserSession> Sessions => Set<UserSession>();
     public DbSet<CaptureCode> CaptureCodes => Set<CaptureCode>();
     public DbSet<Recipe> Recipes => Set<Recipe>();
+    public DbSet<BaseGlaze> BaseGlazes => Set<BaseGlaze>();
     public DbSet<CodeRecipe> CodeRecipes => Set<CodeRecipe>();
     public DbSet<Upload> Uploads => Set<Upload>();
     public DbSet<ImageAsset> ImageAssets => Set<ImageAsset>();
@@ -30,6 +31,22 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.Username).HasMaxLength(80).IsRequired();
             entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
             entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.ParticipantCode).HasMaxLength(8);
+            entity.HasIndex(x => x.ParticipantCode).IsUnique();
+        });
+
+        modelBuilder.Entity<BaseGlaze>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ParticipantCode).HasMaxLength(8).IsRequired();
+            entity.Property(x => x.Code).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
+            entity.Property(x => x.FormulationJson).HasColumnType("jsonb");
+            entity.Property(x => x.ChangeNote).HasMaxLength(500);
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.HasIndex(x => new { x.OwnerUserId, x.BaseNumber }).IsUnique();
+            entity.HasOne(x => x.OwnerUser).WithMany(x => x.BaseGlazes).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.DerivedFromBase).WithMany().HasForeignKey(x => x.DerivedFromBaseId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<UserSession>(entity =>
@@ -56,6 +73,15 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.SourceReference).HasMaxLength(256);
             entity.HasIndex(x => x.SourceReference);
+            entity.Property(x => x.Code).HasMaxLength(32);
+            entity.Property(x => x.AdditionsJson).HasColumnType("jsonb");
+            entity.Property(x => x.OutcomeNote).HasMaxLength(500);
+            entity.HasIndex(x => x.Code).IsUnique();
+            entity.HasIndex(x => new { x.BaseGlazeId, x.RecipeNumber }).IsUnique();
+            entity.HasIndex(x => x.OwnerUserId);
+            entity.HasOne(x => x.BaseGlaze).WithMany(x => x.Recipes).HasForeignKey(x => x.BaseGlazeId).OnDelete(DeleteBehavior.Restrict);
+            entity.ToTable(t => t.HasCheckConstraint("CK_Recipes_CodedTriple",
+                "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 999 AND \"Code\" IS NOT NULL)"));
         });
 
         modelBuilder.Entity<CodeRecipe>(entity =>
@@ -77,6 +103,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.Uploads).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.CaptureCode).WithMany(x => x.Uploads).HasForeignKey(x => x.CaptureCodeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<RecipeCalculationResult>(entity =>

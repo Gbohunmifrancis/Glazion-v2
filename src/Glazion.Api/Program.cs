@@ -27,6 +27,7 @@ try
     builder.Services.AddScoped<IR2ObjectStorage, R2ObjectStorage>();
     builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
     builder.Services.AddScoped<ImageApprovalService>();
+    builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();

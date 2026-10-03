@@ -66,6 +66,10 @@ Swagger is available in Development at `/swagger`.
 
 After step 10 the API creates an `ImageAsset` (the canonical `imageId`) and enqueues `image.validate`. The in-process worker streams the object from R2, verifies SHA-256, format, and dimensions, quarantines failures, and moves the upload to `NeedsReview`. Approval (step 11) is only accepted once validation has run and may attach a `recipeId`.
 
+## Lab codes
+
+Every test tile, recipe sheet, photograph and database record shares one short code: `A03-B2-009` is group A, participant 03, base glaze 2, variation 009. Admins assign participant codes on users; participants (or admins on their behalf) register immutable base glazes and numbered variations; the code is declared at capture (`recipeCode` on `POST /api/v1/uploads`), accepted in import manifests, carried into vector metadata, and used as the download filename. Rules and endpoints: [`docs/lab-code-naming.md`](docs/lab-code-naming.md).
+
 ## Bulk import of the labelled corpus
 
 The importer never holds R2 credentials. It registers manifest rows with the API, receives API-generated object keys plus presigned `PUT` URLs, uploads directly to R2 with bounded concurrency, then asks the API to verify each object and create the image asset, its recipe/UMF link, and its validation job.

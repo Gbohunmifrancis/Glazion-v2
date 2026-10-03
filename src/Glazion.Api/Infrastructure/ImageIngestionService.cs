@@ -36,12 +36,20 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
         };
         db.ImageAssets.Add(asset);
 
-        // A capture code with exactly one assigned recipe identifies the recipe unambiguously; link it unverified
-        // so the curator confirms at review. Several assigned recipes leave the choice to the curator.
-        var recipeIds = await db.CodeRecipes.AsNoTracking()
-            .Where(x => x.CaptureCodeId == upload.CaptureCodeId && x.Recipe.IsActive)
-            .Select(x => x.RecipeId).Take(2).ToListAsync(cancellationToken);
-        if (recipeIds.Count == 1) await AttachRecipeAsync(asset, recipeIds[0], null, verified: false, cancellationToken);
+        if (upload.RecipeId is { } declared)
+        {
+            // The user wrote this lab code on the tile; the API already checked ownership at upload creation.
+            await AttachRecipeAsync(asset, declared, null, verified: false, cancellationToken);
+        }
+        else
+        {
+            // No code declared: a capture code with exactly one assigned recipe identifies it unambiguously; link it
+            // unverified so the curator confirms at review. Several assigned recipes leave the choice to the curator.
+            var recipeIds = await db.CodeRecipes.AsNoTracking()
+                .Where(x => x.CaptureCodeId == upload.CaptureCodeId && x.Recipe.IsActive)
+                .Select(x => x.RecipeId).Take(2).ToListAsync(cancellationToken);
+            if (recipeIds.Count == 1) await AttachRecipeAsync(asset, recipeIds[0], null, verified: false, cancellationToken);
+        }
 
         await JobQueue.EnqueueAsync(db, JobTypes.ImageValidate, EntityTypes.Image, asset.Id, JobQueue.DedupeKeyFor(JobTypes.ImageValidate, asset.Id), null, cancellationToken);
         return asset;

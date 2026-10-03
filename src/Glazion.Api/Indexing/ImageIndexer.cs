@@ -30,7 +30,7 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
 
     public async Task<JobResult> SyncAsync(Guid imageId, CancellationToken cancellationToken)
     {
-        var asset = await db.ImageAssets.Include(x => x.CalculationResult).Include(x => x.Recipes)
+        var asset = await db.ImageAssets.Include(x => x.CalculationResult).Include(x => x.Recipes).ThenInclude(x => x.Recipe)
             .SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
         if (asset is null) return JobResult.Fail("asset_not_found");
 
