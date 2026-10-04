@@ -1,3 +1,4 @@
+using Glazion.Api.Infrastructure;
 using Glazion.Api.Contracts;
 using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authorization;

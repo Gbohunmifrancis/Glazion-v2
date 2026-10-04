@@ -223,5 +223,5 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
     }
 
     private static ApiProblemException Validation(string field, string message) =>
-        new(400, "validation_error", "Validation failed", "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = new Dictionary<string, string[]> { [field] = [message] } });
+        new(400, "validation_error", "Validation failed", message, new Dictionary<string, object?> { ["errors"] = new Dictionary<string, string[]> { [field] = [message] } });
 }

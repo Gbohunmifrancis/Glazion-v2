@@ -66,6 +66,7 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
             }
             await db.SaveChangesAsync(cancellationToken);
             logger.LogInformation("Image {ImageId} indexed at source version {SourceVersion} ({Modalities})", imageId, asset.SourceVersion, string.Join(",", live.Select(x => x.Modality)));
+            await MarkUploadIndexedAsync(asset, cancellationToken);
             return JobResult.Succeeded;
         }
         catch (VectorIndexException ex)
@@ -74,6 +75,22 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
             foreach (var record in records) { record.LastErrorCode = ex.Code.ToString(); record.LastErrorDetail = Truncate(ex.Message); record.UpdatedAt = DateTimeOffset.UtcNow; }
             await db.SaveChangesAsync(cancellationToken);
             return ex.IsTransient ? JobResult.Retry(ex.Code.ToString(), ex.Message) : JobResult.Fail(ex.Code.ToString(), ex.Message);
+        }
+    }
+
+    /// <summary>The participant's upload moves Approved → Indexed once its image is searchable (UploadStatus is part of the v2 contract).</summary>
+    private async Task MarkUploadIndexedAsync(ImageAsset asset, CancellationToken cancellationToken)
+    {
+        if (asset.UploadId is not { } uploadId) return;
+        var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId && (x.Status == UploadStatus.Approved || x.Status == UploadStatus.Indexing), cancellationToken);
+        if (upload is null) return;
+        upload.Status = UploadStatus.Indexed;
+        upload.ConcurrencyStamp = Guid.NewGuid();
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException)
+        {
+            // A reviewer changed the upload meanwhile (e.g. rejected it); that change queues its own index sync.
+            db.Entry(upload).State = EntityState.Detached;
         }
     }
 

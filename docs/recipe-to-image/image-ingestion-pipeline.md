@@ -296,16 +296,16 @@ Approval is the boundary of this slice. The next slice enqueues
 ## 8. API surface added by this slice
 
 ```text
-POST /api/v1/admin/imports                              create batch; autoApprove is explicit (default false)
-GET  /api/v1/admin/imports                              list batches with counts
-GET  /api/v1/admin/imports/{batchId}                    import report (counts by state and chemistry outcome)
-GET  /api/v1/admin/imports/{batchId}/records            records; filter by status; cursor = externalRecordId
-POST /api/v1/admin/imports/{batchId}/records            register ≤200 rows → object keys + presigned PUTs
-POST /api/v1/admin/imports/{batchId}/records/complete   HeadObject verify → image assets + chemistry + jobs
-POST /api/v1/admin/imports/{batchId}/close
-GET  /api/v1/admin/images                               filter by approval / quality / chemistry status
-GET  /api/v1/admin/images/{imageId}                     one image: provenance, recipe links, pinned UMF snapshot
-POST /api/v1/admin/uploads/{uploadId}/approve           now gated on validation; optional { "recipeId": ... }
+POST /api/v2/admin/imports                              create batch; autoApprove is explicit (default false)
+GET  /api/v2/admin/imports                              list batches with counts
+GET  /api/v2/admin/imports/{batchId}                    import report (counts by state and chemistry outcome)
+GET  /api/v2/admin/imports/{batchId}/records            records; filter by status; cursor = externalRecordId
+POST /api/v2/admin/imports/{batchId}/records            register ≤200 rows → object keys + presigned PUTs
+POST /api/v2/admin/imports/{batchId}/records/complete   HeadObject verify → image assets + chemistry + jobs
+POST /api/v2/admin/imports/{batchId}/close
+GET  /api/v2/admin/images                               filter by approval / quality / chemistry status
+GET  /api/v2/admin/images/{imageId}                     one image: provenance, recipe links, pinned UMF snapshot
+POST /api/v2/admin/uploads/{uploadId}/approve           now gated on validation; optional { "note": ..., "recipeId": ... }
 ```
 
 `UploadResponse` gains `imageId` (null until `complete` succeeds) and `nextAction`

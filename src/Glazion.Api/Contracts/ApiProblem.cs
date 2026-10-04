@@ -14,7 +14,17 @@ public sealed class ApiProblemException(int status, string code, string title, s
 /// <summary>Phase-two (/api/v2) error shape: RFC 7807 problem details with a stable machine-readable "code" (PRD §10, §13).</summary>
 public static class ApiProblems
 {
-    public static ObjectResult ToResult(HttpContext http, ApiProblemException ex)
+    public static ApiProblemException Validation(string field, string message) =>
+        new(400, "validation_error", "Validation failed", message, new Dictionary<string, object?> { ["errors"] = new Dictionary<string, string[]> { [field] = [message] } });
+
+    public static ApiProblemException NotFound(string what) => new(404, "not_found", "Not found", $"{what} was not found.");
+
+    public static ApiProblemException Conflict(string code, string detail) => new(409, code, "Conflict", detail);
+
+    public static ObjectResult ToResult(HttpContext http, ApiProblemException ex) =>
+        new(Build(http, ex)) { StatusCode = ex.Status, ContentTypes = { "application/problem+json" } };
+
+    public static ProblemDetails Build(HttpContext http, ApiProblemException ex)
     {
         var problem = new ProblemDetails
         {
@@ -27,6 +37,6 @@ public static class ApiProblems
         problem.Extensions["code"] = ex.Code;
         problem.Extensions["traceId"] = http.TraceIdentifier;
         foreach (var (key, value) in ex.Extensions) problem.Extensions[key] = value;
-        return new ObjectResult(problem) { StatusCode = ex.Status, ContentTypes = { "application/problem+json" } };
+        return problem;
     }
 }

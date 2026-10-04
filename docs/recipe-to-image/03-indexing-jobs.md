@@ -89,18 +89,18 @@ The in-memory index enforces dimension per namespace for the same reason.
 
 Approval now lives in one service (`ImageApprovalService`) used by both the upload-scoped and the
 image-scoped endpoints, so imported images that landed in review can be approved or rejected
-(`POST /api/v1/admin/images/{imageId}/approve|reject`) exactly like mobile uploads. This closed a
+(`POST /api/v2/admin/images/{imageId}/approve|reject`) exactly like mobile uploads. This closed a
 gap from slice 1: a batch with `autoApprove = false` previously had no approval path.
 
 ```text
-POST /api/v1/admin/images/{imageId}/approve   { recipeId? } — any source; gated on validation; queues index sync
-POST /api/v1/admin/images/{imageId}/reject    { reason? }   — queues index removal if the image was approved
-GET  /api/v1/admin/index/status      approved vs indexed images, backlog, per-namespace manifest counts
+POST /api/v2/admin/images/{imageId}/approve   { note?, recipeId? } — any source; gated on validation; queues index sync
+POST /api/v2/admin/images/{imageId}/reject    { reason? }   — queues index removal if the image was approved
+GET  /api/v2/admin/index/status      approved vs indexed images, backlog, per-namespace manifest counts
                                      (indexed / superseded / errored) alongside the provider's own counts,
                                      index job counts, provider name, embedding model/version, schema version
-POST /api/v1/admin/index/rebuild     { imageIds?: [...], includeNonApproved?: bool } → enqueues sync jobs
-GET  /api/v1/admin/jobs              ?status=&jobType=&limit=   any job type
-POST /api/v1/admin/jobs/{id}/retry   re-queue a Failed / DeadLetter job after fixing the cause
+POST /api/v2/admin/index/rebuild     { imageIds?: [...], includeNonApproved?: bool } → enqueues sync jobs
+GET  /api/v2/admin/jobs              ?status=&jobType=&limit=   any job type
+POST /api/v2/admin/jobs/{id}/retry   re-queue a Failed / DeadLetter job after fixing the cause
 ```
 
 `GET /admin/imports/{batchId}` now reports `indexed` next to `approved`, which is the

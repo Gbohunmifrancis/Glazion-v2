@@ -28,7 +28,9 @@ public sealed class UploadOptions
 
 public sealed class SessionOptions
 {
-    public int LifetimeHours { get; set; } = 24;
+    /// <summary>Access-token lifetime. Short, because a refresh token renews it.</summary>
+    public int AccessTokenMinutes { get; set; } = 60;
+    public int RefreshTokenDays { get; set; } = 30;
 }
 
 public sealed class IngestionOptions
@@ -91,8 +93,21 @@ public sealed class PasswordService : IPasswordService
 
 public static class TokenService
 {
-    public static string CreateToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+    /// <summary>256-bit random token, URL-safe base64 (no padding).</summary>
+    public static string CreateToken() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
     public static string HashToken(string token) => Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
+}
+
+public static class GlazionClaims
+{
+    public const string SessionId = "sid";
+    public const string AccountStatus = "account_status";
+}
+
+public static class GlazionPolicies
+{
+    /// <summary>Any signed-in account, including Pending: /me and sign-out (PRD §6.4 "pending users reach only status screens").</summary>
+    public const string AnyAccount = "AnyAccount";
 }
 
 public sealed record PresignedUpload(string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers);
@@ -214,12 +229,16 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
     }
 }
 
+/// <summary>
+/// Opaque bearer tokens backed by UserSessions. Suspended and disabled accounts fail authentication outright;
+/// pending accounts authenticate with account_status=Pending, which the default policy refuses everywhere but /me.
+/// </summary>
 public sealed class SessionAuthenticationHandler : AuthenticationHandler<AuthenticationSchemeOptions>
 {
     private readonly GlazionDbContext _db;
 
-    public SessionAuthenticationHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder, ISystemClock clock, GlazionDbContext db)
-        : base(options, logger, encoder, clock) => _db = db;
+    public SessionAuthenticationHandler(IOptionsMonitor<AuthenticationSchemeOptions> options, ILoggerFactory logger, System.Text.Encodings.Web.UrlEncoder encoder, GlazionDbContext db)
+        : base(options, logger, encoder) => _db = db;
 
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
     {
@@ -231,13 +250,16 @@ public sealed class SessionAuthenticationHandler : AuthenticationHandler<Authent
         var hash = TokenService.HashToken(raw);
         var session = await _db.Sessions.AsNoTracking().Include(x => x.User)
             .SingleOrDefaultAsync(x => x.TokenHash == hash && x.RevokedAt == null && x.ExpiresAt > DateTimeOffset.UtcNow, Context.RequestAborted);
-        if (session is null || !session.User.IsActive) return AuthenticateResult.Fail("Invalid or expired session");
+        if (session is null) return AuthenticateResult.Fail("Invalid or expired session");
+        if (session.User.Status is Domain.AccountStatus.Suspended or Domain.AccountStatus.Disabled) return AuthenticateResult.Fail("Account is not active");
 
         var claims = new[]
         {
             new Claim(ClaimTypes.NameIdentifier, session.User.Id.ToString()),
             new Claim(ClaimTypes.Name, session.User.Username),
-            new Claim(ClaimTypes.Role, session.User.Role.ToString())
+            new Claim(ClaimTypes.Role, session.User.Role.ToString()),
+            new Claim(GlazionClaims.SessionId, session.Id.ToString()),
+            new Claim(GlazionClaims.AccountStatus, session.User.Status.ToString())
         };
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(new ClaimsIdentity(claims, Scheme.Name)), Scheme.Name));
     }

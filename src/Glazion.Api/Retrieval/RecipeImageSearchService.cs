@@ -352,7 +352,7 @@ public sealed class RecipeImageSearchService(
     private async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
     {
         if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
-        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive, cancellationToken);
+        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken);
     }
 
     // ---- Filters (plan §11.6) ----
@@ -591,5 +591,5 @@ public sealed class RecipeImageSearchService(
     private static ApiProblemException Validation(string field, string message) => ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
 
     private static ApiProblemException ValidationProblem(Dictionary<string, string[]> errors) =>
-        new(400, "validation_error", "Validation failed", "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+        new(400, "validation_error", "Validation failed", errors.Values.SelectMany(x => x).FirstOrDefault() ?? "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
 }

@@ -50,17 +50,20 @@ The mobile/web client never receives R2 credentials. It creates an upload throug
 
 ## API flow
 
-1. `POST /api/v1/auth/login`
-2. Admin creates user: `POST /api/v1/admin/users`
-3. Admin creates code: `POST /api/v1/admin/codes`
-4. Admin creates recipes: `POST /api/v1/admin/recipes`
-5. Admin assigns recipe IDs: `POST /api/v1/admin/codes/{codeId}/recipes`
-6. User loads context: `GET /api/v1/me/capture-context`
-7. User creates upload: `POST /api/v1/uploads`
-8. User gets R2 URL: `POST /api/v1/uploads/{uploadId}/presign`
+Everything is under `/api/v2` and follows the contract in the clients' `@glazion/types` (numeric enums,
+`PagedResult` lists, RFC 7807 errors with a `code`). Details: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
+
+1. Sign in: `POST /api/v2/auth/login` → access + refresh token; renew with `POST /api/v2/auth/refresh` (rotating). Participants may self-register with `POST /api/v2/auth/register` and wait as Pending until an admin activates them (`PATCH /api/v2/admin/users/{id}/status`).
+2. Admin creates user: `POST /api/v2/admin/users`
+3. Admin creates recipes: `POST /api/v2/admin/recipes`
+4. Admin issues a capture code: `POST /api/v2/admin/capture-codes` (the plain code is returned once)
+5. Admin adds recipes to it: `POST /api/v2/admin/capture-codes/{codeId}/recipes`
+6. User loads context: `GET /api/v2/me/capture-context`
+7. User creates upload: `POST /api/v2/uploads` (optionally declaring `recipeId` or a lab `recipeCode`)
+8. User gets R2 URL: `POST /api/v2/uploads/{uploadId}/presign`
 9. Client performs `PUT` to the returned R2 URL using returned headers.
-10. Client completes: `POST /api/v1/uploads/{uploadId}/complete`
-11. Admin reviews: `GET /api/v1/admin/uploads?status=Uploaded`, then approve/reject.
+10. Client completes: `POST /api/v2/uploads/{uploadId}/complete`
+11. Admin reviews: `GET /api/v2/admin/uploads?status=4` (NeedsReview), then approve (`{ note? }`) or reject (`{ reason }`). The upload becomes Indexed once searchable.
 
 Swagger is available in Development at `/swagger`.
 
@@ -79,7 +82,7 @@ curl -X POST http://localhost:5136/api/v2/recipe-image/search \
 
 ## Frontend
 
-The web and mobile clients live in `Realdiamond/glazion`. Search, the UMF calculator and materials match their contracts; the core auth, upload and admin endpoints do not yet (the clients target a `/api/v2` schema this API serves under `/api/v1` with other shapes). Details and the decision needed: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
+The web and mobile clients live in `Realdiamond/glazion`. This API serves the `/api/v2` contract they are built on: auth with rotating refresh tokens and account status, capture codes, uploads, admin review, search, the UMF calculator and materials. Their own `packages/api-client` was run against it end to end. Chat and forgot-password are not implemented yet. What the apps need to switch over, and the remaining gaps: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
 
 ## UMF calculator
 
@@ -87,7 +90,7 @@ The client's calculator (`Realdiamond/glazion` `packages/chemistry`) is ported t
 
 ## Lab codes
 
-Every test tile, recipe sheet, photograph and database record shares one short code: `A03-B2-009` is group A, participant 03, base glaze 2, variation 009. Admins assign participant codes on users; participants (or admins on their behalf) register immutable base glazes and numbered variations; the code is declared at capture (`recipeCode` on `POST /api/v1/uploads`), accepted in import manifests, carried into vector metadata, and used as the download filename. Rules and endpoints: [`docs/lab-code-naming.md`](docs/lab-code-naming.md).
+Every test tile, recipe sheet, photograph and database record shares one short code: `A03-B2-009` is group A, participant 03, base glaze 2, variation 009. Admins assign participant codes on users; participants (or admins on their behalf) register immutable base glazes and numbered variations; the code is declared at capture (`recipeCode` on `POST /api/v2/uploads`), accepted in import manifests, carried into vector metadata, and used as the download filename. Rules and endpoints: [`docs/lab-code-naming.md`](docs/lab-code-naming.md).
 
 ## Bulk import of the labelled corpus
 
@@ -101,18 +104,18 @@ dotnet run --project tools/Glazion.Importer -- \
   --batch-name corpus-2026-09 --concurrency 16
 ```
 
-The run is resumable (`--state import-state.json`, and registration is idempotent server-side). `GET /api/v1/admin/imports/{batchId}` returns the import report; `GET /api/v1/admin/images/{imageId}` shows one image with its provenance, recipe links, and pinned UMF snapshot.
+The run is resumable (`--state import-state.json`, and registration is idempotent server-side). `GET /api/v2/admin/imports/{batchId}` returns the import report; `GET /api/v2/admin/images/{imageId}` shows one image with its provenance, recipe links, and pinned UMF snapshot.
 
 Endpoints added by this slice:
 
 ```text
-POST /api/v1/admin/imports                              create batch (autoApprove is explicit, default false)
-POST /api/v1/admin/imports/{batchId}/records            register ≤200 manifest rows → object keys + presigned PUTs
-POST /api/v1/admin/imports/{batchId}/records/complete   HeadObject verify → image assets + jobs
-GET  /api/v1/admin/imports/{batchId}                    import report (counts by state and chemistry)
-GET  /api/v1/admin/imports/{batchId}/records            records, filter by status, cursor on externalRecordId
-POST /api/v1/admin/imports/{batchId}/close
-GET  /api/v1/admin/images[/{imageId}]                   image identity, recipe links, UMF snapshot
+POST /api/v2/admin/imports                              create batch (autoApprove is explicit, default false)
+POST /api/v2/admin/imports/{batchId}/records            register ≤200 manifest rows → object keys + presigned PUTs
+POST /api/v2/admin/imports/{batchId}/records/complete   HeadObject verify → image assets + jobs
+GET  /api/v2/admin/imports/{batchId}                    import report (counts by state and chemistry)
+GET  /api/v2/admin/imports/{batchId}/records            records, filter by status, cursor on externalRecordId
+POST /api/v2/admin/imports/{batchId}/close
+GET  /api/v2/admin/images[/{imageId}]                   image identity, recipe links, UMF snapshot
 ```
 
 ## Concurrency and performance choices

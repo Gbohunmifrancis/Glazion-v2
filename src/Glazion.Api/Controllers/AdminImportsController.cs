@@ -16,7 +16,7 @@ namespace Glazion.Api.Controllers;
 /// verify each object with HeadObject and create the canonical image asset.
 /// </summary>
 [ApiController]
-[Route("api/v1/admin/imports")]
+[Route("api/v2/admin/imports")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<AdminImportsController> logger) : ControllerBase
 {
@@ -40,7 +40,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
         db.ImportBatches.Add(batch);
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Import batch {BatchId} created by {UserId} (autoApprove={AutoApprove})", batch.Id, batch.CreatedBy, batch.AutoApprove);
-        return Created($"/api/v1/admin/imports/{batch.Id}", await ToResponseAsync(batch, cancellationToken));
+        return Created($"/api/v2/admin/imports/{batch.Id}", await ToResponseAsync(batch, cancellationToken));
     }
 
     [HttpGet]
@@ -264,7 +264,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 
 /// <summary>Read side of the identity model: one call shows an image, its provenance, its recipe links, and its pinned UMF snapshot.</summary>
 [ApiController]
-[Route("api/v1/admin/images")]
+[Route("api/v2/admin/images")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals) : ControllerBase
 {
@@ -274,7 +274,7 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
     {
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
         if (asset is null) return NotFound();
-        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, cancellationToken);
+        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, request?.Note, cancellationToken);
         return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
     }
 

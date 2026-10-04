@@ -13,7 +13,7 @@ clears the confidence threshold the response says `no_reliable_match`.
 ## 1. Endpoints
 
 New phase-two routes use the `/api/v2` prefix and RFC 7807 problem details, as PRD §10 requires.
-The rest of the API is still on `/api/v1`.
+The whole API is on `/api/v2` (the core endpoints moved in [`docs/frontend-alignment.md`](../frontend-alignment.md)).
 
 ```text
 POST /api/v2/recipe-image/search             Idempotency-Key header honoured

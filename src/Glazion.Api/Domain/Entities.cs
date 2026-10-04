@@ -1,17 +1,24 @@
+using System.Text.Json.Serialization;
+
 namespace Glazion.Api.Domain;
 
-public enum UserRole { Admin, User }
-public enum UploadStatus { Created, AwaitingUpload, Uploaded, Validating, NeedsReview, Approved, Rejected, Failed, Cancelled }
-public enum RecipeSourceType { Manual, Imported }
-public enum ImageSourceType { UserUpload, Import }
-public enum QualityStatus { Pending, Passed, NeedsReview, Failed }
-public enum ApprovalStatus { Pending, Approved, Rejected, Superseded }
-public enum ChemistryStatus { Missing, Pending, Linked, Invalid }
-public enum ImportBatchStatus { Open, Closed }
-public enum ImportRecordStatus { Registered, Uploaded, Validated, NeedsReview, Failed }
-public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
-public enum RecipeImageRelationship { TestTile, Reference, Variant }
-public enum IndexModality { Chemistry, Text, Visual }
+// The three account/upload enums travel as numbers: their values are part of the v2 API contract (the clients'
+// @glazion/types mirrors them). Never renumber. Every other enum is operational and travels by name.
+public enum UserRole { Admin = 0, User = 1 }
+/// <summary>PRD AUTH-02. Pending accounts can sign in but only reach /me; suspended and disabled accounts cannot sign in.</summary>
+public enum AccountStatus { Pending = 0, Active = 1, Suspended = 2, Disabled = 3 }
+/// <summary>PRD UPLOAD-07 states. Stored by name, serialised by number.</summary>
+public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Validating = 3, NeedsReview = 4, Approved = 5, Rejected = 6, Indexing = 7, Indexed = 8, Failed = 9, Cancelled = 10 }
+[JsonConverter(typeof(JsonStringEnumConverter<RecipeSourceType>))] public enum RecipeSourceType { Manual, Imported }
+[JsonConverter(typeof(JsonStringEnumConverter<ImageSourceType>))] public enum ImageSourceType { UserUpload, Import }
+[JsonConverter(typeof(JsonStringEnumConverter<QualityStatus>))] public enum QualityStatus { Pending, Passed, NeedsReview, Failed }
+[JsonConverter(typeof(JsonStringEnumConverter<ApprovalStatus>))] public enum ApprovalStatus { Pending, Approved, Rejected, Superseded }
+[JsonConverter(typeof(JsonStringEnumConverter<ChemistryStatus>))] public enum ChemistryStatus { Missing, Pending, Linked, Invalid }
+[JsonConverter(typeof(JsonStringEnumConverter<ImportBatchStatus>))] public enum ImportBatchStatus { Open, Closed }
+[JsonConverter(typeof(JsonStringEnumConverter<ImportRecordStatus>))] public enum ImportRecordStatus { Registered, Uploaded, Validated, NeedsReview, Failed }
+[JsonConverter(typeof(JsonStringEnumConverter<JobStatus>))] public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
+[JsonConverter(typeof(JsonStringEnumConverter<RecipeImageRelationship>))] public enum RecipeImageRelationship { TestTile, Reference, Variant }
+[JsonConverter(typeof(JsonStringEnumConverter<IndexModality>))] public enum IndexModality { Chemistry, Text, Visual }
 
 public sealed class AppUser
 {
@@ -20,9 +27,10 @@ public sealed class AppUser
     public string PasswordHash { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
     public UserRole Role { get; set; }
+    public AccountStatus Status { get; set; } = AccountStatus.Active;
+    public string? Email { get; set; }
     /// <summary>Lab identity used in every code on tiles, sheets and files: group letter + two-digit participant number, e.g. "A03". Unique; assigned by an admin.</summary>
     public string? ParticipantCode { get; set; }
-    public bool IsActive { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<CaptureCode> AssignedCodes { get; set; } = new List<CaptureCode>();
@@ -62,21 +70,36 @@ public sealed class UserSession
     public Guid Id { get; set; }
     public Guid UserId { get; set; }
     public AppUser User { get; set; } = null!;
+    /// <summary>SHA-256 of the access token. Tokens themselves are never stored.</summary>
     public string TokenHash { get; set; } = string.Empty;
     public DateTimeOffset ExpiresAt { get; set; }
+    /// <summary>SHA-256 of the refresh token. Refresh rotates: the session is revoked and a new one issued.</summary>
+    public string? RefreshTokenHash { get; set; }
+    public DateTimeOffset? RefreshExpiresAt { get; set; }
+    /// <summary>Set when a refresh replaced this session; presenting its refresh token again is treated as theft.</summary>
+    public Guid? ReplacedBySessionId { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? RevokedAt { get; set; }
 }
 
+/// <summary>
+/// An administrative routing and labelling reference (plan §3.5), not a password. The full code is shown once at
+/// creation (CAP-02); only its SHA-256 and last four characters are stored.
+/// </summary>
 public sealed class CaptureCode
 {
     public Guid Id { get; set; }
-    public string Code { get; set; } = string.Empty;
+    public string CodeHash { get; set; } = string.Empty;
+    public string MaskedSuffix { get; set; } = string.Empty;
+    public string? LabelPrefix { get; set; }
     public Guid AssignedUserId { get; set; }
     public AppUser AssignedUser { get; set; } = null!;
     public bool IsActive { get; set; } = true;
+    public Guid? CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? ExpiresAt { get; set; }
+    public DateTimeOffset? RevokedAt { get; set; }
+    public Guid? RevokedBy { get; set; }
     public ICollection<CodeRecipe> Recipes { get; set; } = new List<CodeRecipe>();
     public ICollection<Upload> Uploads { get; set; } = new List<Upload>();
 }
@@ -138,7 +161,12 @@ public sealed class Upload
     public long? ActualSizeBytes { get; set; }
     public string? ETag { get; set; }
     public UploadStatus Status { get; set; } = UploadStatus.Created;
+    /// <summary>Why processing failed (validation, quarantine). Review decisions go in ReviewNote.</summary>
     public string? FailureReason { get; set; }
+    /// <summary>The reviewer's note: the reason on rejection, the optional note on approval.</summary>
+    public string? ReviewNote { get; set; }
+    public DateTimeOffset? ReviewedAt { get; set; }
+    public Guid? ReviewedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset? UploadedAt { get; set; }
     public DateTimeOffset? CompletedAt { get; set; }

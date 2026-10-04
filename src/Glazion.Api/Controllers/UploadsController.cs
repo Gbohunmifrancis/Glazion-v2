@@ -4,36 +4,62 @@ using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace Glazion.Api.Controllers;
 
+/// <summary>
+/// The capture flow: create → presign → PUT to R2 → complete. The API never receives the image bytes; it signs one
+/// exact key, then verifies the stored object before anything else happens (docs/recipe-to-image/image-ingestion-pipeline.md).
+/// </summary>
 [ApiController]
-[Route("api/v1/uploads")]
+[Route("api/v2/uploads")]
 [Authorize]
 public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, ILogger<UploadsController> logger) : ControllerBase
 {
-    [HttpPost]
-    public async Task<ActionResult<UploadResponse>> Create(CreateUploadRequest request, CancellationToken cancellationToken)
+    [HttpGet]
+    public Task<PagedResult<UploadDto>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] UploadStatus? status, CancellationToken cancellationToken)
     {
-        ContractValidation.ValidateUpload(request.FileName, request.ContentType, request.SizeBytes, uploadOptions.Value);
-        var userId = User.GetUserId();
-        var code = await db.CaptureCodes.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId && x.IsActive && (x.ExpiresAt == null || x.ExpiresAt > DateTimeOffset.UtcNow), cancellationToken);
-        if (code is null) return BadRequest(new { error = "Capture code is not active or is not assigned to this user." });
+        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Where(x => x.OwnerUserId == User.GetUserId());
+        if (status is not null) query = query.Where(x => x.Status == status);
+        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async rows =>
+        {
+            var result = new List<UploadDto>(rows.Count);
+            foreach (var upload in rows) result.Add(await BuildAsync(upload, cancellationToken));
+            return (IReadOnlyList<UploadDto>)result;
+        }, cancellationToken);
+    }
 
-        // The recipe code written on the tile. It must be a variation this participant owns, or a recipe assigned to the capture code.
+    [HttpPost]
+    public async Task<ActionResult<UploadDto>> Create(CreateUploadRequest request, CancellationToken cancellationToken)
+    {
+        var options = uploadOptions.Value;
+        var contentType = UploadContentTypes.Resolve(request.ContentType, request.FileName);
+        if (contentType is null || !options.AllowedContentTypes.Contains(contentType, StringComparer.OrdinalIgnoreCase))
+            throw new ApiProblemException(400, "unsupported_content_type", "Unsupported photo type", $"Send a JPEG, PNG or WebP photo{(string.IsNullOrWhiteSpace(request.ContentType) ? "" : $" (got {request.ContentType})")}.");
+        var fileName = string.IsNullOrWhiteSpace(request.FileName) ? $"photo{UploadContentTypes.Extension(contentType)}" : Path.GetFileName(request.FileName.Trim());
+        ContractValidation.ValidateUpload(fileName, contentType, request.SizeBytes, options);
+
+        var userId = User.GetUserId();
+        var code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)
+            ?? throw new ApiProblemException(400, "capture_code_not_active", "Capture code not active", "This capture code is not active or is not assigned to you.");
+
+        // The recipe on the tile, by id or by lab code. It must be assigned to this capture code or be the caller's own variation.
         Recipe? recipe = null;
-        if (!string.IsNullOrWhiteSpace(request.RecipeCode))
+        if (request.RecipeId is { } recipeId)
+            recipe = await db.Recipes.Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId && x.IsActive, cancellationToken)
+                ?? throw new ApiProblemException(400, "recipe_not_found", "Recipe not found", "That recipe does not exist or is not active.");
+        else if (!string.IsNullOrWhiteSpace(request.RecipeCode))
         {
             recipe = await labCodes.FindByCodeAsync(request.RecipeCode, cancellationToken);
-            if (recipe is null || !recipe.IsActive) return BadRequest(new { error = $"Recipe code '{request.RecipeCode}' was not found.", code = "recipe_code_not_found" });
-            var permitted = recipe.OwnerUserId == userId || await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken);
-            if (!permitted) return BadRequest(new { error = $"Recipe {recipe.Code} is not yours and is not assigned to this capture code.", code = "recipe_code_not_permitted" });
+            if (recipe is null || !recipe.IsActive) throw new ApiProblemException(400, "recipe_code_not_found", "Recipe code not found", $"Recipe code '{request.RecipeCode}' was not found.");
         }
+        if (recipe is not null && recipe.OwnerUserId != userId && !await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken))
+            throw new ApiProblemException(400, "recipe_not_permitted", "Recipe not permitted", $"{recipe.Code ?? recipe.Name} is not yours and is not assigned to this capture code.");
 
         var uploadId = Guid.CreateVersion7();
-        var contentType = request.ContentType.ToLowerInvariant();
         var entity = new Upload
         {
             Id = uploadId,
@@ -42,43 +68,52 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             RecipeId = recipe?.Id,
             Recipe = recipe,
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
-            OriginalFileName = Path.GetFileName(request.FileName),
+            OriginalFileName = fileName,
             ContentType = contentType,
             DeclaredSizeBytes = request.SizeBytes,
-            DeclaredSha256 = request.Sha256,
+            DeclaredSha256 = string.IsNullOrWhiteSpace(request.Sha256) ? null : request.Sha256.Trim().ToLowerInvariant(),
             Status = UploadStatus.AwaitingUpload
         };
         db.Uploads.Add(entity);
         await db.SaveChangesAsync(cancellationToken);
-        return CreatedAtAction(nameof(Get), new { uploadId }, ToResponse(entity, null));
+        return CreatedAtAction(nameof(Get), new { uploadId }, ToDto(entity, null));
     }
 
+    [HttpGet("{uploadId:guid}")]
+    public async Task<ActionResult<UploadDto>> Get(Guid uploadId, CancellationToken cancellationToken)
+    {
+        var upload = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken)
+            ?? throw ApiProblems.NotFound("Upload");
+        return Ok(await BuildAsync(upload, cancellationToken));
+    }
+
+    /// <summary>A fresh signed PUT for the upload's one key. Ask again on every attempt; links expire.</summary>
     [HttpPost("{uploadId:guid}/presign")]
     public async Task<ActionResult<PresignResponse>> Presign(Guid uploadId, CancellationToken cancellationToken)
     {
-        var upload = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken);
-        if (upload is null) return NotFound();
-        if (upload.Status != UploadStatus.AwaitingUpload) return Conflict(new { error = $"Upload cannot be presigned from state {upload.Status}." });
+        var upload = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        if (upload.Status != UploadStatus.AwaitingUpload) throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and cannot be sent again.");
         var metadata = new Dictionary<string, string> { ["upload-id"] = upload.Id.ToString("D"), ["schema-version"] = ObjectKeyPolicy.SchemaVersion };
         var signed = await storage.CreatePutUrlAsync(upload.ObjectKey, upload.ContentType, metadata, cancellationToken);
         return Ok(new PresignResponse(upload.Id, "PUT", signed.Url, signed.ObjectKey, signed.ExpiresAt, signed.Headers));
     }
 
+    /// <summary>Verifies the stored object and queues validation. Safe to repeat: a completed upload returns its current state.</summary>
     [HttpPost("{uploadId:guid}/complete")]
-    public async Task<ActionResult<UploadResponse>> Complete(Guid uploadId, CompleteUploadRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<UploadDto>> Complete(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] CompleteUploadRequest? request, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var upload = await db.Uploads.Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == userId, cancellationToken);
-        if (upload is null) return NotFound();
-        if (upload.Status is UploadStatus.Uploaded or UploadStatus.Validating or UploadStatus.NeedsReview or UploadStatus.Approved)
-            return Ok(await BuildResponseAsync(upload, cancellationToken));
-        if (upload.Status != UploadStatus.AwaitingUpload) return Conflict(new { error = $"Upload cannot be completed from state {upload.Status}." });
+        var upload = await db.Uploads.Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == userId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        if (upload.Status is not (UploadStatus.AwaitingUpload or UploadStatus.Created or UploadStatus.Cancelled)) return Ok(await BuildAsync(upload, cancellationToken));
+        if (upload.Status != UploadStatus.AwaitingUpload) throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and cannot be completed.");
 
-        var stored = await storage.HeadAsync(upload.ObjectKey, cancellationToken);
-        if (stored is null) return BadRequest(new { error = "The R2 object was not found. Upload the file before completing." });
-        if (stored.Size != upload.DeclaredSizeBytes) return BadRequest(new { error = "Uploaded object size does not match the declared size." });
-        if (!string.IsNullOrWhiteSpace(stored.ContentType) && !string.Equals(stored.ContentType, upload.ContentType, StringComparison.OrdinalIgnoreCase)) return BadRequest(new { error = "Uploaded object content type does not match the declared content type." });
-        if (!string.IsNullOrWhiteSpace(upload.DeclaredSha256) && !string.IsNullOrWhiteSpace(request.Sha256) && !string.Equals(upload.DeclaredSha256, request.Sha256, StringComparison.OrdinalIgnoreCase)) return BadRequest(new { error = "Checksum does not match the declared checksum." });
+        var stored = await storage.HeadAsync(upload.ObjectKey, cancellationToken)
+            ?? throw new ApiProblemException(409, "object_not_found", "Photo not received", "The photo has not reached storage yet. Send it, then complete the upload.");
+        if (stored.Size != upload.DeclaredSizeBytes) throw new ApiProblemException(400, "size_mismatch", "Size mismatch", "The stored photo is not the size that was declared.");
+        if (!string.IsNullOrWhiteSpace(stored.ContentType) && !string.Equals(stored.ContentType, upload.ContentType, StringComparison.OrdinalIgnoreCase))
+            throw new ApiProblemException(400, "content_type_mismatch", "Type mismatch", "The stored photo's content type does not match the declared type.");
+        if (!string.IsNullOrWhiteSpace(upload.DeclaredSha256) && !string.IsNullOrWhiteSpace(request?.Sha256) && !string.Equals(upload.DeclaredSha256, request.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
+            throw new ApiProblemException(400, "checksum_mismatch", "Checksum mismatch", "The checksum does not match the one declared when the upload was created.");
 
         upload.Status = UploadStatus.Uploaded;
         upload.ActualSizeBytes = stored.Size;
@@ -97,58 +132,62 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             // Lost a race with a concurrent completion (stamp mismatch or the unique ImageAssets.UploadId index); return the winner's state.
             db.ChangeTracker.Clear();
             var current = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).SingleAsync(x => x.Id == uploadId, cancellationToken);
-            return Ok(await BuildResponseAsync(current, cancellationToken));
+            return Ok(await BuildAsync(current, cancellationToken));
         }
         logger.LogInformation("Upload {UploadId} completed for user {UserId}; image {ImageId} queued for validation", uploadId, userId, upload.ImageAsset.Id);
-        return Ok(await BuildResponseAsync(upload, cancellationToken));
+        return Ok(await BuildAsync(upload, cancellationToken));
     }
 
-    [HttpGet("{uploadId:guid}")]
-    public async Task<ActionResult<UploadResponse>> Get(Guid uploadId, CancellationToken cancellationToken)
-    {
-        var upload = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken);
-        return upload is null ? NotFound() : Ok(await BuildResponseAsync(upload, cancellationToken));
-    }
-
-    [HttpGet]
-    public async Task<ActionResult<IReadOnlyCollection<UploadResponse>>> List(CancellationToken cancellationToken)
-    {
-        var uploads = await db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Where(x => x.OwnerUserId == User.GetUserId()).OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(cancellationToken);
-        var responses = new List<UploadResponse>(uploads.Count);
-        foreach (var upload in uploads) responses.Add(await BuildResponseAsync(upload, cancellationToken));
-        return Ok(responses);
-    }
-
+    /// <summary>Withdraws an upload that has not been completed. Idempotent; a completed upload is left alone.</summary>
     [HttpPost("{uploadId:guid}/cancel")]
     public async Task<IActionResult> Cancel(Guid uploadId, CancellationToken cancellationToken)
     {
-        var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken);
-        if (upload is null) return NotFound();
-        if (upload.Status is UploadStatus.AwaitingUpload or UploadStatus.Created or UploadStatus.Failed)
-        {
-            upload.Status = UploadStatus.Cancelled;
-            upload.ConcurrencyStamp = Guid.NewGuid();
-            await db.SaveChangesAsync(cancellationToken);
-        }
+        var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId && x.OwnerUserId == User.GetUserId(), cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        if (upload.Status is UploadStatus.Cancelled) return NoContent();
+        if (upload.Status is not (UploadStatus.AwaitingUpload or UploadStatus.Created or UploadStatus.Failed))
+            throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and can no longer be cancelled.");
+        upload.Status = UploadStatus.Cancelled;
+        upload.ConcurrencyStamp = Guid.NewGuid();
+        await db.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
 
-    private async Task<UploadResponse> BuildResponseAsync(Upload upload, CancellationToken cancellationToken)
-    {
-        Uri? url = null;
-        if (upload.Status is UploadStatus.Uploaded or UploadStatus.Validating or UploadStatus.NeedsReview or UploadStatus.Approved)
-            url = await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken);
-        return ToResponse(upload, url);
-    }
+    private async Task<UploadDto> BuildAsync(Upload upload, CancellationToken cancellationToken) =>
+        ToDto(upload, UploadContentTypes.HasObject(upload.Status) ? await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken) : null);
 
-    public static UploadResponse ToResponse(Upload upload, Uri? url) => new(upload.Id, upload.Status, upload.ObjectKey, upload.OriginalFileName, upload.ContentType, upload.DeclaredSizeBytes, upload.CreatedAt, upload.UploadedAt, upload.CompletedAt, upload.FailureReason, url, upload.ImageAsset?.Id, NextActionFor(upload.Status), upload.Recipe?.Code);
+    public static UploadDto ToDto(Upload u, Uri? url) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
+        u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status));
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {
-        UploadStatus.AwaitingUpload => "presign_and_put",
+        UploadStatus.Created or UploadStatus.AwaitingUpload => "presign_and_put",
         UploadStatus.Uploaded or UploadStatus.Validating => "validation",
         UploadStatus.NeedsReview => "admin_review",
-        UploadStatus.Approved => "indexing",
+        UploadStatus.Approved or UploadStatus.Indexing => "indexing",
         _ => null
     };
+}
+
+public static class UploadContentTypes
+{
+    private static readonly Dictionary<string, string> ByExtension = new(StringComparer.OrdinalIgnoreCase)
+    {
+        [".jpg"] = "image/jpeg", [".jpeg"] = "image/jpeg", [".png"] = "image/png", [".webp"] = "image/webp", [".heic"] = "image/heic", [".heif"] = "image/heif"
+    };
+
+    /// <summary>The declared type, or the type implied by the file name when the client sends none (a Blob's type can be empty).</summary>
+    public static string? Resolve(string? contentType, string? fileName)
+    {
+        var declared = contentType?.Split(';')[0].Trim().ToLowerInvariant();
+        if (!string.IsNullOrEmpty(declared)) return declared == "image/jpg" ? "image/jpeg" : declared;
+        var ext = Path.GetExtension(fileName ?? string.Empty);
+        return ByExtension.GetValueOrDefault(ext);
+    }
+
+    public static string Extension(string contentType) => contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
+
+    /// <summary>States in which the original is in storage and can be shown (a rejected photo is still visible to its owner and to reviewers).</summary>
+    public static bool HasObject(UploadStatus status) => status is UploadStatus.Uploaded or UploadStatus.Validating or UploadStatus.NeedsReview or UploadStatus.Approved
+        or UploadStatus.Rejected or UploadStatus.Indexing or UploadStatus.Indexed;
 }

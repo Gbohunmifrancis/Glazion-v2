@@ -1,11 +1,15 @@
 using Amazon.S3;
+using System.Threading.RateLimiting;
 using Glazion.Api.Chemistry;
+using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
 using Glazion.Api.Infrastructure;
 using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
@@ -31,6 +35,7 @@ try
     builder.Services.AddSingleton<IPasswordService, PasswordService>();
     builder.Services.AddScoped<IR2ObjectStorage, R2ObjectStorage>();
     builder.Services.AddScoped<IImageIngestionService, ImageIngestionService>();
+    builder.Services.AddScoped<AuthService>();
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
@@ -53,19 +58,47 @@ try
     builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(r2.AccessKey ?? "not-configured", r2.SecretKey ?? "not-configured", r2Config));
 
     builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>("Session", _ => { });
-    builder.Services.AddAuthorization();
-    builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter()));
+    // Every [Authorize] endpoint needs an Active account; the few a Pending account may reach opt in with AnyAccount.
+    builder.Services.AddAuthorizationBuilder()
+        .SetDefaultPolicy(new AuthorizationPolicyBuilder("Session").RequireAuthenticatedUser().RequireClaim(GlazionClaims.AccountStatus, nameof(AccountStatus.Active)).Build())
+        .AddPolicy(GlazionPolicies.AnyAccount, policy => policy.AddAuthenticationSchemes("Session").RequireAuthenticatedUser());
+    builder.Services.AddSingleton<IAuthorizationMiddlewareResultHandler, AccountStatusAuthorizationResultHandler>();
+    builder.Services.AddProblemDetails();
+    builder.Services.AddExceptionHandler<ApiExceptionHandler>();
+    builder.Services.AddRateLimiter(options =>
+    {
+        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+        options.AddPolicy(RateLimits.Credentials, http => RateLimitPartition.GetFixedWindowLimiter(http.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+            _ => new FixedWindowRateLimiterOptions { PermitLimit = builder.Configuration.GetValue("RateLimits:CredentialsPerMinute", 20), Window = TimeSpan.FromMinutes(1), QueueLimit = 0 }));
+        options.OnRejected = async (context, cancellationToken) =>
+        {
+            var problem = ApiProblems.Build(context.HttpContext, new ApiProblemException(429, "rate_limited", "Too many attempts", "Too many attempts. Wait a minute and try again."));
+            await context.HttpContext.Response.WriteAsJsonAsync(problem, (System.Text.Json.JsonSerializerOptions?)null, "application/problem+json", cancellationToken);
+        };
+    });
+    // Enums travel as numbers in v2 (the clients' @glazion/types are numeric enums), so no string-enum converter.
+    builder.Services.AddControllers(options => { options.Filters.Add<ApiProblemExceptionFilter>(); options.Filters.Add<ErrorBodyProblemFilter>(); })
+        .ConfigureApiBehaviorOptions(options => options.InvalidModelStateResponseFactory = context =>
+        {
+            var errors = context.ModelState.Where(x => x.Value?.Errors.Count > 0).ToDictionary(x => x.Key, x => x.Value!.Errors.Select(e => string.IsNullOrEmpty(e.ErrorMessage) ? "Invalid value." : e.ErrorMessage).ToArray());
+            var first = errors.Values.SelectMany(x => x).FirstOrDefault() ?? "The request is not valid.";
+            var problem = ApiProblems.Build(context.HttpContext, new ApiProblemException(400, "validation_error", "Validation failed", first, new Dictionary<string, object?> { ["errors"] = errors }));
+            return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(problem) { ContentTypes = { "application/problem+json" } };
+        });
     builder.Services.AddEndpointsApiExplorer();
     builder.Services.AddSwaggerGen();
     builder.Services.AddHealthChecks();
     builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
     var app = builder.Build();
+    app.UseExceptionHandler();
+    app.UseStatusCodePages();
     app.UseSerilogRequestLogging();
     app.UseCors();
     if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
     app.UseAuthentication();
     app.UseAuthorization();
+    app.UseRateLimiter();
     app.MapControllers();
     app.MapGet("/health", async (GlazionDbContext db, CancellationToken cancellationToken) =>
     {
@@ -113,6 +146,6 @@ static async Task BootstrapAdminAsync(GlazionDbContext db, IPasswordService pass
     var password = configuration["BootstrapAdmin:Password"];
     if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password)) return;
     if (await db.Users.AnyAsync(x => x.Role == UserRole.Admin)) return;
-    db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = username.Trim(), DisplayName = "Glazion Administrator", PasswordHash = passwords.Hash(password), Role = UserRole.Admin });
+    db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = username.Trim(), DisplayName = "Glazion Administrator", PasswordHash = passwords.Hash(password), Role = UserRole.Admin, Status = AccountStatus.Active });
     await db.SaveChangesAsync();
 }
