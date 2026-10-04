@@ -272,6 +272,9 @@ public sealed class RecipeImageSearchService(
                 else { umf = validation.Umf; chemistryWarnings.AddRange(validation.Warnings); }
             }
             profile = Trim(request.Query.CalculationProfile, 64);
+            // The web and mobile apps send "flux-to-1" (their unityMode name) for the calculator that the backend runs
+            // as glazion-umf-v1; same arithmetic, so it is the same profile.
+            if (profile is not null && GlazeChemistry.ProfileAliases.Contains(profile)) profile = GlazeChemistry.CalculationProfile;
             version = Trim(request.Query.CalculationVersion, 64);
             if (request.Query.OxideWeightPercent is { ValueKind: JsonValueKind.Object } owp) oxideWeightPercentJson = owp.GetRawText();
         }
@@ -412,10 +415,10 @@ public sealed class RecipeImageSearchService(
             if (candidateUmf is not null)
             {
                 chemistry = HybridRanker.CompareChemistry(query.Umf, candidateUmf, _options.ChemistryCosineShare);
-                if (query.CalculationProfile is { } qp && !string.Equals(qp, snapshot.CalculationProfile, StringComparison.Ordinal))
-                    limitations.Add($"Chemistry compared across calculation profiles {qp} and {snapshot.CalculationProfile}.");
                 if (snapshot.CalculationProfile == ChemistrySchema.ProvidedUmfProfile)
                     limitations.Add("Tile chemistry is a supplied UMF, not calculated from verified materials.");
+                else if (query.CalculationProfile is { } qp && !string.Equals(qp, snapshot.CalculationProfile, StringComparison.Ordinal))
+                    limitations.Add($"Chemistry compared across calculation profiles {qp} and {snapshot.CalculationProfile}.");
             }
         }
         if (chemistry is null) { reductions++; limitations.Add("No chemistry is recorded for this tile; it matched on firing and labels only."); }

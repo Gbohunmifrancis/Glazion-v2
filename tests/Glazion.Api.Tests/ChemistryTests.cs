@@ -223,7 +223,8 @@ public sealed class GlazeChemistryTests
         Assert.Equal("Zinc Oxide", Assert.Single(suggestions[1].Materials).Name);
 
         var groups = GlazeChemistry.DisplayGroups(r.Chem);
-        Assert.Equal(["CaO", "MgO"], groups.Single(g => g.Key == "RO").Oxides.Select(o => o.Key)); // largest first, zeros hidden
+        Assert.Equal(["CaO", "MgO"], groups.Single(g => g.Key == "ro").Oxides.Select(o => o.Key)); // largest first, zeros hidden
+        Assert.Equal("Low CTE: Fits tight, may craze on high-expansion bodies", GlazeChemistry.ClayBodyNote(r.Chem.Cte));
         Assert.Equal("low", GlazeChemistry.CteBand(r.Chem.Cte));
         Assert.Equal("medium", GlazeChemistry.CteBand(65));
         Assert.Equal("high", GlazeChemistry.CteBand(70));
@@ -394,5 +395,30 @@ public sealed class UmfCalculationServiceTests
         Assert.Equal("recipe_not_found", stranger.Code);
         var mixed = new Recipe { Id = Guid.CreateVersion7(), Name = "m", OwnerUserId = owner, RecipeJson = """{"materials":[{"rawName":"Silica","amount":30,"unit":"g"},{"rawName":"Kaolin","amount":1,"unit":"kg"}]}""" };
         Assert.Equal("mixed_units", (await Assert.ThrowsAsync<ApiProblemException>(() => Service(db).CalculateRecipeAsync(mixed, owner, false, CancellationToken.None))).Code);
+    }
+}
+
+public sealed class ClientContractTests
+{
+    [Fact]
+    public void Materials_list_has_the_client_material_shape()
+    {
+        using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("mat-" + Guid.NewGuid()).Options);
+        var list = new UmfCalculationService(db, new ChemistryDataProvider(TestChemistry.Data()), NullLogger<UmfCalculationService>.Instance).ListMaterials("whiting", 10, 0);
+        var json = JsonSerializer.Serialize(list.Items[0], new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("vapenec-whiting", doc.RootElement.GetProperty("id").GetString());
+        Assert.Equal("raw", doc.RootElement.GetProperty("type").GetString());
+        Assert.Equal(43.6, doc.RootElement.GetProperty("loi_pct").GetDouble());
+        Assert.Equal(55.5, doc.RootElement.GetProperty("oxideAnalysis").GetProperty("CaO").GetDouble());
+    }
+
+    [Fact]
+    public void Saved_recipe_exports_from_the_apps_calculate_on_the_backend()
+    {
+        // recipeToJson in saved.ts writes materials as { material, amount, group }.
+        var recipe = new Recipe { RecipeJson = """{"name":"Leach","cone":"6","materials":[{"material":"Custer Feldspar","amount":40,"group":"base"},{"material":"Silica","amount":30,"group":"base"},{"material":"Vapenec Whiting","amount":20,"group":"base"},{"material":"Kaolin","amount":10,"group":"base"}]}""" };
+        var rows = UmfCalculationService.RowsFromRecipe(recipe);
+        Assert.Equal(3.923, GlazeChemistry.CalculateRecipe(rows, TestChemistry.Data())!.Chem.Umf["SiO2"], 3);
     }
 }

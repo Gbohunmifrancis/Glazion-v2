@@ -41,25 +41,28 @@ public static partial class GlazeChemistry
     public const string CalculationVersion = "glazion-chemistry-1.0.0";
     public const double Zero = 1e-12;
 
+    /// <summary>Names the apps use for this same calculation ("flux-to-1" is their unityMode).</summary>
+    public static readonly IReadOnlySet<string> ProfileAliases = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "flux-to-1", "flux_to_1" };
+
     /// <summary>DEFAULT_FLUX_SET. PbO, FeO, MnO, CoO, NiO and CuO are not in it (known issue, client decision).</summary>
     public static readonly string[] FluxSet = ["K2O", "Na2O", "Li2O", "CaO", "MgO", "BaO", "SrO", "ZnO"];
     private static readonly string[] Alkali = ["K2O", "Na2O", "Li2O"];
     private static readonly string[] AlkalineEarth = ["CaO", "MgO", "BaO", "SrO", "ZnO"];
 
-    /// <summary>estimateCTE coefficients, applied to UMF values (known issue: wrong scale, client decision).</summary>
-    public static readonly IReadOnlyDictionary<string, double> CteCoefficients = new Dictionary<string, double>(StringComparer.Ordinal)
-    {
-        ["SiO2"] = 0.5, ["Al2O3"] = -2.0, ["B2O3"] = -0.8, ["Li2O"] = 35.0, ["Na2O"] = 40.0, ["K2O"] = 38.0, ["MgO"] = 5.0,
-        ["CaO"] = 13.0, ["SrO"] = 11.0, ["BaO"] = 10.0, ["ZnO"] = 7.0, ["PbO"] = 11.0, ["TiO2"] = 8.0, ["P2O5"] = 5.0, ["ZrO2"] = 4.0
-    };
+    /// <summary>estimateCTE coefficients in chemistry.ts declaration order, applied to UMF values (known issue: wrong scale, client decision).</summary>
+    public static readonly (string Oxide, double Coefficient)[] CteTable =
+    [
+        ("SiO2", 0.5), ("Al2O3", -2.0), ("B2O3", -0.8), ("Li2O", 35.0), ("Na2O", 40.0), ("K2O", 38.0), ("MgO", 5.0),
+        ("CaO", 13.0), ("SrO", 11.0), ("BaO", 10.0), ("ZnO", 7.0), ("PbO", 11.0), ("TiO2", 8.0), ("P2O5", 5.0), ("ZrO2", 4.0)
+    ];
 
     /// <summary>UMF_GROUPS display layout. MoO3, WO3, Nb2O5 and Ta2O5 sit in no group.</summary>
     public static readonly IReadOnlyList<(string Key, string Label, string[] Oxides)> UmfGroups =
     [
-        ("R2O", "Fluxes, R₂O", ["Na2O", "K2O", "Li2O"]),
-        ("RO", "Fluxes, RO", ["CaO", "MgO", "BaO", "SrO", "ZnO", "PbO", "FeO", "MnO", "CoO", "NiO", "CuO"]),
-        ("R2O3", "Stabilisers, R₂O₃", ["Al2O3", "Fe2O3", "Cr2O3", "V2O5", "La2O3", "Y2O3"]),
-        ("RO2", "Glass formers, RO₂", ["SiO2", "B2O3", "ZrO2", "TiO2", "SnO2", "P2O5", "CeO2"])
+        ("r2o", "Fluxes, R₂O", ["Na2O", "K2O", "Li2O"]),
+        ("ro", "Fluxes, RO", ["CaO", "MgO", "BaO", "SrO", "ZnO", "PbO", "FeO", "MnO", "CoO", "NiO", "CuO"]),
+        ("r2o3", "Stabilisers, R₂O₃", ["Al2O3", "Fe2O3", "Cr2O3", "V2O5", "La2O3", "Y2O3"]),
+        ("ro2", "Glass formers, RO₂", ["SiO2", "B2O3", "ZrO2", "TiO2", "SnO2", "P2O5", "CeO2"])
     ];
 
     /// <summary>The 31 oxide symbols the calculator knows (oxides.ts), used where only the symbol set is needed.</summary>
@@ -108,21 +111,21 @@ public static partial class GlazeChemistry
             foreach (var (symbol, value) in material.OxideAnalysis)
             {
                 if (!data.MolecularWeights.TryGetValue(symbol, out var mw)) { warnings.Add(UnknownOxideWarning(symbol, material.Name)); continue; }
-                var oxideGrams = line.PartsPct * ToNumber(value) / 100;
-                moles[symbol] = moles.GetValueOrDefault(symbol) + oxideGrams / mw;
+                var mass = line.PartsPct * (ToNumber(value) / 100); // grams per 100 g batch, same operation order as chemistry.ts
+                moles[symbol] = moles.GetValueOrDefault(symbol) + mass / mw;
             }
         }
 
         var totalMoles = 0.0;
         foreach (var (_, n) in moles) totalMoles += n;
         var molePct = new OrderedDictionary<string, double>(StringComparer.Ordinal);
-        if (totalMoles > Zero) foreach (var (ox, n) in moles) molePct[ox] = n / totalMoles * 100;
+        if (totalMoles > Zero) foreach (var (ox, n) in moles) molePct[ox] = 100 * n / totalMoles;
 
         var grams = new OrderedDictionary<string, double>(StringComparer.Ordinal);
         var totalGrams = 0.0;
         foreach (var (ox, n) in moles) { var g = n * data.MolecularWeights[ox]; grams[ox] = g; totalGrams += g; }
         var analysisPct = new OrderedDictionary<string, double>(StringComparer.Ordinal);
-        if (totalGrams > Zero) foreach (var (ox, g) in grams) analysisPct[ox] = g / totalGrams * 100;
+        if (totalGrams > Zero) foreach (var (ox, g) in grams) analysisPct[ox] = 100 * g / totalGrams;
 
         var fluxSum = 0.0;
         foreach (var f in FluxSet) fluxSum += moles.GetValueOrDefault(f);
@@ -140,8 +143,9 @@ public static partial class GlazeChemistry
         double? alkali = bottom > Zero ? top / bottom : null;
         var b2o3 = analysisPct.GetValueOrDefault("B2O3");
 
+        // estimateCTE walks its own coefficient table in declaration order.
         var cte = 0.0;
-        foreach (var (ox, v) in umf) cte += v * CteCoefficients.GetValueOrDefault(ox);
+        foreach (var (ox, coef) in CteTable) cte += umf.GetValueOrDefault(ox) * coef;
         cte = Math.Max(0, cte);
 
         return new ChemResult(moles, molePct, analysisPct, umf, fluxSum, new ChemRatios(siAl, alkali, b2o3), cte, warnings);
@@ -213,8 +217,9 @@ public static partial class GlazeChemistry
         return data.Limits.Where(l => l.Cone == key).ToList();
     }
 
-    public sealed record SuggestionMaterial(string Id, string Name, double Percent, bool InRecipe);
-    public sealed record Suggestion(string Oxide, string Direction, double Current, double MinUmf, double MaxUmf, string Target, string? Notes, IReadOnlyList<SuggestionMaterial> Materials);
+    /// <summary>Field names match OptimisationSuggestion in recipe.ts; minUmf, maxUmf and notes are additive.</summary>
+    public sealed record SuggestionMaterial(string Name, double OxideContent, bool InRecipe);
+    public sealed record Suggestion(string Oxide, double Current, string Target, string Direction, IReadOnlyList<SuggestionMaterial> Materials, double MinUmf, double MaxUmf, string? Notes);
 
     /// <summary>suggestOptimisations: for each out-of-range oxide, the top 3 materials with more than 5% of it.</summary>
     public static IReadOnlyList<Suggestion> SuggestOptimisations(ChemistryData data, RecipeResult? result, string? cone)
@@ -233,11 +238,11 @@ public static partial class GlazeChemistry
                 .Where(x => x.pct > 5)
                 .OrderByDescending(x => x.pct) // stable: list order on ties
                 .Take(3)
-                .Select(x => new SuggestionMaterial(x.m.Id, x.m.Name, x.pct, inRecipe.Contains(x.m.Id)))
+                .Select(x => new SuggestionMaterial(x.m.Name, x.pct, inRecipe.Contains(x.m.Id)))
                 .ToList();
             if (candidates.Count == 0) continue;
-            suggestions.Add(new Suggestion(limit.Oxide, direction, value, limit.MinUmf, limit.MaxUmf,
-                $"{limit.MinUmf.ToString("0.00", CultureInfo.InvariantCulture)} - {limit.MaxUmf.ToString("0.00", CultureInfo.InvariantCulture)}", limit.Notes, candidates));
+            suggestions.Add(new Suggestion(limit.Oxide, value,
+                $"{limit.MinUmf.ToString("0.00", CultureInfo.InvariantCulture)} - {limit.MaxUmf.ToString("0.00", CultureInfo.InvariantCulture)}", direction, candidates, limit.MinUmf, limit.MaxUmf, limit.Notes));
         }
         return suggestions;
     }
@@ -249,6 +254,11 @@ public static partial class GlazeChemistry
         UmfGroups.Select(g => new DisplayGroup(g.Key, g.Label,
             g.Oxides.Where(o => chem.Umf.TryGetValue(o, out var v) && v > 0).Select(o => new KeyValuePair<string, double>(o, chem.Umf[o])).OrderByDescending(x => x.Value).ToList())).ToList();
 
-    /// <summary>The CTE band clayBodyNote picks its text from. The text itself stays in the apps (it has crazing and shivering reversed; client decision).</summary>
     public static string CteBand(double cte) => cte < 60 ? "low" : cte < 70 ? "medium" : "high";
+
+    /// <summary>clayBodyNote, verbatim. Known issue: crazing and shivering are reversed (a high-expansion glaze crazes); client decision.</summary>
+    public static string ClayBodyNote(double cte) =>
+        cte < 60 ? "Low CTE: Fits tight, may craze on high-expansion bodies"
+        : cte < 70 ? "Medium CTE: Good fit for most mid-range clay bodies"
+        : "High CTE: May shiver on low-expansion bodies";
 }

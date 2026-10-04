@@ -1,7 +1,7 @@
 # UMF calculator (backend port)
 
-**Status:** Implemented. Parity with the client is pending the data sync (see §5).
-**Source:** "Glazion UMF Calculator: How It Works" (2026-10-04), describing `Realdiamond/glazion` `packages/chemistry`.
+**Status:** Implemented and verified: all 40 client fixtures match to 10 decimal places against the client's 2,830-material list.
+**Source:** `Realdiamond/glazion` `packages/chemistry` (glazion-main.zip, 2026-10-04), and "Glazion UMF Calculator: How It Works".
 **Spec:** PRD §5.5 (RECIPE-04, UMF-01…05), §10 Recipes/UMF.
 
 The calculator now lives in the backend, so the apps, search, and indexing share one implementation.
@@ -21,7 +21,7 @@ separate, versioned changes (§6).
 | `estimateCTE` coefficients | `GlazeChemistry.CteCoefficients` (15 oxides, applied to UMF values) |
 | `UMF_GROUPS` | `GlazeChemistry.UmfGroups` |
 | `limitsForCone`, `suggestOptimisations` | `LimitsForCone`, `SuggestOptimisations` |
-| `clayBodyNote` | `CteBand` returns `low` / `medium` / `high` (below 60, below 70, otherwise). The sentence stays in the apps, because its wording has crazing and shivering reversed and needs the client's decision. |
+| `clayBodyNote` | `ClayBodyNote`, verbatim (known issue: crazing and shivering reversed), plus `CteBand` (`low`, `medium`, `high`) |
 | `oxides.ts`, `materials.json`, `glaze-limits.json` | Read verbatim from `src/Glazion.Api/ChemistryData/` |
 
 Rules carried over exactly:
@@ -38,18 +38,22 @@ The document's Leach 4321 worked example is a unit test using the analyses it li
 every published figure: fluxSum 0.26389, SiO2 3.923, Al2O3 0.402, CaO 0.758, Si:Al 9.756, alkali over
 alkaline earth 0.306, B2O3 0 %, CTE 20.10, and 89.57 g of oxides.
 
-### Points the document leaves open
+### Details taken from the client source
 
-These were implemented with the most literal reading. The 40 fixtures will confirm or correct them
-on the first sync.
+The document left a few points open; `chemistry.ts` and `recipe.ts` settle them, and the port follows the code.
 
-| Point | Implemented as |
-|-------|----------------|
-| Slug of a name with leading or trailing punctuation | Not trimmed of `-` (`"(Old) Clay"` → `-old-clay`) |
-| Order of the two per-line warnings | Oxide-sum warning first, then unknown-oxide warnings in analysis order |
-| What the oxide sum includes | Every value in the analysis, known and unknown symbols |
-| Non-numeric analysis values | JavaScript `Number()` coercion (`null` → 0) |
-| Candidate list for suggestions | Every material in list order, duplicates included; ties keep list order |
+| Point | Client code | Why it matters |
+|-------|-------------|----------------|
+| Oxide grams | `partsPct * (pct / 100)` | Floating-point operation order changes the 10th decimal |
+| Mole % and analysis % | `(100 * n) / total` | Same |
+| CTE | walks its coefficient table in declaration order | Summation order |
+| Material names | trimmed in `normaliseMaterials`, so warnings show the trimmed name | Exact warning strings |
+| Slug | `name.toLowerCase().replace(/[^a-z0-9]+/g, '-')` on the trimmed name, leading/trailing `-` kept | Duplicate-id behaviour |
+| Warning order per line | oxide-sum check first, then unknown symbols in analysis order | Exact warning list |
+| Oxide sum | every value in the analysis, known and unknown symbols | Which materials warn |
+| Suggestions | every material in list order, stable sort, `{ oxide, current, target, direction, materials: [{ name, oxideContent, inRecipe }] }` | Same shape as `OptimisationSuggestion` |
+| Display groups | keys `r2o`, `ro`, `r2o3`, `ro2`; entries `{ oxide, value }` | Same shape as `UMF_GROUPS` / `presentOxides` |
+| Clay body note | the three sentences verbatim, returned as `clayBodyNote` with `cteBand` | Same text as the apps |
 
 ## 2. Versions
 
@@ -72,7 +76,9 @@ POST /api/v2/recipes/by-code/{code}/calculate   same, by lab code (A03-B2-009)
 ```
 
 `POST /umf/calculate` returns `versions`, `cone`, `result` (`{ chem, lines }` or `null`, exactly as
-`calculateRecipe`), `skippedRows`, `limits`, `suggestions`, `displayGroups`, and `cteBand`.
+`calculateRecipe`), `skippedRows`, `limits`, `suggestions`, `displayGroups`, `cteBand`, and `clayBodyNote`.
+`GET /materials` returns items in the client's `Material` shape: `{ id, name, type: "raw", loi_pct, oxideAnalysis }`,
+plus `hasAnalysis`.
 `skippedRows` (index, material, reason) is additive: the client skips the same rows silently, and
 this makes the skips visible without changing the numbers.
 
@@ -86,7 +92,8 @@ interactive calculator would quietly skip (UMF-02, R2I-02):
 - zero flux is `422 zero_flux`, and a recipe without rows is `422 recipe_has_no_materials`.
 
 Rows come from the recipe's `RecipeJson`: `full` for lab-coded variations (base plus additions, so
-colourants are scaled with the rest, as the apps do), otherwise `materials` or `rows`. Only an admin
+colourants are scaled with the rest, as the apps do), otherwise `materials` or `rows`. A recipe exported by
+the apps' `recipeToJson` (`materials: [{ material, amount, group }]`) calculates as is. Only an admin
 or the recipe's owner can calculate it.
 
 The snapshot is immutable and idempotent on an input hash over the versions and the scaled lines.
@@ -100,24 +107,29 @@ what makes a lab-coded variation such as `A03-B2-009` searchable by its code.
 - `query.type: "raw_recipe"` now runs this calculator. The same strict resolution applies: an unknown material is a `422 materials_unresolved` listing every row, never a dropped row.
 - The UMF the apps produce can contain oxides the search vector (`oxide-vector-v1`, 22 oxides) has no slot for, such as FeO, V2O5, CeO2 or MoO3. Those are now dropped with a warning `oxide_outside_vector_schema:FeO` instead of failing with `400 unknown_oxide`. A symbol neither side knows is still an error. A wider vector schema is the proper fix; it means a new `oxide-vector-v2` namespace and a re-index.
 - `oxideWeightPercent` in the search request is the client's `analysisPct`, as the document states.
+- The apps send `calculationProfile: "flux-to-1"`, their name for this calculation. Search treats it as `glazion-umf-v1`, so results are not flagged as compared across profiles.
 
-## 5. Parity check and data sync
+## 5. Data and parity
 
-The data files are the client's and are not in this repository yet. Until they are, the calculator
-endpoints and raw-recipe search answer `503 chemistry_data_unavailable`.
+The client's data is committed in `src/Glazion.Api/ChemistryData/` (`oxides.json`, `materials.json`,
+`glaze-limits.json`, with provenance in `SOURCE.txt`) and the fixtures in
+`tests/Glazion.Api.Tests/ChemistryData/fixtures.json`. `materials.json` and `fixtures.json` are byte-identical
+copies; `oxides.json` holds the 31 weights from the `OXIDES` export of `oxides.ts`.
+
+`ClientFixtureParityTests` performs the same checks as `test/chemistry.test.ts`: identical oxide sets in every
+map and values to 1e-10, `fluxSum` and `cte` to 1e-10, identical warning lists, ratio presence and values,
+2,830 materials, and 40 fixtures. It passes.
+
+When the client changes its data, re-sync and re-run:
 
 ```bash
 node tools/sync-chemistry-data.mjs ../glazion    # path to a Realdiamond/glazion checkout
-dotnet test                                      # the parity test now runs instead of being skipped
+dotnet test
 ```
 
-The script copies `materials.json`, `glaze-limits.json`, and `test/fixtures.json`, and generates
-`oxides.json` by importing `oxides.ts` with `tsx`. It refuses to write a table that does not have
-31 oxides with SiO2 = 60.0843, and it records the source commit in `ChemistryData/SOURCE.txt`.
-
-`ClientFixtureParityTests` then performs the same checks as `test/chemistry.test.ts`: identical oxide
-sets in every map and values to 1e-10, `fluxSum` and `cte` to 1e-10, identical warning lists, ratio
-presence and values, 2,830 materials, and 40 fixtures. Any mismatch is listed by fixture and field.
+The script refuses to write an oxide table it cannot verify (31 oxides, SiO2 = 60.0843, and identical tables
+when `oxides.ts` exports more than one). A data change produces new `materialsVersion` / `oxidesVersion`
+hashes, so new snapshots are distinguishable from old ones.
 
 ## 6. Known issues, unchanged on purpose
 

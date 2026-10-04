@@ -15,15 +15,19 @@ public sealed record UmfCalculateRequest(IReadOnlyList<RecipeRowInput>? Rows, st
 
 public sealed record UmfVersions(string CalculationProfile, string CalculationVersion, string OxidesVersion, string MaterialsVersion, string LimitsVersion);
 
-public sealed record OxideValue(string Oxide, double Umf);
+public sealed record OxideValue(string Oxide, double Value);
 public sealed record DisplayGroupResponse(string Key, string Label, IReadOnlyList<OxideValue> Oxides);
 
 public sealed record UmfCalculateResponse(
     UmfVersions Versions, string? Cone, RecipeResult? Result, IReadOnlyList<SkippedRow> SkippedRows,
     IReadOnlyList<GlazeLimit> Limits, IReadOnlyList<GlazeChemistry.Suggestion> Suggestions,
-    IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand);
+    IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand, string? ClayBodyNote);
 
-public sealed record MaterialSummary(string Id, string Name, bool HasAnalysis, JsonElement OxideAnalysis, double? Loi);
+/// <summary>Same shape as Material in the client's types.ts (normaliseMaterials), plus hasAnalysis.</summary>
+public sealed record MaterialSummary(
+    string Id, string Name, string Type,
+    [property: System.Text.Json.Serialization.JsonPropertyName("loi_pct")] double LoiPct,
+    JsonElement OxideAnalysis, bool HasAnalysis);
 public sealed record MaterialListResponse(string MaterialsVersion, int Total, IReadOnlyList<MaterialSummary> Items);
 
 public sealed record RowResolution(int Position, string? RawName, string Status, string? MaterialId, string? MaterialName, IReadOnlyList<string> Suggestions);
@@ -59,7 +63,8 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
             cone is null ? [] : GlazeChemistry.LimitsForCone(data, cone),
             cone is null ? [] : GlazeChemistry.SuggestOptimisations(data, result, cone),
             result is null ? [] : GlazeChemistry.DisplayGroups(result.Chem).Select(g => new DisplayGroupResponse(g.Key, g.Label, g.Oxides.Select(o => new OxideValue(o.Key, o.Value)).ToList())).ToList(),
-            result is null ? null : GlazeChemistry.CteBand(result.Chem.Cte));
+            result is null ? null : GlazeChemistry.CteBand(result.Chem.Cte),
+            result is null ? null : GlazeChemistry.ClayBodyNote(result.Chem.Cte));
     }
 
     public MaterialListResponse ListMaterials(string? query, int limit, int offset)
@@ -69,8 +74,8 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         offset = Math.Max(0, offset);
         var q = query?.Trim().ToLowerInvariant();
         var matches = string.IsNullOrEmpty(q) ? data.Materials : data.Materials.Where(m => m.Name.ToLowerInvariant().Contains(q, StringComparison.Ordinal)).ToList();
-        var items = matches.Skip(offset).Take(limit).Select(m => new MaterialSummary(m.Id, m.Name, m.OxideAnalysis.Count > 0,
-            JsonSerializer.SerializeToElement(m.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), m.Loi)).ToList();
+        var items = matches.Skip(offset).Take(limit).Select(m => new MaterialSummary(m.Id, m.Name, "raw", m.Loi ?? 0,
+            JsonSerializer.SerializeToElement(m.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), m.OxideAnalysis.Count > 0)).ToList();
         return new MaterialListResponse(data.MaterialsVersion, matches.Count, items);
     }
 

@@ -58,13 +58,18 @@ function asTable(value) {
   }
   return null;
 }
-const candidates = Object.entries(exportsObj).map(([name, v]) => [name, asTable(v)]).filter(([, t]) => t && t.some(([s]) => s === "SiO2"));
-if (candidates.length !== 1) {
-  console.error(`expected exactly one oxide table export in oxides.ts, found ${candidates.length}: ${candidates.map(([n]) => n).join(", ") || "none"}`);
+const candidates = Object.entries(exportsObj)
+  .map(([name, v]) => [name, asTable(v), Array.isArray(v)])
+  .filter(([, t]) => t && t.some(([s]) => s === "SiO2"));
+// oxides.ts may export the same table more than once (OXIDES array and OXIDE_INDEX lookup). Accept that only
+// when every candidate holds identical symbol → weight pairs; prefer an array, which keeps declaration order.
+const key = (t) => JSON.stringify([...t].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+if (candidates.length === 0 || new Set(candidates.map(([, t]) => key(t))).size !== 1) {
+  console.error(`expected one oxide table in oxides.ts (or several identical ones), found: ${candidates.map(([n]) => n).join(", ") || "none"}`);
   console.error(`exports seen: ${Object.keys(exportsObj).join(", ")}`);
   process.exit(1);
 }
-const [exportName, table] = candidates[0];
+const [exportName, table] = candidates.find(([, , isArray]) => isArray) ?? candidates[0];
 const sio2 = table.find(([s]) => s === "SiO2")[1];
 if (table.length !== 31 || sio2 !== 60.0843) {
   console.error(`oxide table '${exportName}' has ${table.length} oxides and SiO2 = ${sio2}; the calculator doc says 31 oxides and SiO2 60.0843. Not writing.`);

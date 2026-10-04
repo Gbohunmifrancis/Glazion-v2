@@ -77,9 +77,13 @@ curl -X POST http://localhost:5136/api/v2/recipe-image/search \
        "firing":{"coneMin":6,"coneMax":6,"atmosphere":"oxidation"},"filters":{"tileVariantKeys":["white"]},"topK":12}'
 ```
 
+## Frontend
+
+The web and mobile clients live in `Realdiamond/glazion`. Search, the UMF calculator and materials match their contracts; the core auth, upload and admin endpoints do not yet (the clients target a `/api/v2` schema this API serves under `/api/v1` with other shapes). Details and the decision needed: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
+
 ## UMF calculator
 
-The client's calculator (`Realdiamond/glazion` `packages/chemistry`) is ported to the backend line for line, so the apps, search and indexing share one implementation and match to 10 decimal places. `POST /api/v2/umf/calculate` is stateless; `POST /api/v2/recipes/{id}/calculate` (or `/recipes/by-code/{code}/calculate`) stores an immutable snapshot and re-indexes linked images. The calculator reads the client's data files from `src/Glazion.Api/ChemistryData/`; sync them with `node tools/sync-chemistry-data.mjs <glazion checkout>`, which also enables the 40-fixture parity test. Details and known issues: [`docs/umf-calculator.md`](docs/umf-calculator.md).
+The client's calculator (`Realdiamond/glazion` `packages/chemistry`) is ported to the backend line for line, so the apps, search and indexing share one implementation and match to 10 decimal places. `POST /api/v2/umf/calculate` is stateless; `POST /api/v2/recipes/{id}/calculate` (or `/recipes/by-code/{code}/calculate`) stores an immutable snapshot and re-indexes linked images. The client's data files are in `src/Glazion.Api/ChemistryData/` and its 40 fixtures pass to 10 decimal places; re-sync after client data changes with `node tools/sync-chemistry-data.mjs <glazion checkout>`. Details and known issues: [`docs/umf-calculator.md`](docs/umf-calculator.md).
 
 ## Lab codes
 

@@ -355,7 +355,12 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Equal(image.Id, top.ImageId);
         Assert.Equal(1.0, top.ScoreBreakdown.ChemistrySimilarity!.Value, 6);
         Assert.Equal("glazion-umf-v1", response.Query.CalculationProfile);
-        var run = await f.Db.SearchRuns.SingleAsync();
+        // The apps send their UMF with calculationProfile "flux-to-1": same calculator, so the same profile.
+        var fromApp = await f.Service().SearchAsync(new RecipeImageSearchRequest(
+            new SearchQueryInput("umf", JsonSerializer.SerializeToElement(leach), null, "flux-to-1", null, null, null, null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None);
+        Assert.Equal("glazion-umf-v1", fromApp.Query.CalculationProfile);
+        Assert.DoesNotContain(fromApp.Items[0].Limitations, l => l.Contains("across calculation profiles"));
+        var run = await f.Db.SearchRuns.OrderBy(x => x.CreatedAt).FirstAsync();
         Assert.Equal("raw_recipe", run.QueryType);
         Assert.Contains("glazion-chemistry-1.0.0", run.QuerySnapshotJson);
     }

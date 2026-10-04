@@ -48,8 +48,9 @@ public sealed partial class ChemistryData
         var list = new List<ChemMaterial>();
         foreach (var (name, analysis, loi) in materials)
         {
-            if (string.IsNullOrWhiteSpace(name)) continue; // entries with an empty name are dropped
-            list.Add(new ChemMaterial(list.Count, name, Slug(name), analysis, loi));
+            var trimmed = (name ?? string.Empty).Trim(); // normaliseMaterials trims the name before using it anywhere
+            if (trimmed.Length == 0) continue;            // entries with an empty name are dropped
+            list.Add(new ChemMaterial(list.Count, trimmed, Slug(trimmed), analysis, loi));
         }
         Materials = list;
         var byId = new Dictionary<string, ChemMaterial>(StringComparer.Ordinal);
