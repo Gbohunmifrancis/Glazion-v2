@@ -287,6 +287,22 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
     }
 
+    /// <summary>
+    /// Creates display and thumbnail derivatives (and pixel metrics) for validated images that have none, or for the
+    /// given IDs. <c>regenerate</c> redoes images that already have them (after a size or quality-policy change).
+    /// </summary>
+    [HttpPost("derivatives/backfill")]
+    public async Task<ActionResult<BackfillDerivativesResponse>> BackfillDerivatives([FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] BackfillDerivativesRequest? request, CancellationToken cancellationToken)
+    {
+        var query = db.ImageAssets.AsNoTracking().Where(x => x.QualityStatus == QualityStatus.Passed || x.QualityStatus == QualityStatus.NeedsReview);
+        if (request?.ImageIds is { Count: > 0 } ids) query = query.Where(x => ids.Contains(x.Id));
+        else if (request?.Regenerate != true) query = query.Where(x => x.DisplayKey == null);
+        var imageIds = await query.Select(x => x.Id).ToListAsync(cancellationToken);
+        foreach (var id in imageIds) await ImageDerivatives.EnqueueAsync(db, id, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(new BackfillDerivativesResponse(imageIds.Count));
+    }
+
     [HttpGet("{imageId:guid}")]
     public async Task<ActionResult<ImageAssetResponse>> Get(Guid imageId, CancellationToken cancellationToken)
     {
@@ -325,6 +341,9 @@ public static class ImageAssetMapper
             asset.TileVariantKey, asset.OriginalKey, asset.DisplayKey, asset.ThumbnailKey, asset.Format, asset.Width, asset.Height, asset.SizeBytes, asset.Sha256,
             asset.QualityStatus, asset.QualityReasonsJson, asset.QualityPolicyVersion, asset.ApprovalStatus, asset.ApprovedAt,
             asset.ChemistryStatus, chemistry, recipes, asset.DuplicateOfImageId, asset.ConeMin, asset.ConeMax, asset.Atmosphere, asset.LabelsJson,
-            asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url);
+            asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url,
+            url is not null && asset.DisplayKey is not null ? await storage.CreateGetUrlAsync(asset.DisplayKey, cancellationToken) : null,
+            url is not null && asset.ThumbnailKey is not null ? await storage.CreateGetUrlAsync(asset.ThumbnailKey, cancellationToken) : null,
+            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt);
     }
 }

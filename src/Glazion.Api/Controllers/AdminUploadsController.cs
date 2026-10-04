@@ -25,10 +25,12 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
             var result = new List<AdminUploadDto>(rows.Count);
             foreach (var u in rows)
             {
-                var url = UploadContentTypes.HasObject(u.Status) ? await storage.CreateGetUrlAsync(u.ObjectKey, cancellationToken) : null;
+                var visible = UploadContentTypes.HasObject(u.Status);
+                var url = visible ? await storage.CreateGetUrlAsync(u.ObjectKey, cancellationToken) : null;
+                var thumbnail = visible ? await UploadContentTypes.ThumbnailUrlAsync(u, storage, cancellationToken) : null;
                 result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
                     u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
-                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus));
+                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail));
             }
             return (IReadOnlyList<AdminUploadDto>)result;
         }, cancellationToken);

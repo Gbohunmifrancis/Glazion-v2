@@ -173,6 +173,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");
+            entity.Property(x => x.QualityMetricsJson).HasColumnType("jsonb");
             entity.Property(x => x.LabelsJson).HasColumnType("jsonb");
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasIndex(x => x.OriginalKey).IsUnique();

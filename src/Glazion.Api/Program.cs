@@ -23,6 +23,7 @@ try
     builder.Services.Configure<UploadOptions>(builder.Configuration.GetSection("Uploads"));
     builder.Services.Configure<Glazion.Api.Infrastructure.SessionOptions>(builder.Configuration.GetSection("Sessions"));
     builder.Services.Configure<IngestionOptions>(builder.Configuration.GetSection("Ingestion"));
+    builder.Services.Configure<DerivativeOptions>(builder.Configuration.GetSection("Derivatives"));
     builder.Services.Configure<WorkerOptions>(builder.Configuration.GetSection("Worker"));
     builder.Services.Configure<VectorIndexOptions>(builder.Configuration.GetSection("VectorIndex"));
     builder.Services.Configure<EmbeddingOptions>(builder.Configuration.GetSection("Embeddings"));
@@ -42,6 +43,7 @@ try
     builder.Services.AddSingleton<ChemistryDataProvider>();
     builder.Services.AddScoped<UmfCalculationService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
+    builder.Services.AddScoped<IJobHandler, ImageDerivativesHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();
     if (string.Equals(builder.Configuration["Embeddings:Provider"], "OpenAI", StringComparison.OrdinalIgnoreCase))
@@ -54,7 +56,9 @@ try
     else
         builder.Services.AddSingleton<IVectorIndex, InMemoryVectorIndex>();
     var r2 = builder.Configuration.GetSection("R2").Get<R2Options>() ?? new R2Options();
-    var r2Config = new AmazonS3Config { ServiceURL = string.IsNullOrWhiteSpace(r2.ServiceUrl) ? "http://127.0.0.1:9000" : r2.ServiceUrl, AuthenticationRegion = r2.Region, ForcePathStyle = true };
+    var r2Config = new AmazonS3Config { ServiceURL = string.IsNullOrWhiteSpace(r2.ServiceUrl) ? "http://127.0.0.1:9000" : r2.ServiceUrl, AuthenticationRegion = r2.Region, ForcePathStyle = true,
+        // R2 rejects the checksums newer SDKs add to every request; send them only when an operation requires one.
+        RequestChecksumCalculation = Amazon.Runtime.RequestChecksumCalculation.WHEN_REQUIRED, ResponseChecksumValidation = Amazon.Runtime.ResponseChecksumValidation.WHEN_REQUIRED };
     builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(r2.AccessKey ?? "not-configured", r2.SecretKey ?? "not-configured", r2Config));
 
     builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>("Session", _ => { });

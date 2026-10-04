@@ -101,6 +101,7 @@ public sealed class RecipeImageSearchServiceTests
         public Task<Stream> OpenReadAsync(string objectKey, CancellationToken ct) => throw new NotSupportedException();
         public Task CopyAsync(string s, string d, CancellationToken ct) => throw new NotSupportedException();
         public Task DeleteAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task PutAsync(string k, byte[] c, string t, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class Fixture : IAsyncDisposable

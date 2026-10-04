@@ -230,6 +230,9 @@ public sealed class ImageAsset
     public string OriginalKey { get; set; } = string.Empty;
     public string? DisplayKey { get; set; }
     public string? ThumbnailKey { get; set; }
+    /// <summary>Pixel-level quality measurements (sharpness, exposure, upright size) from the derivative pass; null until it runs.</summary>
+    public string? QualityMetricsJson { get; set; }
+    public DateTimeOffset? DerivativesCreatedAt { get; set; }
     public string DeclaredContentType { get; set; } = string.Empty;
     public long DeclaredSizeBytes { get; set; }
     public string? DeclaredSha256 { get; set; }

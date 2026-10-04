@@ -37,10 +37,10 @@ public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string?
 public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode);
 public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
     string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl);
 public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
     long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl);
 /// <summary>PresignDto.</summary>
 public sealed record PresignResponse(Guid UploadId, string Method, string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers);
 public sealed record CompleteUploadRequest(string? Sha256);
@@ -75,7 +75,11 @@ public sealed record ImageAssetResponse(
     ApprovalStatus ApprovalStatus, DateTimeOffset? ApprovedAt,
     ChemistryStatus ChemistryStatus, CalculationSnapshotResponse? Chemistry, IReadOnlyCollection<RecipeLinkResponse> Recipes,
     Guid? DuplicateOfImageId, decimal? ConeMin, decimal? ConeMax, string? Atmosphere, string LabelsJson,
-    long SourceVersion, DateTimeOffset CreatedAt, DateTimeOffset? ValidatedAt, Uri? DownloadUrl);
+    long SourceVersion, DateTimeOffset CreatedAt, DateTimeOffset? ValidatedAt, Uri? DownloadUrl,
+    Uri? DisplayUrl, Uri? ThumbnailUrl, System.Text.Json.JsonElement? QualityMetrics, DateTimeOffset? DerivativesCreatedAt);
+
+public sealed record BackfillDerivativesRequest(IReadOnlyList<Guid>? ImageIds, bool? Regenerate);
+public sealed record BackfillDerivativesResponse(int Enqueued);
 
 /// <summary>ApproveRequest { note }; recipeId is additive (attach and verify the recipe the curator confirms).</summary>
 public sealed record ApproveUploadRequest(string? Note, Guid? RecipeId);

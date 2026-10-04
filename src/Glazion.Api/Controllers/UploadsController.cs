@@ -152,12 +152,16 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         return NoContent();
     }
 
-    private async Task<UploadDto> BuildAsync(Upload upload, CancellationToken cancellationToken) =>
-        ToDto(upload, UploadContentTypes.HasObject(upload.Status) ? await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken) : null);
+    private async Task<UploadDto> BuildAsync(Upload upload, CancellationToken cancellationToken)
+    {
+        var visible = UploadContentTypes.HasObject(upload.Status);
+        return ToDto(upload, visible ? await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken) : null,
+            visible ? await UploadContentTypes.ThumbnailUrlAsync(upload, storage, cancellationToken) : null);
+    }
 
-    public static UploadDto ToDto(Upload u, Uri? url) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
+    public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
-        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status));
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {
@@ -184,6 +188,10 @@ public static class UploadContentTypes
         var ext = Path.GetExtension(fileName ?? string.Empty);
         return ByExtension.GetValueOrDefault(ext);
     }
+
+    /// <summary>The 400 px WebP derivative when it exists, so lists need not load full-size originals.</summary>
+    public static async Task<Uri?> ThumbnailUrlAsync(Upload upload, IR2ObjectStorage storage, CancellationToken cancellationToken) =>
+        upload.ImageAsset?.ThumbnailKey is { } key ? await storage.CreateGetUrlAsync(key, cancellationToken) : null;
 
     public static string Extension(string contentType) => contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
 

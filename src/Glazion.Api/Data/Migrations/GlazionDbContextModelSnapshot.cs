@@ -270,6 +270,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<long>("DeclaredSizeBytes")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTimeOffset?>("DerivativesCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DisplayKey")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -302,6 +305,9 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<Guid?>("OwnerUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("QualityMetricsJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("QualityPolicyVersion")
                         .HasMaxLength(64)

@@ -67,7 +67,7 @@ Everything is under `/api/v2` and follows the contract in the clients' `@glazion
 
 Swagger is available in Development at `/swagger`.
 
-After step 10 the API creates an `ImageAsset` (the canonical `imageId`) and enqueues `image.validate`. The in-process worker streams the object from R2, verifies SHA-256, format, and dimensions, quarantines failures, and moves the upload to `NeedsReview`. Approval (step 11) is only accepted once validation has run and may attach a `recipeId`.
+After step 10 the API creates an `ImageAsset` (the canonical `imageId`) and enqueues `image.validate`. The in-process worker streams the object from R2, verifies SHA-256, format, and dimensions, decodes it (SkiaSharp) to write upright `display.webp` and `thumbnail.webp` derivatives and score sharpness and exposure, quarantines failures, and moves the upload to `NeedsReview`. Blurry or badly exposed photos are flagged for the reviewer, never rejected automatically. Older images get derivatives with `POST /api/v2/admin/images/derivatives/backfill`. Approval (step 11) is only accepted once validation has run and may attach a `recipeId`.
 
 ## Recipe-to-image search
 

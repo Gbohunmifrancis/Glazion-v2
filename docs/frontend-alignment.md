@@ -35,7 +35,7 @@ search. Error messages shown to users come from problem-details `detail`, as `me
 
 Fields the apps do not know yet are additive and safe to ignore: `email` and `participantCode` on users,
 `code`, `baseCode`, `recipeNumber`, `additionsJson`, `outcomeNote` on recipes (lab codes), `recipeId`,
-`recipeName`, `recipeCode`, `imageId`, `nextAction` on uploads, `qualityStatus` on admin uploads. `recipeJson`
+`recipeName`, `recipeCode`, `imageId`, `nextAction` and `thumbnailUrl` (a 400 px WebP, set once validation has run) on uploads, `qualityStatus` and `thumbnailUrl` on admin uploads. Lists can show `thumbnailUrl` instead of loading full-size originals from `downloadUrl`. `recipeJson`
 is `null` when no structured recipe is attached, which is what the admin app's "—" column checks.
 
 ## 2. What the apps need to change

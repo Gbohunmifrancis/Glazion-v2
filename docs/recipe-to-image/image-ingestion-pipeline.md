@@ -93,8 +93,8 @@ retained for the same reason.
 prod/
   originals/{tenantId}/uploads/{uploadId}/source.{ext}                       ← mobile capture
   originals/{tenantId}/imports/{batchId}/{externalRecordId}/source.{ext}     ← bulk import
-  derivatives/{tenantId}/images/{imageId}/display.webp                       ← next slice
-  derivatives/{tenantId}/images/{imageId}/thumbnail.webp                     ← next slice
+  derivatives/{tenantId}/images/{imageId}/display.webp                       ← upright, ≤ 2048 px (§6.1)
+  derivatives/{tenantId}/images/{imageId}/thumbnail.webp                     ← upright, ≤ 400 px (§6.1)
   quarantine/{tenantId}/{original key below originals/}                      ← failed validation
 ```
 
@@ -272,9 +272,40 @@ claim job ─► load ImageAsset ─► HeadObject (must exist; else fail missin
                  QualityPolicyVersion, reasons; Upload → NeedsReview
 ```
 
-Blur/exposure/framing scoring and derivative generation (`image.derivatives.create`)
-require a full decoder and are the next slice; the state machine already has the
-`NeedsReview` stop so admins review structurally valid images today.
+### 6.1 Pixel checks and derivatives (`quality-policy-v2`)
+
+Once the structural checks pass, the same job decodes the bytes it already holds (one read of
+the object: hash, header and pixels from the same buffer) with **SkiaSharp** (MIT licence;
+ImageSharp's split licence needs a paid licence above a revenue threshold). Only bytes that passed
+the header, type and pixel-count checks reach the decoder.
+
+```text
+decode at the smallest native scale ≥ 2048 px (JPEG decodes at 1/2, 1/4, 1/8)  → a 48 MP photo never becomes a 48 MP bitmap
+apply the EXIF orientation                                                    → derivatives are upright
+display.webp    long edge ≤ 2048, quality 82   ┐ PutObject to fixed keys (a retry overwrites);
+thumbnail.webp  long edge ≤ 400,  quality 75   ┘ EXIF/GPS metadata is not carried over
+metrics on a 1024 px grey copy, so scores do not depend on camera resolution:
+  sharpness       variance of the 4-neighbour Laplacian   < 40           → blurry       → NeedsReview
+  exposure        mean luma < 45, or > 50 % pixels ≤ 8                   → underexposed → NeedsReview
+                  > 30 % pixels ≥ 250 (tiles are white: only heavy clipping) → overexposed → NeedsReview
+decode error despite a valid header                                      → undecodable_image → Failed, quarantined
+original > Derivatives:MaxDecodeBytes (64 MiB)                           → derivatives_skipped_too_large → NeedsReview
+```
+
+Pixel reasons only ever send an image to review; they never fail it, because a slightly soft
+photo of a rare glaze is still worth a curator's look. All thresholds are configuration
+(`Derivatives:*`); the measurements are kept on the asset (`QualityMetricsJson`: sharpness,
+meanLuma, darkFraction, clippedFraction, upright width/height, EXIF orientation) so thresholds
+can be re-tuned against real data without re-reading the corpus.
+
+`image.derivatives.create` re-creates derivatives and metrics for images validated before this
+policy, or after a size change (`POST /api/v2/admin/images/derivatives/backfill`). It never
+changes an approval; an image still awaiting review whose pixels raise a reason moves from
+Passed to NeedsReview. A missing original fails the job at once (`missing_object`).
+
+Search results, admin image detail (`displayUrl`, `thumbnailUrl`) and upload lists
+(`thumbnailUrl`, additive to the client contract) use the derivatives when they exist and fall
+back to the original otherwise.
 
 ---
 
@@ -306,6 +337,7 @@ POST /api/v2/admin/imports/{batchId}/close
 GET  /api/v2/admin/images                               filter by approval / quality / chemistry status
 GET  /api/v2/admin/images/{imageId}                     one image: provenance, recipe links, pinned UMF snapshot
 POST /api/v2/admin/uploads/{uploadId}/approve           now gated on validation; optional { "note": ..., "recipeId": ... }
+POST /api/v2/admin/images/derivatives/backfill          { imageIds?, regenerate? } → image.derivatives.create jobs
 ```
 
 `UploadResponse` gains `imageId` (null until `complete` succeeds) and `nextAction`
@@ -346,10 +378,12 @@ the old layout; the unique constraint on `ObjectKey` is unchanged.
 
 ## 11. What this slice does not do (explicitly)
 
-- Decode pixels, score blur/exposure, or generate `display.webp`/`thumbnail.webp`.
-- Calculate UMF from raw materials (Phase 3 engine). Supplied UMF is stored as-is under `provided-umf-v1`.
-- Create chemistry/text/image vectors or write `index_records`.
 - Sweep abandoned uploads or list R2 for orphan reconciliation.
+- Framing checks (is the whole tile in the picture) or colour calibration against a reference card.
+- Decode HEIC/HEIF: the Linux SkiaSharp build has no HEIF codec, so HEIC is still refused at upload.
+
+Done in later slices: pixel checks and derivatives (§6.1), UMF from raw materials
+(`docs/umf-calculator.md`), vectors and `index_records` (`03-indexing-jobs.md`).
 
 Each of those has a defined hook (job type, status value, or column) in this slice so it can
 be added without a schema change to the identity model.

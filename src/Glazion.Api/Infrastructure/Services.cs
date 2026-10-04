@@ -35,7 +35,8 @@ public sealed class SessionOptions
 
 public sealed class IngestionOptions
 {
-    public string QualityPolicyVersion { get; set; } = "quality-policy-v1";
+    /// <summary>v2 adds pixel checks (blurry, underexposed, overexposed, undecodable_image) from the derivative pass.</summary>
+    public string QualityPolicyVersion { get; set; } = "quality-policy-v2";
     public int MinWidth { get; set; } = 1200;
     public int MinHeight { get; set; } = 1200;
     /// <summary>Decompression-bomb guard: width × height above this fails validation before any decoder sees the bytes.</summary>
@@ -124,6 +125,8 @@ public interface IR2ObjectStorage
     Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken);
     Task CopyAsync(string sourceKey, string destinationKey, CancellationToken cancellationToken);
     Task DeleteAsync(string objectKey, CancellationToken cancellationToken);
+    /// <summary>Server-side write of a file the API produced itself (derivatives). Client bytes never go through here.</summary>
+    Task PutAsync(string objectKey, byte[] content, string contentType, CancellationToken cancellationToken);
 }
 
 public sealed class R2ObjectStorage : IR2ObjectStorage
@@ -184,6 +187,25 @@ public sealed class R2ObjectStorage : IR2ObjectStorage
             if (safe.Length > 0) request.ResponseHeaderOverrides.ContentDisposition = $"inline; filename=\"{safe}\"";
         }
         return Task.FromResult(new Uri(_client.GetPreSignedURL(request)));
+    }
+
+    public async Task PutAsync(string objectKey, byte[] content, string contentType, CancellationToken cancellationToken)
+    {
+        EnsureConfigured();
+        using var body = new MemoryStream(content, writable: false);
+        await _client.PutObjectAsync(new PutObjectRequest
+        {
+            BucketName = _options.Bucket,
+            Key = objectKey,
+            InputStream = body,
+            ContentType = contentType,
+            Headers = { CacheControl = "private, max-age=86400" },
+            // Cloudflare's settings for the .NET SDK: R2 does not accept streaming (chunked) payload signatures or
+            // the SDK's default trailing checksums. Unsigned payloads are only allowed over TLS.
+            UseChunkEncoding = false,
+            DisablePayloadSigning = _options.ServiceUrl?.StartsWith("https://", StringComparison.OrdinalIgnoreCase) == true,
+            DisableDefaultChecksumValidation = true
+        }, cancellationToken);
     }
 
     public async Task<StoredObject?> HeadAsync(string objectKey, CancellationToken cancellationToken)
