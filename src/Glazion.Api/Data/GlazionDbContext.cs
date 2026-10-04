@@ -110,6 +110,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
 
         modelBuilder.Entity<RecipeCalculationResult>(entity =>
         {
+            entity.Property(x => x.InputJson).HasColumnType("jsonb");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.CalculationProfile).HasMaxLength(64).IsRequired();
             entity.Property(x => x.CalculationVersion).HasMaxLength(64).IsRequired();
@@ -241,7 +242,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => new { x.RequesterUserId, x.CreatedAt });
             entity.HasIndex(x => new { x.RequesterUserId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(x => x.InputHash);
-            entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')"));
+            entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe', 'raw_recipe')"));
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequesterUserId).OnDelete(DeleteBehavior.Restrict);
         });
 

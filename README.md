@@ -77,6 +77,10 @@ curl -X POST http://localhost:5136/api/v2/recipe-image/search \
        "firing":{"coneMin":6,"coneMax":6,"atmosphere":"oxidation"},"filters":{"tileVariantKeys":["white"]},"topK":12}'
 ```
 
+## UMF calculator
+
+The client's calculator (`Realdiamond/glazion` `packages/chemistry`) is ported to the backend line for line, so the apps, search and indexing share one implementation and match to 10 decimal places. `POST /api/v2/umf/calculate` is stateless; `POST /api/v2/recipes/{id}/calculate` (or `/recipes/by-code/{code}/calculate`) stores an immutable snapshot and re-indexes linked images. The calculator reads the client's data files from `src/Glazion.Api/ChemistryData/`; sync them with `node tools/sync-chemistry-data.mjs <glazion checkout>`, which also enables the 40-fixture parity test. Details and known issues: [`docs/umf-calculator.md`](docs/umf-calculator.md).
+
 ## Lab codes
 
 Every test tile, recipe sheet, photograph and database record shares one short code: `A03-B2-009` is group A, participant 03, base glaze 2, variation 009. Admins assign participant codes on users; participants (or admins on their behalf) register immutable base glazes and numbered variations; the code is declared at capture (`recipeCode` on `POST /api/v1/uploads`), accepted in import manifests, carried into vector metadata, and used as the download filename. Rules and endpoints: [`docs/lab-code-naming.md`](docs/lab-code-naming.md).

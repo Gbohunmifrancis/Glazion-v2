@@ -32,11 +32,10 @@ evaluated before the flag is enabled for participants; everyone else gets
 |--------------|-------|-----------|
 | `umf` | `umf` object, optional `calculationProfile`, `calculationVersion`, `oxideWeightPercent` | Validated against `oxide-vector-v1` (unknown oxide, negative or non-numeric value, zero flux → 400). `oxideWeightPercent` is stored in the run snapshot but not ranked. |
 | `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Uses the recipe's newest calculation snapshot. Visible to admins, the owner, anyone a capture code assigns it to, and anyone for imported corpus recipes; otherwise `404 recipe_not_found`. No snapshot → `422 recipe_chemistry_unavailable`. |
-| `raw_recipe` | `materials: [{rawName, amount, unit}]` | Always `422 materials_unresolved` with one `unresolved` entry per row, because the versioned materials catalogue (Phase 3 UMF engine) does not exist yet. Rows are never silently dropped and analyses are never invented (R2I-02, UMF-02). |
+| `raw_recipe` | `materials: [{rawName, amount, unit}]` | Calculated with the ported client calculator ([umf-calculator.md](../umf-calculator.md)). Every row must resolve to a material in the list, otherwise `422 materials_unresolved` lists each row's status and suggestions; rows are never dropped silently (R2I-02, UMF-02). Mixed units are rejected. |
 
-Coded variations from the lab-code system have no calculation snapshot until the UMF engine
-exists, so searching by their code returns `recipe_chemistry_unavailable` today. Searching with
-their UMF works.
+A lab-coded variation becomes searchable by its code once `POST /api/v2/recipes/by-code/{code}/calculate`
+has stored its snapshot; before that, searching by its code returns `recipe_chemistry_unavailable`.
 
 `firing` takes `coneMin`, `coneMax`, `atmosphere`, `strict`. Negative cones are 0x cones (`-6` is cone 06).
 `filters.tileVariantKeys` is a hard filter. `filters.surface`, `opacity` and `colourFamily` are soft
@@ -200,6 +199,5 @@ reduction finds it; raw recipes and code-only recipes return typed 422s; the fea
 
 - Image queries and image KNN (needs a true image encoder; PRD §11.2 forbids calling a vision
   description an image embedding).
-- Raw-recipe search (needs the materials catalogue and UMF engine).
 - Offline benchmark (Recall@5, MRR) and admin search metrics. Feedback rows are the input for both.
 - The chat tool `search_recipe_images`, which should call this service.

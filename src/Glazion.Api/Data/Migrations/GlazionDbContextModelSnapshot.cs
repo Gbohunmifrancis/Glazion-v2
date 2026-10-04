@@ -776,6 +776,10 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<string>("InputJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("MaterialAnalysisVersion")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -960,7 +964,7 @@ namespace Glazion.Api.Data.Migrations
 
                     b.ToTable("SearchRuns", "glazion", t =>
                         {
-                            t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')");
+                            t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe', 'raw_recipe')");
                         });
                 });
 

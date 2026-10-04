@@ -1,0 +1,159 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using Microsoft.Extensions.Options;
+
+namespace Glazion.Api.Chemistry;
+
+public sealed class ChemistryOptions
+{
+    /// <summary>Directory holding oxides.json, materials.json and glaze-limits.json, relative to the app's base directory unless rooted.</summary>
+    public string DataDirectory { get; set; } = "ChemistryData";
+}
+
+/// <summary>One entry of materials.json. Oxide figures are weight % of the raw material; LOI is stored but not used.</summary>
+public sealed record ChemMaterial(int Index, string Name, string Id, IReadOnlyList<KeyValuePair<string, JsonElement>> OxideAnalysis, double? Loi);
+
+public sealed record GlazeLimit(string Cone, string Oxide, double MinUmf, double MaxUmf, string? Notes);
+
+/// <summary>
+/// The calculator's reference data, loaded verbatim from the client's packages/chemistry files so results match the
+/// browser and app to 10 decimal places. Each file is versioned by its SHA-256, and those versions are stored with
+/// every calculation so a snapshot can always be traced to the exact data that produced it (UMF-03).
+/// </summary>
+public sealed partial class ChemistryData
+{
+    public const string OxidesFile = "oxides.json";
+    public const string MaterialsFile = "materials.json";
+    public const string LimitsFile = "glaze-limits.json";
+
+    /// <summary>Oxide symbol → molecular weight, in oxides.ts order.</summary>
+    public IReadOnlyList<KeyValuePair<string, double>> Oxides { get; }
+    public IReadOnlyDictionary<string, double> MolecularWeights { get; }
+    /// <summary>Materials in list order, entries with an empty name dropped.</summary>
+    public IReadOnlyList<ChemMaterial> Materials { get; }
+    /// <summary>Id → material. When two materials share an id, the later one in the list wins (today's behaviour).</summary>
+    public IReadOnlyDictionary<string, ChemMaterial> MaterialsById { get; }
+    public IReadOnlyList<GlazeLimit> Limits { get; }
+    public string OxidesVersion { get; }
+    public string MaterialsVersion { get; }
+    public string LimitsVersion { get; }
+
+    public ChemistryData(IReadOnlyList<KeyValuePair<string, double>> oxides, IReadOnlyList<(string Name, IReadOnlyList<KeyValuePair<string, JsonElement>> Analysis, double? Loi)> materials, IReadOnlyList<GlazeLimit> limits,
+        string oxidesVersion = "inline", string materialsVersion = "inline", string limitsVersion = "inline")
+    {
+        Oxides = oxides;
+        MolecularWeights = oxides.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
+        var list = new List<ChemMaterial>();
+        foreach (var (name, analysis, loi) in materials)
+        {
+            if (string.IsNullOrWhiteSpace(name)) continue; // entries with an empty name are dropped
+            list.Add(new ChemMaterial(list.Count, name, Slug(name), analysis, loi));
+        }
+        Materials = list;
+        var byId = new Dictionary<string, ChemMaterial>(StringComparer.Ordinal);
+        foreach (var m in list) byId[m.Id] = m;   // later entry wins
+        MaterialsById = byId;
+        Limits = limits;
+        OxidesVersion = oxidesVersion;
+        MaterialsVersion = materialsVersion;
+        LimitsVersion = limitsVersion;
+    }
+
+    [GeneratedRegex("[^a-z0-9]+")] private static partial Regex NonAlphanumericRun();
+
+    /// <summary>Name trimmed, lower-cased, every run of other characters turned into "-" ("Custer Feldspar" → "custer-feldspar").</summary>
+    public static string Slug(string name) => NonAlphanumericRun().Replace(name.Trim().ToLowerInvariant(), "-");
+
+    public static ChemistryData Load(string directory)
+    {
+        string Read(string file) => File.ReadAllText(Path.Combine(directory, file));
+        var oxidesText = Read(OxidesFile);
+        var materialsText = Read(MaterialsFile);
+        var limitsText = Read(LimitsFile);
+
+        var oxides = new List<KeyValuePair<string, double>>();
+        using (var doc = JsonDocument.Parse(oxidesText))
+        {
+            if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                foreach (var p in doc.RootElement.EnumerateObject()) oxides.Add(new(p.Name, p.Value.GetDouble()));
+            else
+                foreach (var e in doc.RootElement.EnumerateArray()) oxides.Add(new(e.GetProperty("symbol").GetString()!, e.GetProperty("molecularWeight").GetDouble()));
+        }
+
+        var materials = new List<(string, IReadOnlyList<KeyValuePair<string, JsonElement>>, double?)>();
+        using (var doc = JsonDocument.Parse(materialsText))
+        {
+            foreach (var e in doc.RootElement.EnumerateArray())
+            {
+                var name = e.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString()! : string.Empty;
+                var analysis = new List<KeyValuePair<string, JsonElement>>();
+                if (e.TryGetProperty("oxideAnalysis", out var a) && a.ValueKind == JsonValueKind.Object)
+                    foreach (var p in a.EnumerateObject()) analysis.Add(new(p.Name, p.Value.Clone())); // keeps JSON key order
+                double? loi = e.TryGetProperty("loi", out var l) && l.ValueKind == JsonValueKind.Number ? l.GetDouble() : null;
+                materials.Add((name, analysis, loi));
+            }
+        }
+
+        var limits = new List<GlazeLimit>();
+        using (var doc = JsonDocument.Parse(limitsText))
+        {
+            foreach (var e in doc.RootElement.EnumerateArray())
+            {
+                var cone = e.GetProperty("cone");
+                limits.Add(new GlazeLimit(
+                    cone.ValueKind == JsonValueKind.String ? cone.GetString()! : cone.GetDouble().ToString(CultureInfo.InvariantCulture),
+                    e.GetProperty("oxide").GetString()!, e.GetProperty("minUmf").GetDouble(), e.GetProperty("maxUmf").GetDouble(),
+                    e.TryGetProperty("notes", out var notes) && notes.ValueKind == JsonValueKind.String ? notes.GetString() : null));
+            }
+        }
+        return new ChemistryData(oxides, materials, limits, Version("oxides", oxidesText), Version("materials", materialsText), Version("limits", limitsText));
+    }
+
+    private static string Version(string prefix, string content) => $"{prefix}-sha256:{Convert.ToHexString(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(content)))[..12].ToLowerInvariant()}";
+}
+
+/// <summary>Loads the data once. When files are missing the calculator reports itself unavailable instead of guessing.</summary>
+public sealed class ChemistryDataProvider
+{
+    private readonly Lazy<(ChemistryData? Data, string? Error)> _data;
+    public string Directory { get; }
+
+    public ChemistryDataProvider(IOptions<ChemistryOptions> options, ILogger<ChemistryDataProvider> logger)
+    {
+        var dir = options.Value.DataDirectory;
+        Directory = Path.IsPathRooted(dir) ? dir : Path.Combine(AppContext.BaseDirectory, dir);
+        _data = new(() =>
+        {
+            var missing = new[] { ChemistryData.OxidesFile, ChemistryData.MaterialsFile, ChemistryData.LimitsFile }.Where(f => !File.Exists(Path.Combine(Directory, f))).ToList();
+            if (missing.Count > 0)
+            {
+                var error = $"Chemistry data missing from {Directory}: {string.Join(", ", missing)}. Copy them from the client's packages/chemistry (tools/sync-chemistry-data.mjs).";
+                logger.LogWarning("{Error}", error);
+                return (null, error);
+            }
+            try
+            {
+                var data = ChemistryData.Load(Directory);
+                logger.LogInformation("Chemistry data loaded: {Oxides} oxides ({OxidesVersion}), {Materials} materials ({MaterialsVersion}), {Limits} limits", data.Oxides.Count, data.OxidesVersion, data.Materials.Count, data.MaterialsVersion, data.Limits.Count);
+                return (data, null);
+            }
+            catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException or FormatException)
+            {
+                logger.LogError(ex, "Chemistry data in {Directory} could not be parsed", Directory);
+                return (null, $"Chemistry data in {Directory} could not be parsed: {ex.Message}");
+            }
+        });
+    }
+
+    public ChemistryDataProvider(ChemistryData data) { Directory = "inline"; _data = new(() => (data, null)); }
+
+    public bool TryGet(out ChemistryData data, out string? error)
+    {
+        var (d, e) = _data.Value;
+        data = d!;
+        error = e;
+        return d is not null;
+    }
+}

@@ -168,6 +168,8 @@ public sealed class RecipeCalculationResult
     public string OxideGroupsJson { get; set; } = "{}";
     public string RatiosJson { get; set; } = "{}";
     public string WarningsJson { get; set; } = "[]";
+    /// <summary>The rows and scaled lines the snapshot was calculated from, so it can be recomputed and audited.</summary>
+    public string InputJson { get; set; } = "{}";
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

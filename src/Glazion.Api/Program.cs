@@ -1,4 +1,5 @@
 using Amazon.S3;
+using Glazion.Api.Chemistry;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
@@ -23,6 +24,7 @@ try
     builder.Services.Configure<EmbeddingOptions>(builder.Configuration.GetSection("Embeddings"));
     builder.Services.Configure<RetrievalOptions>(builder.Configuration.GetSection("Retrieval"));
     builder.Services.Configure<FeatureOptions>(builder.Configuration.GetSection("Features"));
+    builder.Services.Configure<ChemistryOptions>(builder.Configuration.GetSection("Chemistry"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
@@ -32,6 +34,8 @@ try
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
+    builder.Services.AddSingleton<ChemistryDataProvider>();
+    builder.Services.AddScoped<UmfCalculationService>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();
