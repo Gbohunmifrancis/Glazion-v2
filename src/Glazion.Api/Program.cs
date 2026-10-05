@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.OpenApi;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateBootstrapLogger();
@@ -90,7 +91,17 @@ try
             return new Microsoft.AspNetCore.Mvc.BadRequestObjectResult(problem) { ContentTypes = { "application/problem+json" } };
         });
     builder.Services.AddEndpointsApiExplorer();
-    builder.Services.AddSwaggerGen();
+    builder.Services.AddSwaggerGen(options =>
+    {
+        // Session tokens from POST /api/v2/auth/login, sent as "Authorization: Bearer <accessToken>"
+        options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.Http,
+            Scheme = "bearer",
+            Description = "Paste tokens.accessToken from POST /api/v2/auth/login."
+        });
+        options.AddSecurityRequirement(document => new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference("Bearer", document)] = [] });
+    });
     builder.Services.AddHealthChecks();
     builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
 
@@ -99,7 +110,8 @@ try
     app.UseStatusCodePages();
     app.UseSerilogRequestLogging();
     app.UseCors();
-    if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
+    // Always on in Development; elsewhere only when Swagger:Enabled is true
+    if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled")) { app.UseSwagger(); app.UseSwaggerUI(); }
     app.UseAuthentication();
     app.UseAuthorization();
     app.UseRateLimiter();
