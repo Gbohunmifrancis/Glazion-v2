@@ -54,6 +54,28 @@ def log(message):
     print(time.strftime("%H:%M:%S"), message, flush=True)
 
 
+def never_sent(ex):
+    """True when the request failed before reaching the server (DNS lookup or connect), so a retry cannot duplicate it."""
+    if isinstance(ex, requests.ConnectTimeout):
+        return True
+    text = repr(ex)
+    return "NameResolutionError" in text or "NewConnectionError" in text or "getaddrinfo failed" in text
+
+
+def send(method, url, **kwargs):
+    """requests.request with backoff on network errors. GET and PUT (idempotent) always retry; POST only retries
+    when the request never left this machine, so a dropped connection cannot create a duplicate."""
+    for attempt in range(8):
+        try:
+            return requests.request(method, url, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as ex:
+            if attempt == 7 or (method not in ("GET", "PUT") and not never_sent(ex)):
+                raise
+            wait = min(60, 2 ** attempt)
+            log(f"  network error ({ex.__class__.__name__}); retrying in {wait}s")
+            time.sleep(wait)
+
+
 class Api:
     def __init__(self, token=None):
         self.token = token
@@ -61,7 +83,7 @@ class Api:
     def request(self, method, path, expect=(200, 201, 204), **kwargs):
         headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
         for attempt in range(5):
-            r = requests.request(method, API + path, headers=headers, timeout=60, **kwargs)
+            r = send(method, API + path, headers=headers, timeout=60, **kwargs)
             if r.status_code == 429:
                 time.sleep(15)
                 continue
@@ -214,7 +236,7 @@ if ox:
         if not rec.get("accepted") or not rec.get("upload"):
             log(f"  import row {rec['externalRecordId']} refused: {rec.get('errors')}")
             continue
-        put = requests.put(rec["upload"]["url"], data=payloads[rec["externalRecordId"]], headers=rec["upload"].get("headers") or {}, timeout=120)
+        put = send("PUT", rec["upload"]["url"], data=payloads[rec["externalRecordId"]], headers=rec["upload"].get("headers") or {}, timeout=120)
         if put.status_code not in (200, 204):
             raise RuntimeError(f"storage PUT failed for {rec['externalRecordId']}: {put.status_code}")
     admin.post(f"/admin/imports/{state['batchId']}/records/complete", {"externalRecordIds": [t["name"] for t in ox]})
@@ -240,7 +262,7 @@ for t in red:
     upload = participant.post("/uploads", {"captureCodeId": context["codeId"], "fileName": t["name"] + ".png", "contentType": "image/png",
                                           "sizeBytes": len(data), "sha256": hashlib.sha256(data).hexdigest(), "recipeId": t["recipeId"]})
     presign = participant.post(f"/uploads/{upload['id']}/presign")
-    put = requests.put(presign["url"], data=data, headers=presign.get("headers") or {}, timeout=120)
+    put = send("PUT", presign["url"], data=data, headers=presign.get("headers") or {}, timeout=120)
     if put.status_code not in (200, 204):
         raise RuntimeError(f"storage PUT failed for {t['name']}: {put.status_code}")
     participant.post(f"/uploads/{upload['id']}/complete")
