@@ -1,4 +1,6 @@
+using Glazion.Api.Contracts;
 using System.Text.Json;
+using Glazion.Api.Chemistry;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
@@ -99,6 +101,7 @@ public sealed class RecipeImageSearchServiceTests
         public Task<Stream> OpenReadAsync(string objectKey, CancellationToken ct) => throw new NotSupportedException();
         public Task CopyAsync(string s, string d, CancellationToken ct) => throw new NotSupportedException();
         public Task DeleteAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task PutAsync(string k, byte[] c, string t, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private sealed class Fixture : IAsyncDisposable
@@ -110,7 +113,7 @@ public sealed class RecipeImageSearchServiceTests
         public AppUser User { get; } = new() { Id = Guid.NewGuid(), Username = "potter", Role = UserRole.User, ParticipantCode = "A03" };
         public RetrievalOptions Retrieval { get; } = new();
 
-        public RecipeImageSearchService Service() => new(Db, Index, Embeddings, new FakeStorage(), Options.Create(Retrieval), Options.Create(new IngestionOptions()), NullLogger<RecipeImageSearchService>.Instance);
+        public RecipeImageSearchService Service() => new(Db, Index, Embeddings, new FakeStorage(), Options.Create(Retrieval), Options.Create(new IngestionOptions()), new ChemistryDataProvider(TestChemistry.Data()), NullLogger<RecipeImageSearchService>.Instance);
         public SearchRequester AsUser => new(User.Id, false);
 
         public async Task InitAsync() { Db.Users.AddRange(Admin, User); await Db.SaveChangesAsync(); }
@@ -257,7 +260,7 @@ public sealed class RecipeImageSearchServiceTests
         var b = await service.SearchAsync(UmfQuery(BlueUmf), f.AsUser, "key-1", CancellationToken.None);
         Assert.Equal(a.SearchId, b.SearchId);
         Assert.Equal(1, await f.Db.SearchRuns.CountAsync());
-        var ex = await Assert.ThrowsAsync<SearchProblemException>(() => service.SearchAsync(UmfQuery(MatteUmf), f.AsUser, "key-1", CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(UmfQuery(MatteUmf), f.AsUser, "key-1", CancellationToken.None));
         Assert.Equal(("idempotency_key_reused", 422), (ex.Code, ex.Status));
     }
 
@@ -290,9 +293,9 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Equal("not_relevant", updated.Feedback);
         Assert.Equal(1, await f.Db.SearchFeedback.CountAsync());
 
-        Assert.Equal("image_not_in_results", (await Assert.ThrowsAsync<SearchProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, Guid.NewGuid(), "relevant", null), f.AsUser, CancellationToken.None))).Code);
-        Assert.Equal("search_not_found", (await Assert.ThrowsAsync<SearchProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, image.Id, "relevant", null), new SearchRequester(f.Admin.Id, true), CancellationToken.None))).Code);
-        Assert.Equal("validation_error", (await Assert.ThrowsAsync<SearchProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, image.Id, "great", null), f.AsUser, CancellationToken.None))).Code);
+        Assert.Equal("image_not_in_results", (await Assert.ThrowsAsync<ApiProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, Guid.NewGuid(), "relevant", null), f.AsUser, CancellationToken.None))).Code);
+        Assert.Equal("search_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, image.Id, "relevant", null), new SearchRequester(f.Admin.Id, true), CancellationToken.None))).Code);
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => service.RecordFeedbackAsync(new SearchFeedbackRequest(run.SearchId, image.Id, "great", null), f.AsUser, CancellationToken.None))).Code);
     }
 
     [Fact]
@@ -309,12 +312,12 @@ public sealed class RecipeImageSearchServiceTests
 
         var bare = new Recipe { Id = Guid.CreateVersion7(), Name = "coded, no UMF yet", OwnerUserId = f.User.Id, Code = "A03-B1-002" };
         f.Db.Recipes.Add(bare); await f.Db.SaveChangesAsync();
-        var ex = await Assert.ThrowsAsync<SearchProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, bare.Id, null, null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None));
+        var ex = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, bare.Id, null, null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None));
         Assert.Equal(("recipe_chemistry_unavailable", 422), (ex.Code, ex.Status));
 
         var someoneElses = new Recipe { Id = Guid.CreateVersion7(), Name = "private", OwnerUserId = Guid.NewGuid(), Code = "A04-B1-001" };
         f.Db.Recipes.Add(someoneElses); await f.Db.SaveChangesAsync();
-        Assert.Equal("recipe_not_found", (await Assert.ThrowsAsync<SearchProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, null, "A04-B1-001", null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None))).Code);
+        Assert.Equal("recipe_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, null, "A04-B1-001", null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None))).Code);
     }
 
     [Fact]
@@ -322,7 +325,7 @@ public sealed class RecipeImageSearchServiceTests
     {
         await using var f = new Fixture(); await f.InitAsync();
         var service = f.Service();
-        var bad = await Assert.ThrowsAsync<SearchProblemException>(() => service.SearchAsync(
+        var bad = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(
             new RecipeImageSearchRequest(new SearchQueryInput("umf", JsonDocument.Parse("""{"SiO2":3,"Unobtainium":1}""").RootElement, null, null, null, null, null, null, null), new SearchFiringInput(8, 6, "plasma", true), new SearchFiltersInput(["purple"], null, null, null), 500, false),
             f.AsUser, null, CancellationToken.None));
         Assert.Equal(("validation_error", 400), (bad.Code, bad.Status));
@@ -330,10 +333,36 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Contains("query.umf", errors.Keys); Assert.Contains("topK", errors.Keys); Assert.Contains("firing.cone", errors.Keys);
         Assert.Contains("firing.atmosphere", errors.Keys); Assert.Contains("filters.tileVariantKeys", errors.Keys);
 
-        var raw = await Assert.ThrowsAsync<SearchProblemException>(() => service.SearchAsync(
+        var raw = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(
             new RecipeImageSearchRequest(new SearchQueryInput("raw_recipe", null, null, null, null, null, null, "Test blue glaze", [new("Potash Feldspar", 40, "%"), new("Silica", 30, "%")]), null, null, 12, false),
             f.AsUser, null, CancellationToken.None));
         Assert.Equal(("materials_unresolved", 422), (raw.Code, raw.Status));
+        var resolutions = (IReadOnlyList<RowResolution>)raw.Extensions["resolutions"]!;
+        Assert.Equal(["unresolved", "resolved"], resolutions.Select(r => r.Status));   // "Potash Feldspar" is not in the list; nothing is dropped silently
         Assert.Equal(0, await f.Db.SearchRuns.CountAsync());
+    }
+
+    [Fact]
+    public async Task Raw_recipe_is_calculated_with_the_ported_calculator_and_searched()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        // Index a tile whose chemistry is the Leach 4321 UMF as the calculator produces it.
+        var leach = GlazeChemistry.CalculateRecipe(TestChemistry.Leach, TestChemistry.Data())!.Chem.Umf;
+        var image = await f.AddImageAsync(JsonSerializer.Serialize(leach));
+        var response = await f.Service().SearchAsync(new RecipeImageSearchRequest(
+            new SearchQueryInput("raw_recipe", null, null, null, null, null, null, "Leach 4321", [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 20, "%"), new("Kaolin", 10, "%")]),
+            new SearchFiringInput(6, 6, "oxidation", false), null, 12, false), f.AsUser, null, CancellationToken.None);
+        var top = response.Items[0];
+        Assert.Equal(image.Id, top.ImageId);
+        Assert.Equal(1.0, top.ScoreBreakdown.ChemistrySimilarity!.Value, 6);
+        Assert.Equal("glazion-umf-v1", response.Query.CalculationProfile);
+        // The apps send their UMF with calculationProfile "flux-to-1": same calculator, so the same profile.
+        var fromApp = await f.Service().SearchAsync(new RecipeImageSearchRequest(
+            new SearchQueryInput("umf", JsonSerializer.SerializeToElement(leach), null, "flux-to-1", null, null, null, null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None);
+        Assert.Equal("glazion-umf-v1", fromApp.Query.CalculationProfile);
+        Assert.DoesNotContain(fromApp.Items[0].Limitations, l => l.Contains("across calculation profiles"));
+        var run = await f.Db.SearchRuns.OrderBy(x => x.CreatedAt).FirstAsync();
+        Assert.Equal("raw_recipe", run.QueryType);
+        Assert.Contains("glazion-chemistry-1.0.0", run.QuerySnapshotJson);
     }
 }

@@ -1,7 +1,9 @@
+using Glazion.Api.Contracts;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Glazion.Api.Chemistry;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
@@ -25,6 +27,7 @@ public sealed class RecipeImageSearchService(
     IR2ObjectStorage storage,
     IOptions<RetrievalOptions> retrievalOptions,
     IOptions<IngestionOptions> ingestionOptions,
+    ChemistryDataProvider chemistry,
     ILogger<RecipeImageSearchService> logger)
 {
     public const string ResultTypeRealTile = "real_tile";
@@ -53,7 +56,7 @@ public sealed class RecipeImageSearchService(
             if (previous is not null)
             {
                 if (previous.InputHash != inputHash)
-                    throw new SearchProblemException(422, "idempotency_key_reused", "Idempotency key reused", "This Idempotency-Key was already used for a different search. Use a new key for a new query.");
+                    throw new ApiProblemException(422, "idempotency_key_reused", "Idempotency key reused", "This Idempotency-Key was already used for a different search. Use a new key for a new query.");
                 return await RehydrateAsync(previous, requester, cancellationToken);
             }
         }
@@ -84,7 +87,7 @@ public sealed class RecipeImageSearchService(
         var chemistryMatches = chemistryTask.Result;
         var textMatches = textTask.Result;
         if (chemistryMatches is null && textMatches is null)
-            throw new SearchProblemException(503, "vector_index_unavailable", "Search temporarily unavailable", "The vector index could not be queried. Retry shortly.");
+            throw new ApiProblemException(503, "vector_index_unavailable", "Search temporarily unavailable", "The vector index could not be queried. Retry shortly.");
         if (chemistryMatches is null) warnings.Add("chemistry_search_unavailable");
         if (textMatches is null) warnings.Add("text_search_unavailable");
 
@@ -212,10 +215,10 @@ public sealed class RecipeImageSearchService(
         if (note is { Length: > 1000 }) throw Validation("note", "Note must be at most 1000 characters.");
 
         var run = await db.SearchRuns.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SearchId && x.RequesterUserId == requester.UserId, cancellationToken)
-                  ?? throw new SearchProblemException(404, "search_not_found", "Search not found", "No search with this ID belongs to you.");
+                  ?? throw new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID belongs to you.");
         var items = JsonSerializer.Deserialize<List<SearchResultItem>>(run.ResultsJson, Json) ?? [];
         if (items.All(x => x.ImageId != request.ImageId))
-            throw new SearchProblemException(422, "image_not_in_results", "Image not in results", "Feedback can only be given on an image returned by this search.");
+            throw new ApiProblemException(422, "image_not_in_results", "Image not in results", "Feedback can only be given on an image returned by this search.");
 
         var existing = await db.SearchFeedback.SingleOrDefaultAsync(x => x.SearchRunId == run.Id && x.ImageId == request.ImageId && x.RequesterUserId == requester.UserId, cancellationToken);
         var now = DateTimeOffset.UtcNow;
@@ -269,20 +272,45 @@ public sealed class RecipeImageSearchService(
                 else { umf = validation.Umf; chemistryWarnings.AddRange(validation.Warnings); }
             }
             profile = Trim(request.Query.CalculationProfile, 64);
+            // The web and mobile apps send "flux-to-1" (their unityMode name) for the calculator that the backend runs
+            // as glazion-umf-v1; same arithmetic, so it is the same profile.
+            if (profile is not null && GlazeChemistry.ProfileAliases.Contains(profile)) profile = GlazeChemistry.CalculationProfile;
             version = Trim(request.Query.CalculationVersion, 64);
             if (request.Query.OxideWeightPercent is { ValueKind: JsonValueKind.Object } owp) oxideWeightPercentJson = owp.GetRawText();
         }
         else if (type == "raw_recipe")
         {
-            // R2I-02 / plan §10.3: every raw material must resolve to a versioned canonical material before search.
-            // The materials catalogue and UMF engine (Phase 3) are not implemented yet, so no row can resolve; say so
-            // per row instead of silently dropping rows or guessing analyses (UMF-02).
-            var rows = request.Query!.Materials ?? [];
-            if (rows.Count == 0) errors["query.materials"] = ["query.materials must list at least one material row."];
+            // R2I-02 / plan §10.3: every raw material must resolve before search. The calculator is the client's,
+            // ported verbatim; unlike its interactive use, search refuses unresolved rows instead of skipping them.
+            var materials = request.Query!.Materials ?? [];
+            if (materials.Count == 0) errors["query.materials"] = ["query.materials must list at least one material row."];
+            if (materials.Count > 200) errors["query.materials"] = ["At most 200 material rows."];
+            var units = materials.Select(m => m.Unit?.Trim()).Where(u => !string.IsNullOrEmpty(u)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (units.Count > 1) errors["query.materials"] = [$"Rows use different units ({string.Join(", ", units)}). Use one unit for every row."];
             if (errors.Count > 0) throw ValidationProblem(errors);
-            throw new SearchProblemException(422, "materials_unresolved", "Materials could not be resolved",
-                "Raw recipes need every material resolved to a versioned material analysis before chemistry can be calculated. The materials catalogue is not available yet. Search with a UMF, or with a recipe that has a calculation snapshot.",
-                new Dictionary<string, object?> { ["resolutions"] = rows.Select((r, i) => new { position = i + 1, rawName = r.RawName, status = "unresolved", choices = Array.Empty<object>() }).ToList() });
+
+            if (!chemistry.TryGet(out var data, out var dataError))
+                throw new ApiProblemException(503, "chemistry_data_unavailable", "UMF calculator unavailable", dataError ?? "Chemistry data is not loaded.");
+            var rows = materials.Select(m => new RecipeRowInput(m.RawName, m.Amount is { } a ? JsonSerializer.SerializeToElement(a) : null)).ToList();
+            var resolutions = UmfCalculationService.Resolve(data, rows);
+            if (resolutions.Any(r => r.Status != "resolved"))
+                throw new ApiProblemException(422, "materials_unresolved", "Materials could not be resolved",
+                    "Every material must match a name in the materials list, with an amount, before chemistry can be calculated. Rows are never dropped silently.",
+                    new Dictionary<string, object?> { ["resolutions"] = resolutions });
+            var calculated = GlazeChemistry.CalculateRecipe(rows, data)
+                             ?? throw new ApiProblemException(422, "recipe_chemistry_unavailable", "No chemistry", "The recipe's amounts add up to zero or less.");
+            if (calculated.Chem.FluxSum <= GlazeChemistry.Zero)
+                throw new ApiProblemException(422, "zero_flux", "UMF undefined", GlazeChemistry.NoFluxWarning, new Dictionary<string, object?> { ["warnings"] = calculated.Chem.Warnings });
+            using var umfDoc = JsonDocument.Parse(JsonSerializer.Serialize(calculated.Chem.Umf));
+            var validation = ChemistrySchema.ValidateUmf(umfDoc.RootElement);
+            if (!validation.IsValid)
+                throw new ApiProblemException(422, "recipe_chemistry_invalid", "Calculated chemistry is invalid", "The calculated UMF does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
+            umf = validation.Umf;
+            chemistryWarnings.AddRange(calculated.Chem.Warnings);
+            chemistryWarnings.AddRange(validation.Warnings);
+            profile = GlazeChemistry.CalculationProfile;
+            version = GlazeChemistry.CalculationVersion;
+            oxideWeightPercentJson = JsonSerializer.Serialize(calculated.Chem.AnalysisPct);
         }
         else if (type == "recipe")
         {
@@ -294,15 +322,15 @@ public sealed class RecipeImageSearchService(
             if (errors.Count == 0)
             {
                 if (recipe is null || !await CanUseRecipeAsync(recipe, requester, cancellationToken))
-                    throw new SearchProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not visible to you.");
+                    throw new ApiProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not visible to you.");
                 var snapshot = await db.RecipeCalculationResults.AsNoTracking().Where(x => x.RecipeId == recipe.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
                 if (snapshot is null)
-                    throw new SearchProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
-                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot yet, so there is no chemistry to search with. Search with its UMF instead.");
+                    throw new ApiProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
+                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot yet. Calculate it first with POST /api/v2/recipes/{recipe.Id:D}/calculate, or search with its UMF.");
                 using var document = JsonDocument.Parse(snapshot.UmfJson);
                 var validation = ChemistrySchema.ValidateUmf(document.RootElement);
                 if (!validation.IsValid)
-                    throw new SearchProblemException(422, "recipe_chemistry_invalid", "Recipe chemistry is invalid", "The recipe's stored calculation snapshot does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
+                    throw new ApiProblemException(422, "recipe_chemistry_invalid", "Recipe chemistry is invalid", "The recipe's stored calculation snapshot does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
                 umf = validation.Umf;
                 chemistryWarnings.AddRange(validation.Warnings);
                 profile = snapshot.CalculationProfile;
@@ -324,7 +352,7 @@ public sealed class RecipeImageSearchService(
     private async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
     {
         if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
-        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive, cancellationToken);
+        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken);
     }
 
     // ---- Filters (plan §11.6) ----
@@ -387,10 +415,10 @@ public sealed class RecipeImageSearchService(
             if (candidateUmf is not null)
             {
                 chemistry = HybridRanker.CompareChemistry(query.Umf, candidateUmf, _options.ChemistryCosineShare);
-                if (query.CalculationProfile is { } qp && !string.Equals(qp, snapshot.CalculationProfile, StringComparison.Ordinal))
-                    limitations.Add($"Chemistry compared across calculation profiles {qp} and {snapshot.CalculationProfile}.");
                 if (snapshot.CalculationProfile == ChemistrySchema.ProvidedUmfProfile)
                     limitations.Add("Tile chemistry is a supplied UMF, not calculated from verified materials.");
+                else if (query.CalculationProfile is { } qp && !string.Equals(qp, snapshot.CalculationProfile, StringComparison.Ordinal))
+                    limitations.Add($"Chemistry compared across calculation profiles {qp} and {snapshot.CalculationProfile}.");
             }
         }
         if (chemistry is null) { reductions++; limitations.Add("No chemistry is recorded for this tile; it matched on firing and labels only."); }
@@ -560,8 +588,8 @@ public sealed class RecipeImageSearchService(
         try { return JsonSerializer.Deserialize<List<string>>(json) ?? []; } catch (JsonException) { return []; }
     }
 
-    private static SearchProblemException Validation(string field, string message) => ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
+    private static ApiProblemException Validation(string field, string message) => ValidationProblem(new Dictionary<string, string[]> { [field] = [message] });
 
-    private static SearchProblemException ValidationProblem(Dictionary<string, string[]> errors) =>
-        new(400, "validation_error", "Validation failed", "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+    private static ApiProblemException ValidationProblem(Dictionary<string, string[]> errors) =>
+        new(400, "validation_error", "Validation failed", errors.Values.SelectMany(x => x).FirstOrDefault() ?? "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
 }

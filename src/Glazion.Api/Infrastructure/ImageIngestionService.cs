@@ -163,9 +163,11 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
 /// bytes, header parse on the first buffer), applies structural policy, quarantines hard failures, and routes
 /// soft findings to review. Idempotent: re-running on the same object rewrites the same facts.
 /// </summary>
-public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Extensions.Options.IOptions<IngestionOptions> options, ILogger<ImageValidateHandler> logger) : IJobHandler
+public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Extensions.Options.IOptions<IngestionOptions> options,
+    Microsoft.Extensions.Options.IOptions<DerivativeOptions> derivativeOptions, ILogger<ImageValidateHandler> logger) : IJobHandler
 {
     private readonly IngestionOptions _options = options.Value;
+    private readonly DerivativeOptions _derivatives = derivativeOptions.Value;
     public string JobType => JobTypes.ImageValidate;
 
     public async Task<JobResult> HandleAsync(ProcessingJob job, GlazionDbContext db, CancellationToken cancellationToken)
@@ -191,10 +193,13 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
         string sha256;
         long byteCount;
         ImageHeader? header;
+        byte[]? content;
         await using (var stream = await storage.OpenReadAsync(asset.OriginalKey, cancellationToken))
         {
-            var (hash, count, head) = await HashAndBufferAsync(stream, _options.HeaderBufferBytes, cancellationToken);
-            sha256 = hash; byteCount = count; header = ImageHeaderReader.TryRead(head);
+            // One pass: hash every byte, keep the header, and keep the whole object when it is small enough to decode.
+            var keepAll = _derivatives.Enabled && stored.Size <= _derivatives.MaxDecodeBytes;
+            var (hash, count, head, all) = await HashAndBufferAsync(stream, _options.HeaderBufferBytes, keepAll ? _derivatives.MaxDecodeBytes : 0, cancellationToken);
+            sha256 = hash; byteCount = count; header = ImageHeaderReader.TryRead(head); content = all;
         }
 
         if (byteCount != asset.DeclaredSizeBytes) hardFailures.Add("size_mismatch");
@@ -205,6 +210,21 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
             if (!string.Equals(header.ContentType, asset.DeclaredContentType, StringComparison.OrdinalIgnoreCase)) hardFailures.Add("content_type_mismatch");
             if ((long)header.Width * header.Height > _options.MaxPixels) hardFailures.Add("dimensions_exceed_policy");
             else if (header.Width < _options.MinWidth || header.Height < _options.MinHeight) reviewReasons.Add("below_minimum_dimensions");
+        }
+
+        // Pixel checks and derivatives. Only bytes that passed the structural checks above reach the decoder.
+        if (hardFailures.Count == 0 && _derivatives.Enabled)
+        {
+            if (content is null) reviewReasons.Add(ImageDerivatives.SkippedTooLargeReason);
+            else
+            {
+                try { reviewReasons.AddRange(await ImageDerivatives.CreateAsync(asset, content, storage, _derivatives, cancellationToken)); }
+                catch (ImageDecodeException ex)
+                {
+                    logger.LogWarning("Image {ImageId} has a valid header but does not decode: {Message}", asset.Id, ex.Message);
+                    hardFailures.Add(ImageDerivatives.UndecodableReason);
+                }
+            }
         }
 
         if (hardFailures.Count > 0)
@@ -281,7 +301,8 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task<(string Sha256, long Count, byte[] Head)> HashAndBufferAsync(Stream stream, int headSize, CancellationToken cancellationToken)
+    /// <summary>Hashes the whole stream, keeps the first <paramref name="headSize"/> bytes, and keeps everything when it fits in <paramref name="keepAllUpTo"/> (0 = never).</summary>
+    private static async Task<(string Sha256, long Count, byte[] Head, byte[]? All)> HashAndBufferAsync(Stream stream, int headSize, long keepAllUpTo, CancellationToken cancellationToken)
     {
         using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
         var head = new byte[headSize];
@@ -289,10 +310,16 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
         var buffer = new byte[81920];
         long count = 0;
         int read;
+        var all = keepAllUpTo > 0 ? new MemoryStream() : null;
         while ((read = await stream.ReadAsync(buffer, cancellationToken)) > 0)
         {
             hash.AppendData(buffer, 0, read);
             count += read;
+            if (all is not null)
+            {
+                if (count <= keepAllUpTo) all.Write(buffer, 0, read);
+                else { all.Dispose(); all = null; }
+            }
             if (headFilled < headSize)
             {
                 var take = Math.Min(read, headSize - headFilled);
@@ -300,6 +327,6 @@ public sealed class ImageValidateHandler(IR2ObjectStorage storage, Microsoft.Ext
                 headFilled += take;
             }
         }
-        return (Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), count, headFilled == headSize ? head : head[..headFilled]);
+        return (Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), count, headFilled == headSize ? head : head[..headFilled], all?.ToArray());
     }
 }

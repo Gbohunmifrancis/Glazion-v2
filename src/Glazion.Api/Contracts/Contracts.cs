@@ -3,22 +3,50 @@ using Glazion.Api.Infrastructure;
 
 namespace Glazion.Api.Contracts;
 
-public sealed record LoginRequest(string Username, string Password);
-public sealed record LoginResponse(string AccessToken, DateTimeOffset ExpiresAt, Guid UserId, string Username, UserRole Role);
-public sealed record CreateUserRequest(string Username, string Password, string DisplayName, string? ParticipantCode);
-public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName, bool? IsActive);
-public sealed record CreateUserResponse(Guid Id, string Username, string DisplayName, UserRole Role, DateTimeOffset CreatedAt, string? ParticipantCode, bool IsActive);
-public sealed record CreateCodeRequest(Guid UserId, DateTimeOffset? ExpiresAt);
-public sealed record CodeResponse(Guid Id, string Code, Guid UserId, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt);
-public sealed record CreateRecipeRequest(string Name, string? Description, string RecipeJson);
-public sealed record RecipeResponse(Guid Id, string Name, string Description, string RecipeJson, bool IsActive, string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote);
+// ---- v2 core contract ----
+// Mirrors @glazion/types (Realdiamond/glazion packages/types/src/index.ts) field for field; enums travel as numbers.
+// Fields the clients do not know yet are additive and listed after the mirrored ones.
+
+public sealed record PagedResult<T>(IReadOnlyList<T> Items, int TotalCount, string? NextCursor);
+
+public sealed record LoginCommand(string Username, string Password);
+public sealed record AuthTokensResult(string AccessToken, string RefreshToken, int ExpiresInSeconds);
+public sealed record LoginResult(AuthTokensResult Tokens, Guid UserId, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus);
+public sealed record RefreshCommand(string RefreshToken);
+public sealed record RegisterRequest(string DisplayName, string Username, string Email, string Password);
+public sealed record RegisterResult(Guid UserId, AccountStatus AccountStatus);
+
+public sealed record CurrentUserDto(Guid Id, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus, DateTimeOffset CreatedAt, string? Email, string? ParticipantCode);
+public sealed record UserDto(Guid Id, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Email, string? ParticipantCode);
+public sealed record CreateUserRequest(string Username, string Password, string? DisplayName, string? ParticipantCode, string? Email);
+public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
+public sealed record SetStatusRequest(AccountStatus Status);
+
+/// <summary>recipeJson is null when no structured recipe is attached (the admin app shows "—").</summary>
+public sealed record RecipeDto(Guid Id, string Name, string Description, string? RecipeJson, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
+    string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote);
+public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson);
+public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive);
+
+public sealed record CaptureCodeDto(Guid Id, string? PlainCode, string MaskedSuffix, Guid AssignedUserId, string? AssignedUsername, string? LabelPrefix, bool IsActive,
+    DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, DateTimeOffset? RevokedAt, int RecipeCount);
+public sealed record CreateCodeRequest(Guid AssignedUserId, string? LabelPrefix, Guid? InstructionVersionId, Guid? DefaultTileVariantId, DateTimeOffset? ExpiresAt);
 public sealed record AssignRecipesRequest(IReadOnlyCollection<Guid> RecipeIds);
-public sealed record CaptureContextResponse(CodeResponse Code, IReadOnlyCollection<RecipeResponse> Recipes);
-public sealed record CreateUploadRequest(Guid CaptureCodeId, string FileName, string ContentType, long SizeBytes, string? Sha256, string? RecipeCode);
-public sealed record UploadResponse(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, string? FailureReason, Uri? DownloadUrl, Guid? ImageId, string? NextAction, string? RecipeCode);
+public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string? LabelPrefix, DateTimeOffset? ExpiresAt, IReadOnlyList<RecipeDto> Recipes);
+
+public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode);
+public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
+    string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl);
+public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
+    long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl);
+/// <summary>PresignDto.</summary>
 public sealed record PresignResponse(Guid UploadId, string Method, string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers);
 public sealed record CompleteUploadRequest(string? Sha256);
-public sealed record AdminOverviewResponse(int Users, int ActiveCodes, int Recipes, int Uploads, int PendingUploads);
+public sealed record RejectUploadRequest(string? Reason);
+
+public sealed record OverviewDto(int TotalUsers, int ActiveCaptureCodes, int ActiveRecipes, int TotalUploads, int PendingReview);
 
 public static class ContractValidation
 {
@@ -47,9 +75,14 @@ public sealed record ImageAssetResponse(
     ApprovalStatus ApprovalStatus, DateTimeOffset? ApprovedAt,
     ChemistryStatus ChemistryStatus, CalculationSnapshotResponse? Chemistry, IReadOnlyCollection<RecipeLinkResponse> Recipes,
     Guid? DuplicateOfImageId, decimal? ConeMin, decimal? ConeMax, string? Atmosphere, string LabelsJson,
-    long SourceVersion, DateTimeOffset CreatedAt, DateTimeOffset? ValidatedAt, Uri? DownloadUrl);
+    long SourceVersion, DateTimeOffset CreatedAt, DateTimeOffset? ValidatedAt, Uri? DownloadUrl,
+    Uri? DisplayUrl, Uri? ThumbnailUrl, System.Text.Json.JsonElement? QualityMetrics, DateTimeOffset? DerivativesCreatedAt);
 
-public sealed record ApproveUploadRequest(Guid? RecipeId, string? Notes);
+public sealed record BackfillDerivativesRequest(IReadOnlyList<Guid>? ImageIds, bool? Regenerate);
+public sealed record BackfillDerivativesResponse(int Enqueued);
+
+/// <summary>ApproveRequest { note }; recipeId is additive (attach and verify the recipe the curator confirms).</summary>
+public sealed record ApproveUploadRequest(string? Note, Guid? RecipeId);
 
 // ---- Bulk import ----
 public sealed record CreateImportBatchRequest(string Name, string? SourceLabel, string? DefaultTileVariantKey, bool AutoApprove);
@@ -73,4 +106,4 @@ public sealed record ImportRecordResponse(Guid Id, string ExternalRecordId, stri
 public sealed record RegisterBaseGlazeRequest(string? ParticipantCode, Guid? UserId, string Name, string? Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote);
 public sealed record RegisterVariationRequest(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
-public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeResponse>? Recipes);
+public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes);

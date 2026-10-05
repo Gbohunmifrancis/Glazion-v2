@@ -62,12 +62,3 @@ public sealed record SearchSourceSummary(string RecordType, Guid? RecipeId, stri
 public sealed record SearchFeedbackResponse(Guid Id, Guid SearchId, Guid ImageId, string Feedback, string? Note, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 
 public sealed record SearchRequester(Guid UserId, bool IsAdmin);
-
-/// <summary>A request the API refuses with a typed problem (RFC 7807) rather than a partial or fabricated result.</summary>
-public sealed class SearchProblemException(int status, string code, string title, string detail, IDictionary<string, object?>? extensions = null) : Exception(detail)
-{
-    public int Status { get; } = status;
-    public string Code { get; } = code;
-    public string Title { get; } = title;
-    public IDictionary<string, object?> Extensions { get; } = extensions ?? new Dictionary<string, object?>();
-}

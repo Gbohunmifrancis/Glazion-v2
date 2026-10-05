@@ -1,0 +1,1 @@
+Copied verbatim from Realdiamond/glazion packages/chemistry, taken from glazion-main.zip as uploaded on 2026-10-04 (no upstream commit hash was available). oxides.json was generated from the OXIDES export of src/oxides.ts.

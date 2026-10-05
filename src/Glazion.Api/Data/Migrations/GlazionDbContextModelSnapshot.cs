@@ -36,8 +36,9 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
-                    b.Property<bool>("IsActive")
-                        .HasColumnType("boolean");
+                    b.Property<string>("Email")
+                        .HasMaxLength(320)
+                        .HasColumnType("character varying(320)");
 
                     b.Property<string>("ParticipantCode")
                         .HasMaxLength(8)
@@ -53,6 +54,11 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -63,11 +69,17 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Email")
+                        .IsUnique()
+                        .HasFilter("\"Email\" IS NOT NULL");
+
                     b.HasIndex("ParticipantCode")
                         .IsUnique();
 
                     b.HasIndex("Username")
                         .IsUnique();
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.ToTable("Users", "glazion");
                 });
@@ -142,7 +154,7 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid>("AssignedUserId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("Code")
+                    b.Property<string>("CodeHash")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -150,18 +162,36 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<bool>("IsActive")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("LabelPrefix")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("MaskedSuffix")
+                        .IsRequired()
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<DateTimeOffset?>("RevokedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("RevokedBy")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
-                    b.HasIndex("AssignedUserId");
-
-                    b.HasIndex("Code")
+                    b.HasIndex("CodeHash")
                         .IsUnique();
+
+                    b.HasIndex("AssignedUserId", "IsActive", "CreatedAt");
 
                     b.ToTable("CaptureCodes", "glazion");
                 });
@@ -240,6 +270,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<long>("DeclaredSizeBytes")
                         .HasColumnType("bigint");
 
+                    b.Property<DateTimeOffset?>("DerivativesCreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("DisplayKey")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
@@ -272,6 +305,9 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<Guid?>("OwnerUserId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("QualityMetricsJson")
+                        .HasColumnType("jsonb");
 
                     b.Property<string>("QualityPolicyVersion")
                         .HasMaxLength(64)
@@ -776,6 +812,10 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
 
+                    b.Property<string>("InputJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("MaterialAnalysisVersion")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -960,7 +1000,7 @@ namespace Glazion.Api.Data.Migrations
 
                     b.ToTable("SearchRuns", "glazion", t =>
                         {
-                            t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')");
+                            t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe', 'raw_recipe')");
                         });
                 });
 
@@ -1018,6 +1058,16 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid?>("RecipeId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ReviewNote")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<DateTimeOffset?>("ReviewedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReviewedBy")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(24)
@@ -1034,6 +1084,8 @@ namespace Glazion.Api.Data.Migrations
                     b.HasIndex("RecipeId");
 
                     b.HasIndex("OwnerUserId", "CreatedAt");
+
+                    b.HasIndex("Status", "CreatedAt");
 
                     b.HasIndex("CaptureCodeId", "Status", "CreatedAt");
 
@@ -1052,17 +1104,33 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<DateTimeOffset>("ExpiresAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTimeOffset?>("RefreshExpiresAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RefreshTokenHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<Guid?>("ReplacedBySessionId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("RevokedAt")
+                        .IsConcurrencyToken()
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("TokenHash")
                         .IsRequired()
-                        .HasColumnType("text");
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
 
                     b.Property<Guid>("UserId")
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("RefreshTokenHash")
+                        .IsUnique()
+                        .HasFilter("\"RefreshTokenHash\" IS NOT NULL");
 
                     b.HasIndex("TokenHash")
                         .IsUnique();

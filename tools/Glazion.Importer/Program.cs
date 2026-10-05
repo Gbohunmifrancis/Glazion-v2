@@ -37,7 +37,7 @@ if (args_.BatchId is { } existingId) batchId = existingId;
 else if (state.BatchId is { } savedId) { batchId = savedId; Console.WriteLine($"Resuming batch {batchId}"); }
 else
 {
-    var created = await api.PostAsJsonAsync("api/v1/admin/imports", new { name = args_.BatchName, sourceLabel = args_.SourceLabel, defaultTileVariantKey = args_.DefaultTileVariant, autoApprove = args_.AutoApprove }, json);
+    var created = await api.PostAsJsonAsync("api/v2/admin/imports", new { name = args_.BatchName, sourceLabel = args_.SourceLabel, defaultTileVariantKey = args_.DefaultTileVariant, autoApprove = args_.AutoApprove }, json);
     created.EnsureSuccessStatusCode();
     batchId = (await created.Content.ReadFromJsonAsync<JsonElement>(json)).GetProperty("id").GetGuid();
     Console.WriteLine($"Created batch {batchId}");
@@ -93,7 +93,7 @@ foreach (var chunk in pendingRows.Chunk(args_.Chunk))
             umf = p.Row.Umf
         }).ToList()
     };
-    var registerResponse = await api.PostAsJsonAsync($"api/v1/admin/imports/{batchId}/records", registerBody, json);
+    var registerResponse = await api.PostAsJsonAsync($"api/v2/admin/imports/{batchId}/records", registerBody, json);
     if (!registerResponse.IsSuccessStatusCode) throw new InvalidOperationException($"Register failed: {(int)registerResponse.StatusCode} {await registerResponse.Content.ReadAsStringAsync()}");
     var registered = await registerResponse.Content.ReadFromJsonAsync<RegisterResponse>(json) ?? throw new InvalidOperationException("Empty register response.");
 
@@ -120,7 +120,7 @@ foreach (var chunk in pendingRows.Chunk(args_.Chunk))
     // 2d. complete (server verifies HeadObject, creates assets + jobs)
     if (!toComplete.IsEmpty)
     {
-        var completeResponse = await api.PostAsJsonAsync($"api/v1/admin/imports/{batchId}/records/complete", new { externalRecordIds = toComplete.ToArray() }, json);
+        var completeResponse = await api.PostAsJsonAsync($"api/v2/admin/imports/{batchId}/records/complete", new { externalRecordIds = toComplete.ToArray() }, json);
         if (!completeResponse.IsSuccessStatusCode) throw new InvalidOperationException($"Complete failed: {(int)completeResponse.StatusCode} {await completeResponse.Content.ReadAsStringAsync()}");
         var completed = await completeResponse.Content.ReadFromJsonAsync<CompleteResponse>(json) ?? throw new InvalidOperationException("Empty complete response.");
         foreach (var c in completed.Records)
@@ -140,7 +140,7 @@ if (totals.Failures.Count > 0)
     Console.WriteLine("Failures (externalRecordId: reason):");
     foreach (var (id, reason) in totals.Failures.OrderBy(x => x.Key)) Console.WriteLine($"  {id}: {reason}");
 }
-var report = await api.GetFromJsonAsync<JsonElement>($"api/v1/admin/imports/{batchId}", json);
+var report = await api.GetFromJsonAsync<JsonElement>($"api/v2/admin/imports/{batchId}", json);
 Console.WriteLine("Server report: " + report.GetProperty("counts").GetRawText());
 return totals.Failures.Count == 0 ? 0 : 2;
 

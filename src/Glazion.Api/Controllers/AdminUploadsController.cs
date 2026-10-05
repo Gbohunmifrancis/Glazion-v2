@@ -10,58 +10,64 @@ using Microsoft.EntityFrameworkCore;
 namespace Glazion.Api.Controllers;
 
 [ApiController]
-[Route("api/v1/admin/uploads")]
+[Route("api/v2/admin/uploads")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyCollection<UploadResponse>>> List([FromQuery] UploadStatus? status, CancellationToken cancellationToken)
+    public Task<PagedResult<AdminUploadDto>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] UploadStatus? status, [FromQuery] Guid? ownerUserId, CancellationToken cancellationToken)
     {
-        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).AsQueryable();
+        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Include(x => x.OwnerUser).AsQueryable();
         if (status is not null) query = query.Where(x => x.Status == status);
-        var uploads = await query.OrderByDescending(x => x.CreatedAt).Take(200).ToListAsync(cancellationToken);
-        var result = new List<UploadResponse>(uploads.Count);
-        foreach (var upload in uploads)
+        if (ownerUserId is not null) query = query.Where(x => x.OwnerUserId == ownerUserId);
+        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async rows =>
         {
-            Uri? url = null;
-            if (upload.Status is UploadStatus.Uploaded or UploadStatus.Validating or UploadStatus.NeedsReview or UploadStatus.Approved)
-                url = await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken);
-            result.Add(UploadsController.ToResponse(upload, url));
-        }
-        return Ok(result);
+            var result = new List<AdminUploadDto>(rows.Count);
+            foreach (var u in rows)
+            {
+                var visible = UploadContentTypes.HasObject(u.Status);
+                var url = visible ? await storage.CreateGetUrlAsync(u.ObjectKey, cancellationToken) : null;
+                var thumbnail = visible ? await UploadContentTypes.ThumbnailUrlAsync(u, storage, cancellationToken) : null;
+                result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
+                    u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
+                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail));
+            }
+            return (IReadOnlyList<AdminUploadDto>)result;
+        }, cancellationToken);
     }
 
     /// <summary>Approval requires the worker to have inspected the object; it may attach the recipe the curator confirms and queues indexing.</summary>
     [HttpPost("{uploadId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ApproveUploadRequest? request, CancellationToken cancellationToken)
     {
-        var upload = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken);
-        if (upload is null) return NotFound();
+        var upload = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == uploadId, cancellationToken);
-        if (asset is null) return Conflict(new { error = upload.Status == UploadStatus.AwaitingUpload ? "Upload has not been completed." : "Image validation has not completed yet. Approve after the validation job finishes." });
-        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, cancellationToken);
-        return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
+        if (asset is null)
+            throw ApiProblems.Conflict("not_ready_for_review", upload.Status == UploadStatus.AwaitingUpload ? "This upload has not been completed yet." : "The photo is still being checked. Approve it once validation has finished.");
+        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, request?.Note, cancellationToken);
+        return outcome.Succeeded ? NoContent() : throw outcome.ToProblem();
     }
 
     [HttpPost("{uploadId:guid}/reject")]
-    public async Task<IActionResult> Reject(Guid uploadId, [FromBody] RejectUploadRequest request, CancellationToken cancellationToken)
+    public async Task<IActionResult> Reject(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RejectUploadRequest? request, CancellationToken cancellationToken)
     {
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == uploadId, cancellationToken);
         if (asset is not null)
         {
-            var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request.Reason, cancellationToken);
-            return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
+            var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request?.Reason, cancellationToken);
+            return outcome.Succeeded ? NoContent() : throw outcome.ToProblem();
         }
         // No asset yet (never completed): reject the bare upload row.
-        var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken);
-        if (upload is null) return NotFound();
-        if (upload.Status is UploadStatus.Approved or UploadStatus.Cancelled) return Conflict(new { error = $"Upload cannot be rejected from state {upload.Status}." });
+        var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        if (upload.Status is UploadStatus.Rejected) return NoContent();
+        if (upload.Status is UploadStatus.Approved or UploadStatus.Indexing or UploadStatus.Indexed or UploadStatus.Cancelled)
+            throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and cannot be rejected.");
         upload.Status = UploadStatus.Rejected;
-        upload.FailureReason = string.IsNullOrWhiteSpace(request.Reason) ? "Rejected by admin." : request.Reason.Trim();
+        upload.ReviewNote = ImageApprovalService.RejectionNote(request?.Reason);
+        upload.ReviewedAt = DateTimeOffset.UtcNow;
+        upload.ReviewedBy = User.GetUserId();
         upload.ConcurrencyStamp = Guid.NewGuid();
         await db.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
 }
-
-public sealed record RejectUploadRequest(string? Reason);

@@ -59,7 +59,14 @@ public static class ChemistrySchema
 
         foreach (var property in element.EnumerateObject())
         {
-            if (!TryCanonicalOxide(property.Name, out var oxide)) { errors.Add($"unknown_oxide:{property.Name}"); continue; }
+            if (!TryCanonicalOxide(property.Name, out var oxide))
+            {
+                // An oxide the calculator knows (FeO, V2O5, CeO2, MoO3, …) but this vector schema has no slot for is
+                // dropped with an explicit warning; a symbol nobody knows is still an error.
+                if (Glazion.Api.Chemistry.GlazeChemistry.KnownOxideSymbols.Contains(property.Name.Trim())) warnings.Add($"oxide_outside_vector_schema:{property.Name.Trim()}");
+                else errors.Add($"unknown_oxide:{property.Name}");
+                continue;
+            }
             if (property.Value.ValueKind != JsonValueKind.Number || !property.Value.TryGetDecimal(out var value) || value < 0) { errors.Add($"invalid_oxide_value:{oxide}"); continue; }
             if (umf.ContainsKey(oxide)) { errors.Add($"duplicate_oxide:{oxide}"); continue; }
             umf[oxide] = value;

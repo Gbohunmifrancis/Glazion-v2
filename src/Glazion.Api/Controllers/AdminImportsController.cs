@@ -16,7 +16,7 @@ namespace Glazion.Api.Controllers;
 /// verify each object with HeadObject and create the canonical image asset.
 /// </summary>
 [ApiController]
-[Route("api/v1/admin/imports")]
+[Route("api/v2/admin/imports")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<AdminImportsController> logger) : ControllerBase
 {
@@ -40,7 +40,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
         db.ImportBatches.Add(batch);
         await db.SaveChangesAsync(cancellationToken);
         logger.LogInformation("Import batch {BatchId} created by {UserId} (autoApprove={AutoApprove})", batch.Id, batch.CreatedBy, batch.AutoApprove);
-        return Created($"/api/v1/admin/imports/{batch.Id}", await ToResponseAsync(batch, cancellationToken));
+        return Created($"/api/v2/admin/imports/{batch.Id}", await ToResponseAsync(batch, cancellationToken));
     }
 
     [HttpGet]
@@ -264,7 +264,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 
 /// <summary>Read side of the identity model: one call shows an image, its provenance, its recipe links, and its pinned UMF snapshot.</summary>
 [ApiController]
-[Route("api/v1/admin/images")]
+[Route("api/v2/admin/images")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals) : ControllerBase
 {
@@ -274,7 +274,7 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
     {
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
         if (asset is null) return NotFound();
-        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, cancellationToken);
+        var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, request?.Note, cancellationToken);
         return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
     }
 
@@ -285,6 +285,22 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         if (asset is null) return NotFound();
         var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request?.Reason, cancellationToken);
         return outcome.Succeeded ? NoContent() : StatusCode(outcome.StatusCode, new { error = outcome.Error });
+    }
+
+    /// <summary>
+    /// Creates display and thumbnail derivatives (and pixel metrics) for validated images that have none, or for the
+    /// given IDs. <c>regenerate</c> redoes images that already have them (after a size or quality-policy change).
+    /// </summary>
+    [HttpPost("derivatives/backfill")]
+    public async Task<ActionResult<BackfillDerivativesResponse>> BackfillDerivatives([FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] BackfillDerivativesRequest? request, CancellationToken cancellationToken)
+    {
+        var query = db.ImageAssets.AsNoTracking().Where(x => x.QualityStatus == QualityStatus.Passed || x.QualityStatus == QualityStatus.NeedsReview);
+        if (request?.ImageIds is { Count: > 0 } ids) query = query.Where(x => ids.Contains(x.Id));
+        else if (request?.Regenerate != true) query = query.Where(x => x.DisplayKey == null);
+        var imageIds = await query.Select(x => x.Id).ToListAsync(cancellationToken);
+        foreach (var id in imageIds) await ImageDerivatives.EnqueueAsync(db, id, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(new BackfillDerivativesResponse(imageIds.Count));
     }
 
     [HttpGet("{imageId:guid}")]
@@ -325,6 +341,9 @@ public static class ImageAssetMapper
             asset.TileVariantKey, asset.OriginalKey, asset.DisplayKey, asset.ThumbnailKey, asset.Format, asset.Width, asset.Height, asset.SizeBytes, asset.Sha256,
             asset.QualityStatus, asset.QualityReasonsJson, asset.QualityPolicyVersion, asset.ApprovalStatus, asset.ApprovedAt,
             asset.ChemistryStatus, chemistry, recipes, asset.DuplicateOfImageId, asset.ConeMin, asset.ConeMax, asset.Atmosphere, asset.LabelsJson,
-            asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url);
+            asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url,
+            url is not null && asset.DisplayKey is not null ? await storage.CreateGetUrlAsync(asset.DisplayKey, cancellationToken) : null,
+            url is not null && asset.ThumbnailKey is not null ? await storage.CreateGetUrlAsync(asset.ThumbnailKey, cancellationToken) : null,
+            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt);
     }
 }

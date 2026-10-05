@@ -1,3 +1,5 @@
+using Glazion.Api.Infrastructure;
+using Glazion.Api.Contracts;
 using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -19,7 +21,7 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     {
         if (Disabled()) return FeatureDisabled();
         try { return Ok(await search.SearchAsync(request, Requester(), idempotencyKey, cancellationToken)); }
-        catch (SearchProblemException ex) { return ToProblem(ex); }
+        catch (ApiProblemException ex) { return ToProblem(ex); }
     }
 
     [HttpGet("search/{searchId:guid}")]
@@ -27,7 +29,7 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     {
         if (Disabled()) return FeatureDisabled();
         var result = await search.GetAsync(searchId, Requester(), cancellationToken);
-        return result is null ? ToProblem(new SearchProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you.")) : Ok(result);
+        return result is null ? ToProblem(new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you.")) : Ok(result);
     }
 
     [HttpPost("feedback")]
@@ -35,28 +37,14 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     {
         if (Disabled()) return FeatureDisabled();
         try { return Ok(await search.RecordFeedbackAsync(request, Requester(), cancellationToken)); }
-        catch (SearchProblemException ex) { return ToProblem(ex); }
+        catch (ApiProblemException ex) { return ToProblem(ex); }
     }
 
     private SearchRequester Requester() => new(User.GetUserId(), User.IsAdmin());
 
     private bool Disabled() => !features.Value.RecipeImageRetrieval && !User.IsAdmin();
 
-    private ObjectResult FeatureDisabled() => ToProblem(new SearchProblemException(403, "feature_disabled", "Recipe-to-image search is not enabled", "Recipe-to-image search is not enabled for this account yet."));
+    private ObjectResult FeatureDisabled() => ToProblem(new ApiProblemException(403, "feature_disabled", "Recipe-to-image search is not enabled", "Recipe-to-image search is not enabled for this account yet."));
 
-    private ObjectResult ToProblem(SearchProblemException ex)
-    {
-        var problem = new ProblemDetails
-        {
-            Type = $"https://api.glazion.app/problems/{ex.Code.Replace('_', '-')}",
-            Title = ex.Title,
-            Status = ex.Status,
-            Detail = ex.Message,
-            Instance = HttpContext.Request.Path
-        };
-        problem.Extensions["code"] = ex.Code;
-        problem.Extensions["traceId"] = HttpContext.TraceIdentifier;
-        foreach (var (key, value) in ex.Extensions) problem.Extensions[key] = value;
-        return new ObjectResult(problem) { StatusCode = ex.Status, ContentTypes = { "application/problem+json" } };
-    }
+    private ObjectResult ToProblem(ApiProblemException ex) => ApiProblems.ToResult(HttpContext, ex);
 }

@@ -25,7 +25,7 @@ A04-B1   Participant 04's own Base 1         (B numbers are per participant, so 
 | Never reuse a recipe number | Numbers are `max(existing) + 1` under a unique index on `(BaseGlazeId, RecipeNumber)`. Recipes are never deleted (only `IsActive = false` or an `OutcomeNote`), so the maximum never goes down. A race on the same number fails the unique index and retries with the next. |
 | Never change an existing base formulation | `BaseGlazes` has no update endpoint for its formulation. A modified base is registered as a new base with `derivedFromBaseCode` and a required `changeNote` ("Original base + 2% rutile"). |
 | Three-digit recipe numbers | `LabCode.Recipe()` formats `000`; parsing requires exactly three digits. |
-| Maintain a base-glaze register | `GET /api/v1/admin/base-glazes?participantCode=A03` (and `GET /api/v1/me/base-glazes`) lists every base with its formulation, parent, change note, and variation count. |
+| Maintain a base-glaze register | `GET /api/v2/admin/base-glazes?participantCode=A03` (and `GET /api/v2/me/base-glazes`) lists every base with its formulation, parent, change note, and variation count. |
 | Record the complete recipe separately | `Recipes.RecipeJson` stores `{ baseCode, baseFormulation, additions, full }`; `AdditionsJson` keeps the delta alone. |
 | Use the same code everywhere | The code appears on the recipe, the upload (`recipeCode` at capture), the image asset, the import record, vector metadata (`recipeCode`), and the download filename of signed image URLs (`A03-B2-009.jpg`). R2 object keys stay UUID-based by spec; the code is metadata, not the storage address. |
 | Participant codes disambiguate bases | `BaseGlazes.Code` is `{ParticipantCode}-B{n}` with a unique index; `ParticipantCode` is snapshotted on the base so it cannot drift. A participant code cannot be changed once that participant has registered a base. |
@@ -36,31 +36,31 @@ A04-B1   Participant 04's own Base 1         (B numbers are per participant, so 
 Admin (role Admin):
 
 ```text
-POST  /api/v1/admin/users                       { ..., participantCode? }
-PATCH /api/v1/admin/users/{userId}               { participantCode?, displayName?, isActive? }
-POST  /api/v1/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote? }
-GET   /api/v1/admin/base-glazes?participantCode= register
-GET   /api/v1/admin/base-glazes/{code}           one base with its variations
-POST  /api/v1/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}] } → next code
-GET   /api/v1/admin/recipes/by-code/{code}
-PATCH /api/v1/admin/recipes/by-code/{code}       { outcomeNote?, isActive? }   (never the number, never the formulation)
+POST  /api/v2/admin/users                       { ..., participantCode? }
+PATCH /api/v2/admin/users/{userId}               { participantCode?, displayName? }   (status: PATCH …/{userId}/status)
+POST  /api/v2/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote? }
+GET   /api/v2/admin/base-glazes?participantCode= register
+GET   /api/v2/admin/base-glazes/{code}           one base with its variations
+POST  /api/v2/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}] } → next code
+GET   /api/v2/admin/recipes/by-code/{code}
+PATCH /api/v2/admin/recipes/by-code/{code}       { outcomeNote?, isActive? }   (never the number, never the formulation)
 ```
 
 Participant (own records only):
 
 ```text
-GET   /api/v1/me/base-glazes
-POST  /api/v1/me/base-glazes
-GET   /api/v1/me/base-glazes/{code}
-POST  /api/v1/me/base-glazes/{code}/recipes
-GET   /api/v1/me/recipes/by-code/{code}
+GET   /api/v2/me/base-glazes
+POST  /api/v2/me/base-glazes
+GET   /api/v2/me/base-glazes/{code}
+POST  /api/v2/me/base-glazes/{code}/recipes
+GET   /api/v2/me/recipes/by-code/{code}
 ```
 
 Where the code is consumed:
 
 ```text
-POST /api/v1/uploads                       { ..., recipeCode? }   must be the user's own variation, or a recipe assigned to the capture code
-POST /api/v1/admin/imports/{id}/records    rows may give recipeCode instead of recipeId
+POST /api/v2/uploads                       { ..., recipeCode? }   must be the user's own variation, or a recipe assigned to the capture code
+POST /api/v2/admin/imports/{id}/records    rows may give recipeCode instead of recipeId
 ```
 
 Units accepted in material rows: `%`, `g`, `kg`, `oz`, `lb` (matching the retrieval plan's `recipe_materials.unit`).

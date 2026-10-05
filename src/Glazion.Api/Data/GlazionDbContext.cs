@@ -33,6 +33,10 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.Username).HasMaxLength(80).IsRequired();
             entity.Property(x => x.PasswordHash).HasMaxLength(512).IsRequired();
             entity.Property(x => x.Role).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.Email).HasMaxLength(320);
+            entity.HasIndex(x => x.Email).IsUnique().HasFilter("\"Email\" IS NOT NULL");
+            entity.HasIndex(x => new { x.Status, x.CreatedAt });
             entity.Property(x => x.ParticipantCode).HasMaxLength(8);
             entity.HasIndex(x => x.ParticipantCode).IsUnique();
         });
@@ -55,15 +59,23 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         {
             entity.HasKey(x => x.Id);
             entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => x.RefreshTokenHash).IsUnique().HasFilter("\"RefreshTokenHash\" IS NOT NULL");
             entity.HasIndex(x => new { x.UserId, x.ExpiresAt });
+            entity.Property(x => x.TokenHash).HasMaxLength(64);
+            entity.Property(x => x.RefreshTokenHash).HasMaxLength(64);
+            // Two refreshes racing on one token: the second save fails instead of minting a second session.
+            entity.Property(x => x.RevokedAt).IsConcurrencyToken();
             entity.HasOne(x => x.User).WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<CaptureCode>(entity =>
         {
             entity.HasKey(x => x.Id);
-            entity.HasIndex(x => x.Code).IsUnique();
-            entity.Property(x => x.Code).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.CodeHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.CodeHash).IsUnique();
+            entity.Property(x => x.MaskedSuffix).HasMaxLength(8).IsRequired();
+            entity.Property(x => x.LabelPrefix).HasMaxLength(32);
+            entity.HasIndex(x => new { x.AssignedUserId, x.IsActive, x.CreatedAt });
             entity.HasOne(x => x.AssignedUser).WithMany(x => x.AssignedCodes).HasForeignKey(x => x.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
         });
 
@@ -102,6 +114,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
             entity.Property(x => x.ObjectKey).HasMaxLength(512).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.ReviewNote).HasMaxLength(2000);
+            entity.HasIndex(x => new { x.Status, x.CreatedAt });
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.Uploads).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.CaptureCode).WithMany(x => x.Uploads).HasForeignKey(x => x.CaptureCodeId).OnDelete(DeleteBehavior.Restrict);
@@ -110,6 +124,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
 
         modelBuilder.Entity<RecipeCalculationResult>(entity =>
         {
+            entity.Property(x => x.InputJson).HasColumnType("jsonb");
             entity.HasKey(x => x.Id);
             entity.Property(x => x.CalculationProfile).HasMaxLength(64).IsRequired();
             entity.Property(x => x.CalculationVersion).HasMaxLength(64).IsRequired();
@@ -158,6 +173,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");
+            entity.Property(x => x.QualityMetricsJson).HasColumnType("jsonb");
             entity.Property(x => x.LabelsJson).HasColumnType("jsonb");
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasIndex(x => x.OriginalKey).IsUnique();
@@ -241,7 +257,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => new { x.RequesterUserId, x.CreatedAt });
             entity.HasIndex(x => new { x.RequesterUserId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(x => x.InputHash);
-            entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe')"));
+            entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe', 'raw_recipe')"));
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequesterUserId).OnDelete(DeleteBehavior.Restrict);
         });
 

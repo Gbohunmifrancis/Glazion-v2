@@ -18,7 +18,7 @@ public sealed record JobResponse(Guid Id, string JobType, string EntityType, Gui
 
 /// <summary>Index operations for the admin dashboard: backlog, per-namespace manifest, rebuilds, and job inspection (plan §15).</summary>
 [ApiController]
-[Route("api/v1/admin")]
+[Route("api/v2/admin")]
 [Authorize(Roles = "Admin")]
 public sealed class AdminIndexController(GlazionDbContext db, IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILogger<AdminIndexController> logger) : ControllerBase
 {
