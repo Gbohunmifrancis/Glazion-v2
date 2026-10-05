@@ -13,8 +13,8 @@ services:
       - path: .env
         required: false
     environment:
-      ConnectionStrings__GlazionDb: Host=glazion-postgres;Port=5432;Database=glazion;Username=postgres;Password=postgres
-      BootstrapAdmin__Password: ${BOOTSTRAP_ADMIN_PASSWORD:-change-me-in-development}
+      ConnectionStrings__GlazionDb: Host=glazion-postgres;Port=5432;Database=glazion;Username=postgres;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      BootstrapAdmin__Password: ${BOOTSTRAP_ADMIN_PASSWORD:?Set BOOTSTRAP_ADMIN_PASSWORD in .env}
 
   glazion-postgres:
     image: postgres:16-alpine
@@ -23,7 +23,7 @@ services:
     environment:
       POSTGRES_DB: glazion
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     ports:
       - "5432:5432"
     volumes:
