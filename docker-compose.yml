@@ -1,4 +1,29 @@
 services:
+  glazion-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: glazion-api
+    restart: unless-stopped
+    ports:
+      - "5136:8080"
+    depends_on:
+      - glazion-postgres
+    environment:
+      - ConnectionStrings__GlazionDb=Host=glazion-postgres;Port=5432;Database=glazion;Username=postgres;Password=postgres;Include Error Detail=true
+      - Database__ApplyMigrationsOnStartup=true
+      - BootstrapAdmin__Password=${BOOTSTRAP_ADMIN_PASSWORD:-Glazion@Dev2026!}
+      - BootstrapAdmin__Email=${BOOTSTRAP_ADMIN_EMAIL}
+      - Jwt__Secret=${JWT_SECRET:-GlazionSuperSecretKey_MakeThisVeryLongAndSecure_InProduction_2026}
+      - R2__UseR2=${R2__USER2:-false}
+      - R2__AccountId=${R2__ACCOUNTID}
+      - R2__AccessKeyId=${R2__ACCESSKEYID}
+      - R2__SecretAccessKey=${R2__SECRETACCESSKEY}
+      - R2__BucketName=${R2__BUCKETNAME}
+      - R2__PublicBaseUrl=${R2__PUBLICBASEURL}
+    networks:
+      - glazion-net
+
   glazion-postgres:
     image: postgres:16-alpine
     container_name: glazion-postgres
@@ -8,9 +33,14 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "5432:5432"
+      - "5434:5432"
     volumes:
       - glazion-postgres-data:/var/lib/postgresql/data
+    networks:
+      - glazion-net
 
 volumes:
   glazion-postgres-data:
+
+networks:
+  glazion-net:

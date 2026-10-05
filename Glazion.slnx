@@ -1,8 +1,11 @@
 <Solution>
   <Folder Name="/src/">
     <Project Path="src/Glazion.Api/Glazion.Api.csproj" />
+    <Project Path="src/Glazion.Application/Glazion.Application.csproj" />
+    <Project Path="src/Glazion.Domain/Glazion.Domain.csproj" />
+    <Project Path="src/Glazion.Infrastructure/Glazion.Infrastructure.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/Glazion.Api.Tests/Glazion.Api.Tests.csproj" />
+    <Project Path="tests/Glazion.Application.Tests/Glazion.Application.Tests.csproj" />
   </Folder>
 </Solution>

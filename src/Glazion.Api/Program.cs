@@ -1,78 +1,134 @@
-using Amazon.S3;
-using Glazion.Api.Data;
-using Glazion.Api.Domain;
-using Glazion.Api.Infrastructure;
-using Microsoft.AspNetCore.Authentication;
+using Glazion.Api.Extensions;
+using Glazion.Application.Common.Extensions;
+using Glazion.Application.Common.Interfaces;
+using Glazion.Domain.Entities;
+using Glazion.Domain.Enums;
+using Glazion.Infrastructure.Extensions;
+using Glazion.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Serilog;
 
 Log.Logger = new LoggerConfiguration().WriteTo.Console().CreateBootstrapLogger();
+
 try
 {
     var builder = WebApplication.CreateBuilder(args);
-    builder.Host.UseSerilog((context, services, configuration) => configuration.ReadFrom.Configuration(context.Configuration).ReadFrom.Services(services).Enrich.FromLogContext().WriteTo.Console());
 
-    builder.Services.Configure<R2Options>(builder.Configuration.GetSection("R2"));
-    builder.Services.Configure<UploadOptions>(builder.Configuration.GetSection("Uploads"));
-    builder.Services.Configure<Glazion.Api.Infrastructure.SessionOptions>(builder.Configuration.GetSection("Sessions"));
-    var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
-    builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
+    builder.Host.UseSerilog((ctx, services, cfg) => cfg
+        .ReadFrom.Configuration(ctx.Configuration)
+        .ReadFrom.Services(services)
+        .Enrich.FromLogContext()
+        .WriteTo.Console());
 
-    builder.Services.AddSingleton<IPasswordService, PasswordService>();
-    builder.Services.AddScoped<IR2ObjectStorage, R2ObjectStorage>();
-    var r2 = builder.Configuration.GetSection("R2").Get<R2Options>() ?? new R2Options();
-    var r2Config = new AmazonS3Config { ServiceURL = string.IsNullOrWhiteSpace(r2.ServiceUrl) ? "http://127.0.0.1:9000" : r2.ServiceUrl, AuthenticationRegion = r2.Region, ForcePathStyle = true };
-    builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(r2.AccessKey ?? "not-configured", r2.SecretKey ?? "not-configured", r2Config));
+    // Application + Infrastructure
+    builder.Services.AddApplication();
+    builder.Services.AddInfrastructure(builder.Configuration);
 
-    builder.Services.AddAuthentication("Session").AddScheme<AuthenticationSchemeOptions, SessionAuthenticationHandler>("Session", _ => { });
-    builder.Services.AddAuthorization();
+    // API
     builder.Services.AddControllers();
     builder.Services.AddEndpointsApiExplorer();
-    builder.Services.AddSwaggerGen();
-    builder.Services.AddHealthChecks();
-    builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+    builder.Services.AddSwaggerGen(c =>
+    {
+        c.SwaggerDoc("v2", new() { Title = "Glazion API", Version = "v2" });
+
+        // JWT Bearer security definition — enables the Authorize button in Swagger UI
+        c.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+        {
+            Name = "Authorization",
+            Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+            Scheme = "bearer",
+            BearerFormat = "JWT",
+            In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+            Description = "Enter your JWT access token. Example: **Bearer eyJ...**"
+        });
+        c.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+        {
+            {
+                new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+                {
+                    Reference = new Microsoft.OpenApi.Models.OpenApiReference
+                    {
+                        Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                        Id = "Bearer"
+                    }
+                },
+                Array.Empty<string>()
+            }
+        });
+    });
+    builder.Services.AddHealthChecks()
+        .AddDbContextCheck<GlazionDbContext>("database");
+    builder.Services.AddCors(opts =>
+        opts.AddDefaultPolicy(p => p.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));
+
+    // RFC 7807 ProblemDetails
+    builder.Services.AddProblemDetails();
+    builder.Services.AddApiServices();
 
     var app = builder.Build();
-    app.UseSerilogRequestLogging();
+
+    app.UseSerilogRequestLogging(opts =>
+    {
+        // Never log Authorization header values
+        opts.EnrichDiagnosticContext = (dc, ctx) =>
+        {
+            dc.Set("RequestPath", ctx.Request.Path);
+            dc.Set("Method", ctx.Request.Method);
+        };
+    });
+
+    app.UseExceptionHandler();
+    app.UseStatusCodePages();
     app.UseCors();
-    if (app.Environment.IsDevelopment()) { app.UseSwagger(); app.UseSwaggerUI(); }
+
+    // Swagger — always enabled (secure your deploy endpoint in production via reverse proxy if needed)
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v2/swagger.json", "Glazion API v2");
+        c.RoutePrefix = "swagger";
+    });
+
     app.UseAuthentication();
     app.UseAuthorization();
     app.MapControllers();
-    app.MapGet("/health", async (GlazionDbContext db, CancellationToken cancellationToken) =>
-    {
-        try
-        {
-            await db.Database.CanConnectAsync(cancellationToken);
-            return Results.Ok(new { status = "healthy", timestamp = DateTimeOffset.UtcNow });
-        }
-        catch (Exception ex)
-        {
-            return Results.Problem(title: "Database unavailable", statusCode: StatusCodes.Status503ServiceUnavailable, detail: ex.Message);
-        }
-    });
 
+    app.MapHealthChecks("/health/liveness");
+    app.MapHealthChecks("/health/readiness");
+
+    // Startup tasks
     using (var scope = app.Services.CreateScope())
     {
         var db = scope.ServiceProvider.GetRequiredService<GlazionDbContext>();
-        if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup")) await db.Database.MigrateAsync();
-        await BootstrapAdminAsync(db, scope.ServiceProvider.GetRequiredService<IPasswordService>(), builder.Configuration);
+        if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup"))
+            await db.Database.MigrateAsync();
+
+        await SeedAdminAsync(
+            scope.ServiceProvider.GetRequiredService<IGlazionDbContext>(),
+            scope.ServiceProvider.GetRequiredService<Glazion.Application.Common.Interfaces.IPasswordService>(),
+            builder.Configuration);
     }
 
     await app.RunAsync();
 }
 catch (Exception ex)
 {
-    Log.Fatal(ex, "Glazion API terminated unexpectedly");
+    Log.Fatal(ex, "Glazion API terminated unexpectedly.");
 }
-finally { await Log.CloseAndFlushAsync(); }
+finally
+{
+    await Log.CloseAndFlushAsync();
+}
 
-static async Task BootstrapAdminAsync(GlazionDbContext db, IPasswordService passwords, IConfiguration configuration)
+static async Task SeedAdminAsync(IGlazionDbContext db, IPasswordService passwords, IConfiguration configuration)
 {
     var username = configuration["BootstrapAdmin:Username"];
     var password = configuration["BootstrapAdmin:Password"];
+    var email = configuration["BootstrapAdmin:Email"];
     if (string.IsNullOrWhiteSpace(username) || string.IsNullOrWhiteSpace(password)) return;
-    if (await db.Users.AnyAsync(x => x.Role == UserRole.Admin)) return;
-    db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = username.Trim(), DisplayName = "Glazion Administrator", PasswordHash = passwords.Hash(password), Role = UserRole.Admin });
-    await db.SaveChangesAsync();
+    if (await db.Users.AnyAsync(u => u.Role == UserRole.Admin)) return;
+
+    var admin = AppUser.Create(username.Trim(), "Glazion Administrator", passwords.Hash(password), UserRole.Admin, email);
+    db.Users.Add(admin);
+    await db.SaveChangesAsync(default);
 }
