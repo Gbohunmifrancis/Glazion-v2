@@ -11,3 +11,6 @@ logs/
 TestResults/
 coverage/
 .DS_Store
+
+# pilot upload state (holds a generated participant password)
+scripts/pilot/pilot-state*.json
