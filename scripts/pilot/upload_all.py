@@ -41,10 +41,13 @@ parser.add_argument("--only", choices=["STAIN SPECTRUM", "NO STAIN"])
 parser.add_argument("--limit-units", type=int, help="process only the first N folders per set (for rehearsals)")
 parser.add_argument("--workers", type=int, default=8)
 parser.add_argument("--dry-run", action="store_true", help="parse and report only; no API calls")
+parser.add_argument("--materials", default=os.path.join(HERE, "..", "..", "src", "Glazion.Api", "ChemistryData", "materials.json"),
+                    help="chemistry materials list (the API's ChemistryData/materials.json)")
+parser.add_argument("--skipped-report", default=os.path.join(HERE, "skipped-tiles.txt"))
 args = parser.parse_args()
 API = args.api.rstrip("/") + "/api/v2"
 MATERIAL_MAP = {k: v for k, v in json.load(open(os.path.join(HERE, "material-map.json"), encoding="utf-8")).items() if not k.startswith("_")}
-DB_MATERIALS = [m["name"] for m in json.load(open(os.path.join(HERE, "..", "..", "src", "Glazion.Api", "ChemistryData", "materials.json"), encoding="utf-8"))]
+DB_MATERIALS = [m["name"] for m in json.load(open(args.materials, encoding="utf-8"))]
 DB_LOWER = {n.lower(): n for n in DB_MATERIALS}
 lock = threading.Lock()
 
@@ -207,9 +210,9 @@ for u in units:
 if unresolved:
     log("materials the calculator will not recognise (recipes using them get no chemistry): "
         + ", ".join(f"{k} ({v})" for k, v in unresolved.most_common()))
-with open(os.path.join(HERE, "skipped-tiles.txt"), "w", encoding="utf-8") as f:
+with open(args.skipped_report, "w", encoding="utf-8") as f:
     f.write("\n".join(skipped))
-log(f"skipped entries listed in {os.path.join(HERE, 'skipped-tiles.txt')}")
+log(f"skipped entries listed in {args.skipped_report}")
 if args.dry_run:
     for u in units:
         print(f"  {u['key']}: {len(u['tiles'])} tiles")
@@ -441,4 +444,4 @@ calculated = sum(1 for r in state["recipes"].values() if r.get("calculated"))
 log("---- summary")
 log(f"photos imported and approved: {len(done)} of {total}")
 log(f"recipes: {len(state['recipes'])} ({calculated} with chemistry), base glazes: {len(state['bases'])}, import batches: {len(state['batches'])}")
-log(f"skipped sheet entries without a matching photo: {len(skipped)} (see skipped-tiles.txt)")
+log(f"skipped sheet entries without a matching photo: {len(skipped)} (see {args.skipped_report})")
