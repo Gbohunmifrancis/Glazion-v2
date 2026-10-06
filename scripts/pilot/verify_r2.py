@@ -12,6 +12,7 @@ import getpass
 import hashlib
 import os
 import sys
+import time
 
 import requests
 
@@ -22,21 +23,37 @@ parser.add_argument("--sample", type=int, default=3, help="images downloaded per
 args = parser.parse_args()
 API = args.api.rstrip("/") + "/api/v2"
 
-login = requests.post(f"{API}/auth/login", json={"username": args.admin, "password": os.environ.get("GLAZION_ADMIN_PASSWORD") or getpass.getpass(f"Admin password for {args.admin}: ")}, timeout=60)
+password = os.environ.get("GLAZION_ADMIN_PASSWORD") or getpass.getpass(f"Admin password for {args.admin}: ")
+for attempt in range(8):
+    try:
+        login = requests.post(f"{API}/auth/login", json={"username": args.admin, "password": password}, timeout=60)
+        break
+    except (requests.ConnectionError, requests.Timeout):
+        if attempt == 7:
+            raise
+        time.sleep(min(60, 2 ** attempt))
 if login.status_code != 200:
     sys.exit(f"Sign-in failed: {login.status_code} {login.text[:200]}")
 headers = {"Authorization": f"Bearer {login.json()['tokens']['accessToken']}"}
 
 
-def get(path):
-    for _ in range(4):
+def fetch(url, **kwargs):
+    """GET with backoff: this machine's DNS drops out for seconds at a time."""
+    for attempt in range(8):
         try:
-            r = requests.get(API + path, headers=headers, timeout=60)
-            r.raise_for_status()
-            return r.json()
-        except requests.RequestException as ex:
-            last = ex
-    raise last
+            return requests.get(url, timeout=60, **kwargs)
+        except (requests.ConnectionError, requests.Timeout) as ex:
+            if attempt == 7:
+                raise
+            wait = min(60, 2 ** attempt)
+            print(f"  network error ({ex.__class__.__name__}); retrying in {wait}s", flush=True)
+            time.sleep(wait)
+
+
+def get(path):
+    r = fetch(API + path, headers=headers)
+    r.raise_for_status()
+    return r.json()
 
 
 batches = get("/admin/imports")
@@ -55,14 +72,18 @@ for batch in batches:
     totals["records"] += len(records)
     totals["with image"] += len(with_image)
     for rec in with_image[: args.sample]:
-        image = get(f"/admin/images/{rec['imageId']}")
+        try:
+            image = get(f"/admin/images/{rec['imageId']}")
+        except requests.RequestException as ex:
+            problems.append(f"{batch['name']} {rec['externalRecordId']}: could not read image ({ex.__class__.__name__})")
+            continue
         for kind in ("downloadUrl", "displayUrl", "thumbnailUrl"):
             url = image.get(kind)
             if not url:
                 problems.append(f"{batch['name']} {rec['externalRecordId']}: no {kind}")
                 continue
             try:
-                body = requests.get(url, timeout=60)
+                body = fetch(url)
             except requests.RequestException as ex:
                 problems.append(f"{batch['name']} {rec['externalRecordId']}: {kind} {ex.__class__.__name__}")
                 continue
