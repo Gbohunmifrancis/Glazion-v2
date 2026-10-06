@@ -14,3 +14,5 @@ coverage/
 
 # pilot upload state (holds a generated participant password)
 scripts/pilot/pilot-state*.json
+scripts/pilot/upload-all-state*.json
+scripts/pilot/skipped-tiles.txt
