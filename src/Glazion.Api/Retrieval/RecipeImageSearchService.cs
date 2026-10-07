@@ -349,7 +349,7 @@ public sealed class RecipeImageSearchService(
     }
 
     /// <summary>Who may search by a stored recipe: admins; the owner; anyone a capture code assigns it to; and anyone for imported corpus recipes.</summary>
-    private async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
+    public async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
     {
         if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
         return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken);

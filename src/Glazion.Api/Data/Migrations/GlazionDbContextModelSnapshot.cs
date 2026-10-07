@@ -196,6 +196,93 @@ namespace Glazion.Api.Data.Migrations
                     b.ToTable("CaptureCodes", "glazion");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.ChatFeedback", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Feedback")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("MessageId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("UserId");
+
+                    b.HasIndex("MessageId", "UserId")
+                        .IsUnique();
+
+                    b.ToTable("ChatFeedback", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_ChatFeedback_Value", "\"Feedback\" IN ('helpful', 'not_helpful')");
+                        });
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.ChatMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Confidence")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Content")
+                        .IsRequired()
+                        .HasColumnType("text");
+
+                    b.Property<Guid>("ConversationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("Model")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("SourcesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<string>("ToolCallsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ConversationId", "CreatedAt");
+
+                    b.ToTable("ChatMessages", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_ChatMessages_Role", "\"Role\" IN ('user', 'assistant')");
+                        });
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.CodeRecipe", b =>
                 {
                     b.Property<Guid>("CaptureCodeId")
@@ -212,6 +299,33 @@ namespace Glazion.Api.Data.Migrations
                     b.HasIndex("RecipeId");
 
                     b.ToTable("CodeRecipes", "glazion");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.Conversation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("OwnerUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OwnerUserId", "UpdatedAt");
+
+                    b.ToTable("Conversations", "glazion");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>
@@ -1169,6 +1283,34 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("AssignedUser");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.ChatFeedback", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.ChatMessage", "Message")
+                        .WithMany()
+                        .HasForeignKey("MessageId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Glazion.Api.Domain.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("UserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Message");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.ChatMessage", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.Conversation", "Conversation")
+                        .WithMany("Messages")
+                        .HasForeignKey("ConversationId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Conversation");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.CodeRecipe", b =>
                 {
                     b.HasOne("Glazion.Api.Domain.CaptureCode", "CaptureCode")
@@ -1186,6 +1328,15 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("CaptureCode");
 
                     b.Navigation("Recipe");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.Conversation", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.AppUser", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerUserId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>
@@ -1351,6 +1502,11 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("Recipes");
 
                     b.Navigation("Uploads");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.Conversation", b =>
+                {
+                    b.Navigation("Messages");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>

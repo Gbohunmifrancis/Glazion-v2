@@ -1,3 +1,4 @@
+using Glazion.Api.Chat;
 using Amazon.S3;
 using System.Threading.RateLimiting;
 using Glazion.Api.Chemistry;
@@ -31,6 +32,7 @@ try
     builder.Services.Configure<RetrievalOptions>(builder.Configuration.GetSection("Retrieval"));
     builder.Services.Configure<FeatureOptions>(builder.Configuration.GetSection("Features"));
     builder.Services.Configure<ChemistryOptions>(builder.Configuration.GetSection("Chemistry"));
+    builder.Services.Configure<ChatOptions>(builder.Configuration.GetSection("Chat"));
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
@@ -43,6 +45,14 @@ try
     builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();
     builder.Services.AddScoped<UmfCalculationService>();
+    builder.Services.AddHttpClient<OpenAiChatModel>();
+    builder.Services.AddScoped<IChatModelFactory, ChatModelFactory>();
+    builder.Services.AddScoped<ChatTools>();
+    builder.Services.AddScoped<ChatService>();
+    if (string.Equals(builder.Configuration["Chat:Knowledge:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))
+        builder.Services.AddHttpClient<IKnowledgeSource, PineconeKnowledgeSource>(client => client.Timeout = TimeSpan.FromSeconds(20));
+    else
+        builder.Services.AddSingleton<IKnowledgeSource, NoKnowledgeSource>();
     builder.Services.AddScoped<IJobHandler, ImageValidateHandler>();
     builder.Services.AddScoped<IJobHandler, ImageDerivativesHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();

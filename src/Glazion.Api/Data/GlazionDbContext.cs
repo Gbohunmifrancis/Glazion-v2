@@ -21,6 +21,9 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<IndexRecord> IndexRecords => Set<IndexRecord>();
     public DbSet<SearchRun> SearchRuns => Set<SearchRun>();
     public DbSet<SearchFeedback> SearchFeedback => Set<SearchFeedback>();
+    public DbSet<Conversation> Conversations => Set<Conversation>();
+    public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
+    public DbSet<ChatFeedback> ChatFeedback => Set<ChatFeedback>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -272,6 +275,39 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasOne(x => x.SearchRun).WithMany().HasForeignKey(x => x.SearchRunId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<ImageAsset>().WithMany().HasForeignKey(x => x.ImageId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.RequesterUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Conversation>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            entity.HasIndex(x => new { x.OwnerUserId, x.UpdatedAt });
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ChatMessage>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Role).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Content).IsRequired();
+            entity.Property(x => x.SourcesJson).HasColumnType("jsonb");
+            entity.Property(x => x.ToolCallsJson).HasColumnType("jsonb");
+            entity.Property(x => x.Confidence).HasMaxLength(16);
+            entity.Property(x => x.Model).HasMaxLength(100);
+            entity.HasIndex(x => new { x.ConversationId, x.CreatedAt });
+            entity.ToTable(t => t.HasCheckConstraint("CK_ChatMessages_Role", "\"Role\" IN ('user', 'assistant')"));
+            entity.HasOne(x => x.Conversation).WithMany(x => x.Messages).HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
+        });
+
+        modelBuilder.Entity<ChatFeedback>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Feedback).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.MessageId, x.UserId }).IsUnique();
+            entity.ToTable(t => t.HasCheckConstraint("CK_ChatFeedback_Value", "\"Feedback\" IN ('helpful', 'not_helpful')"));
+            entity.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
         });
 
         modelBuilder.Entity<ProcessingJob>(entity =>
