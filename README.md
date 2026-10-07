@@ -82,7 +82,7 @@ curl -X POST http://localhost:5136/api/v2/recipe-image/search \
 
 ## Frontend
 
-The web and mobile clients live in `Realdiamond/glazion`. This API serves the `/api/v2` contract they are built on: auth with rotating refresh tokens and account status, capture codes, uploads, admin review, search, the UMF calculator and materials. Their own `packages/api-client` was run against it end to end. Chat and forgot-password are not implemented yet. What the apps need to switch over, and the remaining gaps: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
+The web and mobile clients live in `Realdiamond/glazion`. This API serves the `/api/v2` contract they are built on: auth with rotating refresh tokens and account status, capture codes, uploads, admin review, search, the UMF calculator, materials and chat ([`docs/chat.md`](docs/chat.md)). Their own `packages/api-client` was run against it end to end. Forgot-password is not implemented yet. What the apps need to switch over, and the remaining gaps: [`docs/frontend-alignment.md`](docs/frontend-alignment.md).
 
 ## UMF calculator
 

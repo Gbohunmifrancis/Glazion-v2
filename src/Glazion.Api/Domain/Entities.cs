@@ -395,3 +395,47 @@ public sealed class SearchFeedback
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+// ---- Chat (PRD CHAT-01..06): conversations are private to their owner ----
+
+public sealed class Conversation
+{
+    public Guid Id { get; set; }
+    public Guid OwnerUserId { get; set; }
+    public string Title { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public List<ChatMessage> Messages { get; set; } = [];
+}
+
+public sealed class ChatMessage
+{
+    public Guid Id { get; set; }
+    public Guid ConversationId { get; set; }
+    public Conversation Conversation { get; set; } = null!;
+    /// <summary>"user" or "assistant", as the apps' ChatMessage.role.</summary>
+    public string Role { get; set; } = string.Empty;
+    public string Content { get; set; } = string.Empty;
+    /// <summary>ChatSource[] shown under an answer.</summary>
+    public string SourcesJson { get; set; } = "[]";
+    /// <summary>ChatToolCall[] with one user-facing line per tool the answer used.</summary>
+    public string ToolCallsJson { get; set; } = "[]";
+    /// <summary>"high", "medium" or "low" for assistant messages.</summary>
+    public string? Confidence { get; set; }
+    /// <summary>Model that wrote an assistant message, for audits and evaluations.</summary>
+    public string? Model { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+public sealed class ChatFeedback
+{
+    public Guid Id { get; set; }
+    public Guid MessageId { get; set; }
+    public ChatMessage Message { get; set; } = null!;
+    public Guid UserId { get; set; }
+    /// <summary>"helpful" or "not_helpful".</summary>
+    public string Feedback { get; set; } = string.Empty;
+    public string? Note { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

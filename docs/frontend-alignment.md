@@ -45,13 +45,12 @@ is `null` when no structured recipe is attached, which is what the admin app's "
 | Point `VITE_API_URL` (web) and the mobile equivalent at this API. | The default in `packages/api-client` is the Railway URL. |
 | Set `SAMPLE_DATA.search = false` in `packages/api-client/src/main.ts`. | Search is live and matches `main.ts`. |
 | Set `SAMPLE_DATA.account = false` only together with a forgot-password decision. | Registration is live, but the same flag routes `POST /auth/forgot-password`, which is not implemented (see §3). |
-| Leave `SAMPLE_DATA.chat = true`. | Chat is not implemented. |
+| Set `SAMPLE_DATA.chat = false` once chat is configured on the server. | Chat is live in the `chatApi` shapes; it answers once `Chat__*` is set (see [`chat.md`](chat.md)). |
 
 ## 3. Remaining gaps
 
 | Gap | Detail |
 |-----|--------|
-| Chat | `/api/v2/conversations/*` and `/api/v2/chat/feedback` are not implemented. |
 | Forgot password | `POST /auth/forgot-password` is not implemented. It needs an email provider; nothing here sends email. |
 | Instruction versions, default tile variants | `CreateCodeRequest.instructionVersionId` / `defaultTileVariantId` are refused with 400 `not_supported` when set. The admin app sends neither. |
 | Upload limits | 15 MiB; JPEG, PNG and WebP. The Capture app allows any image type up to 25 MB, so HEIC photos and files over 15 MiB are refused with 400 `unsupported_content_type` or `validation_error`. Raise `Uploads:MaxBytes` if 25 MB is wanted; HEIC needs a conversion step before validation can read it. |
