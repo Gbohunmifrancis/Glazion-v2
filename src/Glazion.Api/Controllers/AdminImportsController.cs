@@ -118,6 +118,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
             if (!options.AllowedTileVariants.Contains(variant)) errors.Add("invalid_tile_variant");
             var atmosphere = string.IsNullOrWhiteSpace(row.Atmosphere) ? null : row.Atmosphere.Trim().ToLowerInvariant();
             if (atmosphere is not null && !options.AllowedAtmospheres.Contains(atmosphere)) errors.Add("invalid_atmosphere");
+            if (!options.TryNormalizeClayBody(row.ClayBody, out var clayBody)) errors.Add("invalid_clay_body");
             if (row.ConeMin is < -20 or > 20 || row.ConeMax is < -20 or > 20 || (row.ConeMin is not null && row.ConeMax is not null && row.ConeMin > row.ConeMax)) errors.Add("invalid_cone_range");
             Guid? resolvedRecipeId = row.RecipeId;
             if (row.RecipeId is { } recipeId && !knownRecipes.Contains(recipeId)) errors.Add("recipe_not_found");
@@ -155,6 +156,7 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
                 ConeMin = row.ConeMin,
                 ConeMax = row.ConeMax,
                 Atmosphere = atmosphere,
+                ClayBody = clayBody,
                 LabelsJson = row.Labels is null ? "{}" : JsonSerializer.Serialize(row.Labels, LabelJson),
                 RecipeId = resolvedRecipeId,
                 UmfJson = umf?.CanonicalJson,
@@ -266,8 +268,22 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 [ApiController]
 [Route("api/v2/admin/images")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals) : ControllerBase
+public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals, IOptions<IngestionOptions> ingestionOptions) : ControllerBase
 {
+    /// <summary>
+    /// Records the clay body on existing images (all of an import batch, or the listed ones). Images that already have
+    /// one keep it unless onlyIfMissing is false. Approved images are re-synced to the index.
+    /// </summary>
+    [HttpPost("clay-body")]
+    public async Task<ActionResult<SetClayBodyResponse>> SetClayBody(SetClayBodyRequest request, CancellationToken cancellationToken)
+    {
+        var options = ingestionOptions.Value;
+        if (string.IsNullOrWhiteSpace(request.ClayBody) || !options.TryNormalizeClayBody(request.ClayBody, out var clayBody) || clayBody is null)
+            throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", options.AllowedClayBodies)}.");
+        if (request.ImageIds is { Count: > 5000 }) throw ApiProblems.Validation("imageIds", "At most 5000 image ids per call; use importBatchId for a whole batch.");
+        return Ok(await ClayBodyBackfill.ApplyAsync(db, clayBody, request.ImageIds, request.ImportBatchId, request.OnlyIfMissing ?? true, cancellationToken));
+    }
+
     /// <summary>Approve any image (upload or import) once validated; optional recipeId is attached and verified. Queues index sync.</summary>
     [HttpPost("{imageId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid imageId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] ApproveUploadRequest? request, CancellationToken cancellationToken)
@@ -344,6 +360,6 @@ public static class ImageAssetMapper
             asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url,
             url is not null && asset.DisplayKey is not null ? await storage.CreateGetUrlAsync(asset.DisplayKey, cancellationToken) : null,
             url is not null && asset.ThumbnailKey is not null ? await storage.CreateGetUrlAsync(asset.ThumbnailKey, cancellationToken) : null,
-            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt);
+            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt, asset.ClayBody);
     }
 }

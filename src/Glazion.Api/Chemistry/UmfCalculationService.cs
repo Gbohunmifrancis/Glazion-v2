@@ -23,11 +23,14 @@ public sealed record UmfCalculateResponse(
     IReadOnlyList<GlazeLimit> Limits, IReadOnlyList<GlazeChemistry.Suggestion> Suggestions,
     IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand, string? ClayBodyNote);
 
-/// <summary>Same shape as Material in the client's types.ts (normaliseMaterials), plus hasAnalysis.</summary>
+/// <summary>
+/// Same shape as Material in the client's types.ts (normaliseMaterials), plus hasAnalysis and source ("file",
+/// "override" when an administrator corrected it, "custom" when an administrator added it).
+/// </summary>
 public sealed record MaterialSummary(
     string Id, string Name, string Type,
     [property: System.Text.Json.Serialization.JsonPropertyName("loi_pct")] double LoiPct,
-    JsonElement OxideAnalysis, bool HasAnalysis);
+    JsonElement OxideAnalysis, bool HasAnalysis, string Source = MaterialSources.File);
 public sealed record MaterialListResponse(string MaterialsVersion, int Total, IReadOnlyList<MaterialSummary> Items);
 
 public sealed record RowResolution(int Position, string? RawName, string Status, string? MaterialId, string? MaterialName, IReadOnlyList<string> Suggestions);
@@ -73,9 +76,11 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         limit = Math.Clamp(limit, 1, 500);
         offset = Math.Max(0, offset);
         var q = query?.Trim().ToLowerInvariant();
-        var matches = string.IsNullOrEmpty(q) ? data.Materials : data.Materials.Where(m => m.Name.ToLowerInvariant().Contains(q, StringComparison.Ordinal)).ToList();
+        // One entry per id, the one the calculator uses, so a dropdown never offers two "Stain (yellow)" lines.
+        var distinct = data.Materials.Where(m => ReferenceEquals(data.MaterialsById[m.Id], m));
+        var matches = (string.IsNullOrEmpty(q) ? distinct : distinct.Where(m => m.Name.ToLowerInvariant().Contains(q, StringComparison.Ordinal))).ToList();
         var items = matches.Skip(offset).Take(limit).Select(m => new MaterialSummary(m.Id, m.Name, "raw", m.Loi ?? 0,
-            JsonSerializer.SerializeToElement(m.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), m.OxideAnalysis.Count > 0)).ToList();
+            JsonSerializer.SerializeToElement(m.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), m.OxideAnalysis.Count > 0, data.SourceOf(m.Id))).ToList();
         return new MaterialListResponse(data.MaterialsVersion, matches.Count, items);
     }
 

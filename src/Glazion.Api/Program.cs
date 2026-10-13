@@ -44,6 +44,7 @@ try
     builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();
+    builder.Services.AddScoped<MaterialCatalog>();
     builder.Services.AddScoped<UmfCalculationService>();
     builder.Services.AddHttpClient<OpenAiChatModel>();
     builder.Services.AddScoped<IChatModelFactory, ChatModelFactory>();
@@ -144,6 +145,7 @@ try
         var db = scope.ServiceProvider.GetRequiredService<GlazionDbContext>();
         if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup")) await db.Database.MigrateAsync();
         await BootstrapAdminAsync(db, scope.ServiceProvider.GetRequiredService<IPasswordService>(), builder.Configuration);
+        await LoadMaterialOverridesAsync(scope.ServiceProvider.GetRequiredService<MaterialCatalog>());
         await RehydrateInMemoryIndexAsync(db, scope.ServiceProvider.GetRequiredService<IVectorIndex>(), builder.Configuration);
     }
 
@@ -164,6 +166,21 @@ static async Task RehydrateInMemoryIndexAsync(GlazionDbContext db, IVectorIndex 
     foreach (var id in ids) await IndexJobs.EnqueueUpsertAsync(db, id, CancellationToken.None);
     await db.SaveChangesAsync();
     if (ids.Count > 0) Log.Information("In-memory vector index: re-queued index sync for {Count} approved images", ids.Count);
+}
+
+// Administrators' material corrections apply from the first request. A database without the table yet (migrations
+// not applied) leaves the calculator on materials.json alone rather than failing startup.
+static async Task LoadMaterialOverridesAsync(MaterialCatalog catalog)
+{
+    try
+    {
+        var count = await catalog.LoadAsync(CancellationToken.None);
+        if (count > 0) Log.Information("Material overrides loaded: {Count}", count);
+    }
+    catch (Exception ex) when (ex is Npgsql.PostgresException or InvalidOperationException)
+    {
+        Log.Warning(ex, "Material overrides could not be loaded; using materials.json only");
+    }
 }
 
 static async Task BootstrapAdminAsync(GlazionDbContext db, IPasswordService passwords, IConfiguration configuration)

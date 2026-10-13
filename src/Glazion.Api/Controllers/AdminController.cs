@@ -168,6 +168,27 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return Ok(Views.Recipe(recipe));
     }
 
+    /// <summary>
+    /// Builds on a variation: its base + additions become a new base (default: in the variation owner's register).
+    /// The new base records the variation and its parent base. 409 if the variation was already promoted.
+    /// </summary>
+    [HttpPost("recipes/by-code/{code}/promote")]
+    public async Task<ActionResult<BaseGlazeResponse>> PromoteVariation(string code, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] PromoteVariationRequest? request, CancellationToken cancellationToken)
+    {
+        var variation = await labCodes.FindByCodeAsync(code, cancellationToken) ?? throw new ApiProblemException(404, "recipe_code_not_found", "Not found", $"Recipe code '{code}' was not found.");
+        AppUser? owner;
+        if (!string.IsNullOrWhiteSpace(request?.ParticipantCode))
+            owner = await db.Users.SingleOrDefaultAsync(x => x.ParticipantCode == LabCode.NormalizeParticipant(request.ParticipantCode), cancellationToken)
+                ?? throw new ApiProblemException(400, "participant_not_found", "Participant not found", $"No participant has code {request.ParticipantCode}.");
+        else
+        {
+            var ownerId = variation.OwnerUserId ?? variation.BaseGlaze!.OwnerUserId;
+            owner = await db.Users.SingleAsync(x => x.Id == ownerId, cancellationToken);
+        }
+        var entity = await labCodes.PromoteVariationAsync(variation, owner, request?.Name, request?.Description, User.GetUserId(), cancellationToken);
+        return Created($"/api/v2/admin/base-glazes/{entity.Code}", await Views.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
+    }
+
     // ---- Base-glaze register and coded variations (docs/lab-code-naming.md) ----
 
     [HttpPost("base-glazes")]
@@ -206,6 +227,33 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var recipe = await labCodes.RegisterVariationAsync(baseGlaze, request.Name, request.Description, request.Additions ?? [], baseGlaze.OwnerUserId, cancellationToken);
         return Created($"/api/v2/admin/recipes/by-code/{recipe.Code}", Views.Recipe(recipe, baseGlaze.Code));
     }
+
+    /// <summary>
+    /// Several variations of one base, numbered together in request order. With captureCodeId every new recipe is also
+    /// assigned to that capture code, so the tester sees them in the capture app straight away.
+    /// </summary>
+    [HttpPost("base-glazes/{code}/recipes/batch")]
+    public async Task<ActionResult<IReadOnlyList<RecipeDto>>> RegisterVariations(string code, RegisterVariationsRequest request, CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        CaptureCode? captureCode = null;
+        if (request.CaptureCodeId is { } codeId)
+        {
+            captureCode = await db.CaptureCodes.SingleOrDefaultAsync(x => x.Id == codeId, cancellationToken) ?? throw ApiProblems.NotFound("Capture code");
+            if (!Views.IsUsable(captureCode, DateTimeOffset.UtcNow)) throw ApiProblems.Conflict("code_not_active", "This capture code is revoked or expired.");
+        }
+        var recipes = await labCodes.RegisterVariationsAsync(baseGlaze, ToInputs(request), baseGlaze.OwnerUserId, cancellationToken);
+        if (captureCode is not null)
+        {
+            db.CodeRecipes.AddRange(recipes.Select(r => new CodeRecipe { CaptureCodeId = captureCode.Id, RecipeId = r.Id }));
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        return StatusCode(201, recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList());
+    }
+
+    internal static IReadOnlyList<VariationInput> ToInputs(RegisterVariationsRequest request) =>
+        (request.Variations ?? []).Select(v => new VariationInput(v?.Name ?? string.Empty, v?.Description, v?.Additions)).ToList();
 
     // ---- Capture codes ----
 

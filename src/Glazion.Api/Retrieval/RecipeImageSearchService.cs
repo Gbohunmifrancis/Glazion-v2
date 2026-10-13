@@ -41,7 +41,7 @@ public sealed class RecipeImageSearchService(
         Guid? RecipeId, string? RecipeCode, Guid? CalculationResultId,
         FiringQuery Firing, bool Strict,
         IReadOnlyList<string> TileVariants, IReadOnlyList<string> Surface, IReadOnlyList<string> Opacity, IReadOnlyList<string> ColourFamily,
-        int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson);
+        IReadOnlyList<string> ClayBodies, int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson);
 
     public async Task<RecipeImageSearchResponse> SearchAsync(RecipeImageSearchRequest request, SearchRequester requester, string? idempotencyKey, CancellationToken cancellationToken)
     {
@@ -174,7 +174,7 @@ public sealed class RecipeImageSearchService(
                 ranker = new { _options.Weights, _options.MinimumConfidence, _options.HighConfidence, _options.MediumConfidence, _options.ConeTolerance, _options.ChemistryCosineShare, _options.MinimumChemistryCoverage, poolSize },
                 diagnostics = new { chemistryMatches = chemistryMatches?.Count, textMatches = textMatches?.Count, staleOrInaccessible, scored = scored.Count }
             }, Json),
-            FiltersJson = JsonSerializer.Serialize(new { tileVariantKeys = query.TileVariants, surface = query.Surface, opacity = query.Opacity, colourFamily = query.ColourFamily, strictFiring = query.Strict }, Json),
+            FiltersJson = JsonSerializer.Serialize(new { tileVariantKeys = query.TileVariants, clayBodies = query.ClayBodies, surface = query.Surface, opacity = query.Opacity, colourFamily = query.ColourFamily, strictFiring = query.Strict }, Json),
             CandidateCount = candidateIds.Count,
             ResultCount = ranked.Count,
             RankerVersion = _options.RankerVersion,
@@ -256,6 +256,13 @@ public sealed class RecipeImageSearchService(
         var variants = Normalise(request.Filters?.TileVariantKeys);
         var unknownVariants = variants.Where(v => !_ingestion.AllowedTileVariants.Contains(v)).ToList();
         if (unknownVariants.Count > 0) errors["filters.tileVariantKeys"] = [$"Unknown tile variant(s): {string.Join(", ", unknownVariants)}."];
+        var clayBodies = new List<string>();
+        foreach (var value in request.Filters?.ClayBodies ?? [])
+        {
+            if (!_ingestion.TryNormalizeClayBody(value, out var clayBody)) { errors["filters.clayBodies"] = [$"Clay body must be one of {string.Join(", ", _ingestion.AllowedClayBodies)}."]; break; }
+            if (clayBody is not null && !clayBodies.Contains(clayBody)) clayBodies.Add(clayBody);
+        }
+        clayBodies.Sort(StringComparer.Ordinal);
 
         IReadOnlyDictionary<string, decimal> umf = new Dictionary<string, decimal>();
         var chemistryWarnings = new List<string>();
@@ -345,7 +352,7 @@ public sealed class RecipeImageSearchService(
         return new CanonicalQuery(type!, umf, profile, version, recipeId, recipeCode, calculationResultId,
             new FiringQuery(coneMin, coneMax, atmosphere), strict, variants,
             Normalise(request.Filters?.Surface), Normalise(request.Filters?.Opacity), Normalise(request.Filters?.ColourFamily),
-            topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson);
+            clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson);
     }
 
     /// <summary>Who may search by a stored recipe: admins; the owner; anyone a capture code assigns it to; and anyone for imported corpus recipes.</summary>
@@ -365,6 +372,7 @@ public sealed class RecipeImageSearchService(
             VectorFilter.Eq(VectorMetadataKeys.Indexable, true)
         };
         if (query.TileVariants.Count > 0) parts.Add(VectorFilter.AnyOf(VectorMetadataKeys.TileVariant, query.TileVariants));
+        if (query.ClayBodies.Count > 0) parts.Add(VectorFilter.AnyOf(VectorMetadataKeys.ClayBody, query.ClayBodies));
         if (query.Strict)
         {
             // Ranges overlap: image.coneMin <= query.coneMax AND image.coneMax >= query.coneMin. Unrecorded cones fail strict filters.
@@ -382,6 +390,7 @@ public sealed class RecipeImageSearchService(
     private static bool PassesHardFilters(ImageAsset asset, CanonicalQuery query)
     {
         if (query.TileVariants.Count > 0 && !query.TileVariants.Contains(asset.TileVariantKey, StringComparer.OrdinalIgnoreCase)) return false;
+        if (query.ClayBodies.Count > 0 && (asset.ClayBody is null || !query.ClayBodies.Contains(asset.ClayBody, StringComparer.Ordinal))) return false;
         if (!query.Strict) return true;
         if (query.Firing.ConeMin is { } min && query.Firing.ConeMax is { } max)
         {
@@ -443,6 +452,8 @@ public sealed class RecipeImageSearchService(
         if (string.IsNullOrWhiteSpace(asset.Atmosphere)) limitations.Add("Firing atmosphere was not recorded for this tile.");
         limitations.Add("Exact firing schedule was not recorded.");
         if (query.TileVariants.Count > 0) matched.Add("tileVariant");
+        if (query.ClayBodies.Count > 0) matched.Add("clayBody");
+        if (asset.ClayBody is null) limitations.Add("Clay body was not recorded for this tile.");
 
         // Label/text: text-embedding cosine, blended with the share of requested soft labels the tile carries.
         double? labelMatch = null;
@@ -485,7 +496,7 @@ public sealed class RecipeImageSearchService(
         var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
             new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch)),
             matched.Distinct().ToList(),
-            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily")),
+            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody),
             new SearchFiringSummary(asset.ConeMin, asset.ConeMax, asset.Atmosphere),
             source, limitations);
         return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed);
@@ -554,7 +565,8 @@ public sealed class RecipeImageSearchService(
             q.RecipeId,
             q.CalculationResultId,
             firing = new { q.Firing.ConeMin, q.Firing.ConeMax, q.Firing.Atmosphere, q.Strict },
-            filters = new { q.TileVariants, q.Surface, q.Opacity, q.ColourFamily },
+            // Clay bodies join the hash only when filtered on, so hashes of earlier queries stay the same.
+            filters = q.ClayBodies.Count == 0 ? (object)new { q.TileVariants, q.Surface, q.Opacity, q.ColourFamily } : new { q.TileVariants, q.Surface, q.Opacity, q.ColourFamily, q.ClayBodies },
             q.TopK,
             q.IncludeRecipeMetadata
         });

@@ -17,6 +17,18 @@ public sealed record ChemMaterial(int Index, string Name, string Id, IReadOnlyLi
 
 public sealed record GlazeLimit(string Cone, string Oxide, double MinUmf, double MaxUmf, string? Notes);
 
+/// <summary>An administrator's analysis for one material id (from MaterialOverrides), applied over the file at load time.</summary>
+public sealed record MaterialOverlayEntry(string MaterialId, string Name, IReadOnlyList<KeyValuePair<string, JsonElement>> OxideAnalysis, double? Loi);
+
+public static class MaterialSources
+{
+    public const string File = "file";
+    /// <summary>A materials.json id whose analysis an administrator replaced.</summary>
+    public const string Override = "override";
+    /// <summary>A material that is not in materials.json at all.</summary>
+    public const string Custom = "custom";
+}
+
 /// <summary>
 /// The calculator's reference data, loaded verbatim from the client's packages/chemistry files so results match the
 /// browser and app to 10 decimal places. Each file is versioned by its SHA-256, and those versions are stored with
@@ -39,10 +51,13 @@ public sealed partial class ChemistryData
     public string OxidesVersion { get; }
     public string MaterialsVersion { get; }
     public string LimitsVersion { get; }
+    /// <summary>Material id → MaterialSources.Override or Custom; ids not listed come from the file.</summary>
+    public IReadOnlyDictionary<string, string> OverlaySources { get; }
 
     public ChemistryData(IReadOnlyList<KeyValuePair<string, double>> oxides, IReadOnlyList<(string Name, IReadOnlyList<KeyValuePair<string, JsonElement>> Analysis, double? Loi)> materials, IReadOnlyList<GlazeLimit> limits,
-        string oxidesVersion = "inline", string materialsVersion = "inline", string limitsVersion = "inline")
+        string oxidesVersion = "inline", string materialsVersion = "inline", string limitsVersion = "inline", IReadOnlyDictionary<string, string>? overlaySources = null)
     {
+        OverlaySources = overlaySources ?? new Dictionary<string, string>();
         Oxides = oxides;
         MolecularWeights = oxides.ToDictionary(x => x.Key, x => x.Value, StringComparer.Ordinal);
         var list = new List<ChemMaterial>();
@@ -60,6 +75,36 @@ public sealed partial class ChemistryData
         OxidesVersion = oxidesVersion;
         MaterialsVersion = materialsVersion;
         LimitsVersion = limitsVersion;
+    }
+
+    public string SourceOf(string materialId) => OverlaySources.GetValueOrDefault(materialId, MaterialSources.File);
+
+    /// <summary>
+    /// The file's materials with administrators' corrections applied. An entry whose id is in the file replaces the
+    /// analysis of every file entry with that id (names are kept, so recipes keep resolving and conflicting duplicates
+    /// agree); other entries are appended as new materials. The materials version gains a hash of the overlay, so a
+    /// stored calculation always names the exact analysis it used.
+    /// </summary>
+    public static ChemistryData WithOverlay(ChemistryData file, IReadOnlyList<MaterialOverlayEntry> overlay)
+    {
+        if (overlay.Count == 0) return file;
+        var byId = overlay.ToDictionary(x => x.MaterialId, StringComparer.Ordinal);
+        var sources = new Dictionary<string, string>(StringComparer.Ordinal);
+        var materials = new List<(string, IReadOnlyList<KeyValuePair<string, JsonElement>>, double?)>(file.Materials.Count + overlay.Count);
+        foreach (var m in file.Materials)
+        {
+            if (byId.TryGetValue(m.Id, out var entry)) { materials.Add((m.Name, entry.OxideAnalysis, entry.Loi)); sources[m.Id] = MaterialSources.Override; }
+            else materials.Add((m.Name, m.OxideAnalysis, m.Loi));
+        }
+        foreach (var entry in overlay.OrderBy(x => x.MaterialId, StringComparer.Ordinal))
+        {
+            if (file.MaterialsById.ContainsKey(entry.MaterialId)) continue;
+            materials.Add((entry.Name, entry.OxideAnalysis, entry.Loi));
+            sources[entry.MaterialId] = MaterialSources.Custom;
+        }
+        var canonical = JsonSerializer.Serialize(overlay.OrderBy(x => x.MaterialId, StringComparer.Ordinal)
+            .Select(x => new { x.MaterialId, x.Name, analysis = x.OxideAnalysis.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => new[] { a.Key, a.Value.GetRawText() }), x.Loi }));
+        return new ChemistryData(file.Oxides, materials, file.Limits, file.OxidesVersion, $"{file.MaterialsVersion}+{Version("overrides", canonical)}", file.LimitsVersion, sources);
     }
 
     [GeneratedRegex("[^a-z0-9]+")] private static partial Regex NonAlphanumericRun();
@@ -150,7 +195,31 @@ public sealed class ChemistryDataProvider
 
     public ChemistryDataProvider(ChemistryData data) { Directory = "inline"; _data = new(() => (data, null)); }
 
+    private sealed record Merged(IReadOnlyList<MaterialOverlayEntry> Overlay, ChemistryData Data);
+    private volatile IReadOnlyList<MaterialOverlayEntry> _overlay = [];
+    private volatile Merged? _merged;
+
+    /// <summary>Replaces the administrators' material overlay (MaterialOverrides). Calculations after this use it.</summary>
+    public void SetOverlay(IReadOnlyList<MaterialOverlayEntry> overlay) => _overlay = overlay.ToList();
+
+    /// <summary>The data calculations use: materials.json with the current overlay applied.</summary>
     public bool TryGet(out ChemistryData data, out string? error)
+    {
+        if (!TryGetFile(out var file, out error)) { data = null!; return false; }
+        var overlay = _overlay;
+        if (overlay.Count == 0) { data = file; return true; }
+        var merged = _merged;
+        if (merged is null || !ReferenceEquals(merged.Overlay, overlay))
+        {
+            merged = new Merged(overlay, ChemistryData.WithOverlay(file, overlay));
+            _merged = merged;
+        }
+        data = merged.Data;
+        return true;
+    }
+
+    /// <summary>materials.json exactly as loaded, without the overlay (for reviewing the file's own entries).</summary>
+    public bool TryGetFile(out ChemistryData data, out string? error)
     {
         var (d, e) = _data.Value;
         data = d!;

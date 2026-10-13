@@ -21,8 +21,12 @@ public sealed record RawMaterialInput(string? RawName, decimal? Amount, string? 
 /// <summary>Strict = hard filter on cone overlap and atmosphere (plan §11.6). Otherwise firing only affects the score.</summary>
 public sealed record SearchFiringInput(decimal? ConeMin, decimal? ConeMax, string? Atmosphere, bool? Strict);
 
-/// <summary>TileVariantKeys is a hard filter. Surface, opacity and colour family are soft preferences.</summary>
-public sealed record SearchFiltersInput(IReadOnlyList<string>? TileVariantKeys, IReadOnlyList<string>? Surface, IReadOnlyList<string>? Opacity, IReadOnlyList<string>? ColourFamily);
+/// <summary>
+/// TileVariantKeys and ClayBodies are hard filters (a tile whose clay body was not recorded never matches a clay body
+/// filter). Surface, opacity and colour family are soft preferences.
+/// </summary>
+public sealed record SearchFiltersInput(IReadOnlyList<string>? TileVariantKeys, IReadOnlyList<string>? Surface, IReadOnlyList<string>? Opacity, IReadOnlyList<string>? ColourFamily,
+    IReadOnlyList<string>? ClayBodies = null);
 
 public sealed record SearchFeedbackRequest(Guid SearchId, Guid ImageId, string? Feedback, string? Note);
 
@@ -54,7 +58,7 @@ public sealed record SearchScoreBreakdown(
     double? ChemistrySimilarity, double? FiringCompatibility, double? LabelOrTextSimilarity, double? ImageSimilarity,
     double? ChemistryCosine, double? ChemistryDistance, double? ChemistryCoverage, double? TextSimilarity, double? LabelMatch);
 
-public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily);
+public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily, string? ClayBody = null);
 public sealed record SearchFiringSummary(decimal? ConeMin, decimal? ConeMax, string? Atmosphere);
 /// <summary>MetadataVisibility is "image_only" unless the requester may see the linked recipe and asked for it.</summary>
 public sealed record SearchSourceSummary(string RecordType, Guid? RecipeId, string? RecipeCode, string MetadataVisibility);

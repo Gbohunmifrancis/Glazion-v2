@@ -57,7 +57,25 @@ is `null` when no structured recipe is attached, which is what the admin app's "
 | `downloadUrl` lifetime | 10 minutes (`R2:PresignedReadMinutes`). Lists left open show broken thumbnails after that; refetch on focus. |
 | Upload search filters | `GET /admin/uploads` filters by `status` and `ownerUserId` as the types define. Admin users and recipes also accept additive `search`, `status` and `activeOnly` filters the apps do not send yet. |
 
-## 4. Answers to `docs/api-notes.md`
+## 4. Additions from the 2026-10-10 meeting (2026-10-13)
+
+All additive; existing calls behave as before. Background: [`meetings/2026-10-10-recipe-variations.md`](meetings/2026-10-10-recipe-variations.md).
+
+| Admin screen need | API |
+|-------------------|-----|
+| Material dropdown instead of JSON | `GET /materials?q=` (each material once, with `source`). Build `formulation` / `additions` rows `{ rawName, amount, unit }` from the picked `name`. |
+| "Recipes → new" should create a base glaze | Use `POST /admin/base-glazes` (needs a participant). `POST /admin/recipes` still makes an uncoded recipe, which never appears under Base Glazes. |
+| Add and tweak variations from Recipes and Base Glazes | `POST /admin/base-glazes/{code}/recipes` (one) or `…/recipes/batch` `{ variations: [...], captureCodeId? }`. Up to 100 at once, numbered in order, all or none. With `captureCodeId` they are assigned to the tester straight away. |
+| A variation becomes a new base | `POST /admin/recipes/by-code/{code}/promote` `{ name?, description?, participantCode? }` → `BaseGlazeResponse` with additive `promotedFromRecipeCode`. Participants: `POST /me/recipes/by-code/{code}/promote`. 409 `already_promoted` if done before. |
+| Edit materials from the frontend | `GET /admin/materials/duplicates`, `GET /admin/materials/overrides`, `PUT /admin/materials/{id}`, `DELETE /admin/materials/{id}`. See [`materials-admin.md`](materials-admin.md). |
+| Clay body at capture | `CreateUploadRequest.clayBody`: `porcelain`, `stoneware` or `red_body` ("Red Body" is accepted and stored as `red_body`). Optional for now; `UploadDto`, `AdminUploadDto` and image responses carry `clayBody`. Import manifest rows accept `clayBody`. |
+| Clay body on images already loaded | `POST /admin/images/clay-body` `{ clayBody, importBatchId \| imageIds, onlyIfMissing? }`. |
+| Search by clay body | `filters.clayBodies: ["stoneware"]` is a hard filter. Results carry `tile.clayBody`; a tile with none says so in `limitations`. |
+
+The capture app should make clay body a required choice. The API accepts uploads without it, so older app
+builds keep working.
+
+## 5. Answers to `docs/api-notes.md`
 
 | Question | Answer |
 |----------|--------|
@@ -70,7 +88,7 @@ is `null` when no structured recipe is attached, which is what the admin app's "
 | Extra oxides in search | Send them. FeO, V2O5 and the other calculator oxides are dropped with a warning `oxide_outside_vector_schema:<oxide>`; nothing fails. |
 | Problem-details `code` | On every error. |
 
-## 5. Migration of existing data
+## 6. Migration of existing data
 
 `CoreV2Contract` keeps existing rows: `Users.IsActive` becomes `Status` (inactive → Disabled); plain capture
 codes are replaced by their hash and last four characters (an inactive code gets `RevokedAt`); a rejected

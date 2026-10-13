@@ -65,6 +65,8 @@ public static partial class LabCode
 
 public sealed record MaterialRow(string RawName, decimal Amount, string Unit);
 
+public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
+
 public sealed class LabCodeException(int statusCode, string code, string message) : Exception(message)
 {
     public int StatusCode { get; } = statusCode;
@@ -107,6 +109,42 @@ public sealed class LabCodeService(GlazionDbContext db)
                      ?? throw new LabCodeException(404, "base_not_found", $"Base {derivedFromBaseCode} does not exist.");
             if (string.IsNullOrWhiteSpace(changeNote)) throw new LabCodeException(400, "change_note_required", "State what changed relative to the base this one is derived from, e.g. \"Original base + 2% rutile\".");
         }
+        return await CreateBaseAsync(owner, name, description, formulation, parent, changeNote, null, actorId, cancellationToken);
+    }
+
+    /// <summary>
+    /// A tester liked a variation and builds on it: its base formulation plus its additions become the constant of a
+    /// new base in <paramref name="owner"/>'s register (A03-B1-004 → A03-B5), derived from the variation's base. The
+    /// change note records where it came from. Each variation is promoted once; asking again is a 409 naming the base.
+    /// </summary>
+    public async Task<BaseGlaze> PromoteVariationAsync(Recipe variation, AppUser owner, string? name, string? description, Guid actorId, CancellationToken cancellationToken)
+    {
+        if (variation.BaseGlazeId is null || variation.Code is null)
+            throw new LabCodeException(409, "not_a_variation", "Only a coded variation (e.g. A03-B1-004) can become a base.");
+        if (!variation.IsActive) throw new LabCodeException(409, "variation_inactive", $"{variation.Code} is inactive; reactivate it before building on it.");
+        var existing = await db.BaseGlazes.AsNoTracking().Where(x => x.PromotedFromRecipeId == variation.Id).Select(x => x.Code).FirstOrDefaultAsync(cancellationToken);
+        if (existing is not null) throw new LabCodeException(409, "already_promoted", $"{variation.Code} is already base {existing}.");
+
+        var parent = variation.BaseGlaze ?? await db.BaseGlazes.SingleAsync(x => x.Id == variation.BaseGlazeId, cancellationToken);
+        var baseRows = JsonSerializer.Deserialize<List<MaterialRow>>(parent.FormulationJson, Json) ?? [];
+        var additions = JsonSerializer.Deserialize<List<MaterialRow>>(variation.AdditionsJson, Json) ?? [];
+        var changeNote = additions.Count == 0
+            ? $"Promoted from {variation.Code} ({parent.Code} unchanged)"
+            : $"Promoted from {variation.Code}: {parent.Code} + {Describe(additions)}";
+        if (changeNote.Length > 500) changeNote = changeNote[..497] + "...";
+        return await CreateBaseAsync(owner, string.IsNullOrWhiteSpace(name) ? variation.Name : name, description ?? variation.Description,
+            Combine(baseRows, additions), parent, changeNote, variation.Id, actorId, cancellationToken);
+    }
+
+    /// <summary>"2.5% Shell Pink 6000, 1% Iron Oxide".</summary>
+    public static string Describe(IEnumerable<MaterialRow> rows) =>
+        string.Join(", ", rows.Select(r => $"{r.Amount.ToString("0.###", CultureInfo.InvariantCulture)}{(r.Unit == "%" ? "%" : " " + r.Unit)} {r.RawName}"));
+
+    private async Task<BaseGlaze> CreateBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, BaseGlaze? parent, string? changeNote, Guid? promotedFromRecipeId, Guid actorId, CancellationToken cancellationToken)
+    {
+        if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. A03) before registering base glazes.");
+        if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
+        ValidateRows(formulation, "formulation", requireAny: true);
 
         for (var attempt = 1; ; attempt++)
         {
@@ -123,6 +161,7 @@ public sealed class LabCodeService(GlazionDbContext db)
                 FormulationJson = JsonSerializer.Serialize(Normalize(formulation), Json),
                 DerivedFromBaseId = parent?.Id,
                 ChangeNote = changeNote?.Trim(),
+                PromotedFromRecipeId = promotedFromRecipeId,
                 CreatedBy = actorId
             };
             db.BaseGlazes.Add(entity);
@@ -134,35 +173,59 @@ public sealed class LabCodeService(GlazionDbContext db)
         }
     }
 
-    public async Task<Recipe> RegisterVariationAsync(BaseGlaze baseGlaze, string name, string? description, IReadOnlyList<MaterialRow> additions, Guid? ownerUserId, CancellationToken cancellationToken)
+    public const int MaxVariationsPerRequest = 100;
+
+    public async Task<Recipe> RegisterVariationAsync(BaseGlaze baseGlaze, string name, string? description, IReadOnlyList<MaterialRow> additions, Guid? ownerUserId, CancellationToken cancellationToken) =>
+        (await RegisterVariationsAsync(baseGlaze, [new VariationInput(name, description, additions)], ownerUserId, cancellationToken))[0];
+
+    /// <summary>
+    /// Numbers a run of variations under one base in request order (a series such as a stain at 2, 5, 7.5 and 10%).
+    /// Every input is validated first and all are saved together, so a run is never half-numbered.
+    /// </summary>
+    public async Task<IReadOnlyList<Recipe>> RegisterVariationsAsync(BaseGlaze baseGlaze, IReadOnlyList<VariationInput> variations, Guid? ownerUserId, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(name) || name.Length > 180) throw new LabCodeException(400, "invalid_name", "Recipe name is required (max 180 characters).");
-        ValidateRows(additions, "additions", requireAny: false);
+        if (variations.Count == 0) throw new LabCodeException(400, "variations_required", "Give at least one variation.");
+        if (variations.Count > MaxVariationsPerRequest) throw new LabCodeException(400, "too_many_variations", $"At most {MaxVariationsPerRequest} variations per request.");
+        for (var i = 0; i < variations.Count; i++)
+        {
+            var v = variations[i];
+            if (string.IsNullOrWhiteSpace(v.Name) || v.Name.Trim().Length > 180)
+                throw new LabCodeException(400, "invalid_name", variations.Count == 1 ? "Recipe name is required (max 180 characters)." : $"Variation {i + 1}: a name is required (max 180 characters).");
+            ValidateRows(v.Additions ?? [], "additions", requireAny: false);
+        }
+        var baseRows = JsonSerializer.Deserialize<List<MaterialRow>>(baseGlaze.FormulationJson, Json) ?? [];
 
         for (var attempt = 1; ; attempt++)
         {
-            var next = (await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id).MaxAsync(x => x.RecipeNumber, cancellationToken) ?? 0) + 1;
-            if (next > LabCode.MaxRecipeNumber) throw new LabCodeException(409, "base_full", $"{baseGlaze.Code} already has {LabCode.MaxRecipeNumber} variations. Register a new base.");
-            var baseRows = JsonSerializer.Deserialize<List<MaterialRow>>(baseGlaze.FormulationJson, Json) ?? [];
-            var additionRows = Normalize(additions);
-            var entity = new Recipe
+            var first = (await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id).MaxAsync(x => x.RecipeNumber, cancellationToken) ?? 0) + 1;
+            var last = first + variations.Count - 1;
+            if (last > LabCode.MaxRecipeNumber)
+                throw new LabCodeException(409, "base_full", first > LabCode.MaxRecipeNumber
+                    ? $"{baseGlaze.Code} already has {LabCode.MaxRecipeNumber} variations. Register a new base."
+                    : $"{baseGlaze.Code} has room for {LabCode.MaxRecipeNumber - first + 1} more variations, not {variations.Count}.");
+            var entities = variations.Select((v, i) =>
             {
-                Id = Guid.CreateVersion7(),
-                Name = name.Trim(),
-                Description = description?.Trim() ?? string.Empty,
-                SourceType = RecipeSourceType.Manual,
-                OwnerUserId = ownerUserId,
-                BaseGlazeId = baseGlaze.Id,
-                RecipeNumber = next,
-                Code = LabCode.Recipe(baseGlaze.ParticipantCode, baseGlaze.BaseNumber, next),
-                AdditionsJson = JsonSerializer.Serialize(additionRows, Json),
-                RecipeJson = JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = Combine(baseRows, additionRows) }, Json)
-            };
-            db.Recipes.Add(entity);
-            try { await db.SaveChangesAsync(cancellationToken); return entity; }
+                var additionRows = Normalize(v.Additions ?? []);
+                var number = first + i;
+                return new Recipe
+                {
+                    Id = Guid.CreateVersion7(),
+                    Name = v.Name.Trim(),
+                    Description = v.Description?.Trim() ?? string.Empty,
+                    SourceType = RecipeSourceType.Manual,
+                    OwnerUserId = ownerUserId,
+                    BaseGlazeId = baseGlaze.Id,
+                    RecipeNumber = number,
+                    Code = LabCode.Recipe(baseGlaze.ParticipantCode, baseGlaze.BaseNumber, number),
+                    AdditionsJson = JsonSerializer.Serialize(additionRows, Json),
+                    RecipeJson = JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = Combine(baseRows, additionRows) }, Json)
+                };
+            }).ToList();
+            db.Recipes.AddRange(entities);
+            try { await db.SaveChangesAsync(cancellationToken); return entities; }
             catch (DbUpdateException ex) when (IsUniqueViolation(ex) && attempt < 3)
             {
-                db.Entry(entity).State = EntityState.Detached;
+                foreach (var e in entities) db.Entry(e).State = EntityState.Detached; // another request took these numbers; take the next ones
             }
         }
     }

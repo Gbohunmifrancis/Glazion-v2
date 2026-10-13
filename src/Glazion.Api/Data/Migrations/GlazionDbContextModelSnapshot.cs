@@ -132,12 +132,19 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(8)
                         .HasColumnType("character varying(8)");
 
+                    b.Property<Guid?>("PromotedFromRecipeId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("Id");
 
                     b.HasIndex("Code")
                         .IsUnique();
 
                     b.HasIndex("DerivedFromBaseId");
+
+                    b.HasIndex("PromotedFromRecipeId")
+                        .IsUnique()
+                        .HasFilter("\"PromotedFromRecipeId\" IS NOT NULL");
 
                     b.HasIndex("OwnerUserId", "BaseNumber")
                         .IsUnique();
@@ -357,6 +364,10 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("ClayBody")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<Guid>("ConcurrencyStamp")
                         .IsConcurrencyToken()
                         .HasColumnType("uuid");
@@ -559,6 +570,10 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<string>("ClayBody")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<decimal?>("ConeMax")
                         .HasPrecision(6, 2)
                         .HasColumnType("numeric(6,2)");
@@ -741,6 +756,53 @@ namespace Glazion.Api.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("IndexRecords", "glazion");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.MaterialOverride", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("Loi")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("MaterialId")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<string>("OxideAnalysisJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("MaterialId")
+                        .IsUnique();
+
+                    b.ToTable("MaterialOverrides", "glazion");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.ProcessingJob", b =>
@@ -1130,6 +1192,10 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid>("CaptureCodeId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("ClayBody")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<DateTimeOffset?>("CompletedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1267,9 +1333,16 @@ namespace Glazion.Api.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Glazion.Api.Domain.Recipe", "PromotedFromRecipe")
+                        .WithMany()
+                        .HasForeignKey("PromotedFromRecipeId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.Navigation("DerivedFromBase");
 
                     b.Navigation("OwnerUser");
+
+                    b.Navigation("PromotedFromRecipe");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.CaptureCode", b =>
