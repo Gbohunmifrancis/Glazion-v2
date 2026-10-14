@@ -202,13 +202,21 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return Created($"/api/v2/admin/base-glazes/{entity.Code}", await Views.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
     }
 
+    /// <summary>
+    /// The register, by participant then base number. A plain array (first 500) unless cursor or pageSize is sent,
+    /// which returns PagedResult; the admin app still reads the array.
+    /// </summary>
     [HttpGet("base-glazes")]
-    public async Task<ActionResult<IReadOnlyList<BaseGlazeResponse>>> BaseGlazes([FromQuery] string? participantCode, CancellationToken cancellationToken)
+    [ProducesResponseType<IReadOnlyList<BaseGlazeResponse>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> BaseGlazes([FromQuery] string? participantCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var query = db.BaseGlazes.AsNoTracking().AsQueryable();
         if (!string.IsNullOrWhiteSpace(participantCode)) query = query.Where(x => x.ParticipantCode == LabCode.NormalizeParticipant(participantCode));
-        var ids = await query.OrderBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).Select(x => x.Id).Take(500).ToListAsync(cancellationToken);
-        return Ok(await Views.BasesAsync(db, ids, cancellationToken));
+        var ordered = query.OrderBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).ThenBy(x => x.Id);
+        if (Paging.Requested(cursor, pageSize))
+            return Ok(await Paging.PageAsync(ordered.Select(x => x.Id), cursor, pageSize, ids => Views.BasesAsync(db, ids, cancellationToken), cancellationToken));
+        var all = await ordered.Select(x => x.Id).Take(500).ToListAsync(cancellationToken);
+        return Ok(await Views.BasesAsync(db, all, cancellationToken));
     }
 
     [HttpGet("base-glazes/{code}")]
@@ -351,12 +359,16 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return NoContent();
     }
 
+    /// <summary>Recipes on the code, by name. A plain array unless cursor or pageSize is sent, which returns PagedResult.</summary>
     [HttpGet("capture-codes/{codeId:guid}/recipes")]
-    public async Task<ActionResult<IReadOnlyList<RecipeDto>>> CodeRecipes(Guid codeId, CancellationToken cancellationToken)
+    [ProducesResponseType<IReadOnlyList<RecipeDto>>(StatusCodes.Status200OK)]
+    public async Task<IActionResult> CodeRecipes(Guid codeId, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         if (!await db.CaptureCodes.AnyAsync(x => x.Id == codeId, cancellationToken)) throw ApiProblems.NotFound("Capture code");
-        var recipes = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => x.Codes.Any(c => c.CaptureCodeId == codeId)).OrderBy(x => x.Name).ToListAsync(cancellationToken);
-        return Ok(recipes.Select(Views.Recipe).ToList());
+        var ordered = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => x.Codes.Any(c => c.CaptureCodeId == codeId)).OrderBy(x => x.Name).ThenBy(x => x.Id);
+        if (Paging.Requested(cursor, pageSize))
+            return Ok(await Paging.PageAsync(ordered, cursor, pageSize, rows => Task.FromResult<IReadOnlyList<RecipeDto>>(rows.Select(Views.Recipe).ToList()), cancellationToken));
+        return Ok((await ordered.ToListAsync(cancellationToken)).Select(Views.Recipe).ToList());
     }
 
     [HttpDelete("capture-codes/{codeId:guid}/recipes/{recipeId:guid}")]

@@ -17,13 +17,13 @@ public sealed class AdminMaterialsController(MaterialCatalog catalog) : Controll
 {
     /// <summary>Every administrator override, with the materials version calculations now use.</summary>
     [HttpGet("overrides")]
-    public async Task<ActionResult<IReadOnlyList<MaterialOverrideResponse>>> Overrides(CancellationToken cancellationToken) =>
-        Ok(await catalog.ListAsync(cancellationToken));
+    public async Task<PagedResult<MaterialOverrideResponse>> Overrides([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken) =>
+        Paging.Page(await catalog.ListAsync(cancellationToken), cursor, pageSize);
 
     /// <summary>materials.json entries sharing one id; conflicting groups first. Settle one with PUT on its id.</summary>
     [HttpGet("duplicates")]
-    public async Task<ActionResult<IReadOnlyList<MaterialDuplicateGroup>>> Duplicates(CancellationToken cancellationToken) =>
-        Ok(await catalog.DuplicatesAsync(cancellationToken));
+    public async Task<PagedResult<MaterialDuplicateGroup>> Duplicates([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken) =>
+        Paging.Page(await catalog.DuplicatesAsync(cancellationToken), cursor, pageSize);
 
     /// <summary>
     /// Sets the analysis of one material id: corrects a materials.json material (all its duplicate entries) or adds a

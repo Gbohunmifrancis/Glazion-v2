@@ -44,13 +44,13 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
     }
 
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyCollection<ImportBatchResponse>>> List(CancellationToken cancellationToken)
-    {
-        var batches = await db.ImportBatches.AsNoTracking().OrderByDescending(x => x.CreatedAt).Take(100).ToListAsync(cancellationToken);
-        var result = new List<ImportBatchResponse>(batches.Count);
-        foreach (var batch in batches) result.Add(await ToResponseAsync(batch, cancellationToken));
-        return Ok(result);
-    }
+    public Task<PagedResult<ImportBatchResponse>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken) =>
+        Paging.PageAsync(db.ImportBatches.AsNoTracking().OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async batches =>
+        {
+            var result = new List<ImportBatchResponse>(batches.Count);
+            foreach (var batch in batches) result.Add(await ToResponseAsync(batch, cancellationToken));
+            return (IReadOnlyList<ImportBatchResponse>)result;
+        }, cancellationToken);
 
     /// <summary>The import report: counts by record state and chemistry outcome.</summary>
     [HttpGet("{batchId:guid}")]
@@ -60,15 +60,14 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
         return batch is null ? NotFound() : Ok(await ToResponseAsync(batch, cancellationToken));
     }
 
+    /// <summary>Records by external id, up to 500 per page.</summary>
     [HttpGet("{batchId:guid}/records")]
-    public async Task<ActionResult<IReadOnlyCollection<ImportRecordResponse>>> Records(Guid batchId, [FromQuery] ImportRecordStatus? status, [FromQuery] string? after, [FromQuery] int limit = 200, CancellationToken cancellationToken = default)
+    public Task<PagedResult<ImportRecordResponse>> Records(Guid batchId, [FromQuery] ImportRecordStatus? status, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
-        limit = Math.Clamp(limit, 1, 500);
         var query = db.ImportRecords.AsNoTracking().Include(x => x.ImageAsset).Where(x => x.BatchId == batchId);
         if (status is not null) query = query.Where(x => x.Status == status);
-        if (!string.IsNullOrEmpty(after)) query = query.Where(x => string.Compare(x.ExternalRecordId, after) > 0);
-        var records = await query.OrderBy(x => x.ExternalRecordId).Take(limit).ToListAsync(cancellationToken);
-        return Ok(records.Select(ToRecordResponse).ToList());
+        return Paging.PageAsync(query.OrderBy(x => x.ExternalRecordId).ThenBy(x => x.Id), cursor, pageSize,
+            rows => Task.FromResult<IReadOnlyList<ImportRecordResponse>>(rows.Select(ToRecordResponse).ToList()), cancellationToken, maxPageSize: 500);
     }
 
     [HttpPost("{batchId:guid}/close")]
@@ -329,18 +328,20 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         return Ok(await ImageAssetMapper.ToResponseAsync(asset, storage, cancellationToken));
     }
 
+    /// <summary>Newest first, up to 200 per page.</summary>
     [HttpGet]
-    public async Task<ActionResult<IReadOnlyCollection<ImageAssetResponse>>> List([FromQuery] ApprovalStatus? approval, [FromQuery] QualityStatus? quality, [FromQuery] ChemistryStatus? chemistry, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
+    public Task<PagedResult<ImageAssetResponse>> List([FromQuery] ApprovalStatus? approval, [FromQuery] QualityStatus? quality, [FromQuery] ChemistryStatus? chemistry, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
-        limit = Math.Clamp(limit, 1, 200);
         var query = db.ImageAssets.AsNoTracking().Include(x => x.ImportRecord).Include(x => x.CalculationResult).Include(x => x.Recipes).ThenInclude(x => x.Recipe).AsQueryable();
         if (approval is not null) query = query.Where(x => x.ApprovalStatus == approval);
         if (quality is not null) query = query.Where(x => x.QualityStatus == quality);
         if (chemistry is not null) query = query.Where(x => x.ChemistryStatus == chemistry);
-        var assets = await query.OrderByDescending(x => x.CreatedAt).Take(limit).ToListAsync(cancellationToken);
-        var result = new List<ImageAssetResponse>(assets.Count);
-        foreach (var asset in assets) result.Add(await ImageAssetMapper.ToResponseAsync(asset, storage, cancellationToken));
-        return Ok(result);
+        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async assets =>
+        {
+            var result = new List<ImageAssetResponse>(assets.Count);
+            foreach (var asset in assets) result.Add(await ImageAssetMapper.ToResponseAsync(asset, storage, cancellationToken));
+            return (IReadOnlyList<ImageAssetResponse>)result;
+        }, cancellationToken, maxPageSize: 200);
     }
 }
 

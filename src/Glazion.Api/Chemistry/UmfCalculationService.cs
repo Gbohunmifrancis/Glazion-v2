@@ -24,14 +24,19 @@ public sealed record UmfCalculateResponse(
     IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand, string? ClayBodyNote);
 
 /// <summary>
-/// Same shape as Material in the client's types.ts (normaliseMaterials), plus hasAnalysis and source ("file",
-/// "override" when an administrator corrected it, "custom" when an administrator added it).
+/// Same shape as Material in the client's types.ts (normaliseMaterials), plus, for the dropdown: hasAnalysis; source
+/// ("file", "override" when an administrator corrected it, "custom" when an administrator added it); category;
+/// common (on the studio short list); aliases (other names it goes by); matchedAlias (the alias the search text
+/// matched, so "EPK" can show "EP Kaolin (EPK)").
 /// </summary>
 public sealed record MaterialSummary(
     string Id, string Name, string Type,
     [property: System.Text.Json.Serialization.JsonPropertyName("loi_pct")] double LoiPct,
-    JsonElement OxideAnalysis, bool HasAnalysis, string Source = MaterialSources.File);
-public sealed record MaterialListResponse(string MaterialsVersion, int Total, IReadOnlyList<MaterialSummary> Items);
+    JsonElement OxideAnalysis, bool HasAnalysis, string Source = MaterialSources.File,
+    string Category = "other", bool Common = false, IReadOnlyList<string>? Aliases = null, string? MatchedAlias = null);
+/// <summary>categories lists every category key with its label, for filter chips and group headings.</summary>
+/// <summary>nextCursor fetches the following page (null on the last one); offset/limit paging still works.</summary>
+public sealed record MaterialListResponse(string MaterialsVersion, int Total, IReadOnlyList<MaterialSummary> Items, IReadOnlyList<MaterialCategory>? Categories = null, string? NextCursor = null);
 
 public sealed record RowResolution(int Position, string? RawName, string Status, string? MaterialId, string? MaterialName, IReadOnlyList<string> Suggestions);
 
@@ -70,25 +75,34 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
             result is null ? null : GlazeChemistry.ClayBodyNote(result.Chem.Cte));
     }
 
-    public MaterialListResponse ListMaterials(string? query, int limit, int offset)
+    /// <summary>
+    /// The dropdown's list (MaterialSearch): ranked by name and alias when q is given, one entry per material,
+    /// optionally narrowed to a category, the common studio list, or materials with an analysis.
+    /// </summary>
+    public MaterialListResponse ListMaterials(string? query, int limit, int offset, string? category = null, bool common = false, bool withAnalysis = false)
     {
         var data = RequireData();
+        var curation = provider.Curation;
         limit = Math.Clamp(limit, 1, 500);
         offset = Math.Max(0, offset);
-        var q = query?.Trim().ToLowerInvariant();
-        // One entry per id, the one the calculator uses, so a dropdown never offers two "Stain (yellow)" lines.
-        var distinct = data.Materials.Where(m => ReferenceEquals(data.MaterialsById[m.Id], m));
-        var matches = (string.IsNullOrEmpty(q) ? distinct : distinct.Where(m => m.Name.ToLowerInvariant().Contains(q, StringComparison.Ordinal))).ToList();
-        var items = matches.Skip(offset).Take(limit).Select(m => new MaterialSummary(m.Id, m.Name, "raw", m.Loi ?? 0,
-            JsonSerializer.SerializeToElement(m.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), m.OxideAnalysis.Count > 0, data.SourceOf(m.Id))).ToList();
-        return new MaterialListResponse(data.MaterialsVersion, matches.Count, items);
+        var categoryKey = string.IsNullOrWhiteSpace(category) ? null : category.Trim().ToLowerInvariant();
+        if (categoryKey is not null && curation.Categories.All(c => c.Key != categoryKey))
+            throw Validation("category", $"Unknown category. Use one of {string.Join(", ", curation.Categories.Select(c => c.Key))}.");
+        if (query is { Length: > 100 }) throw Validation("q", "Search text must be at most 100 characters.");
+
+        var hits = MaterialSearch.Search(data, curation, new MaterialQuery(query, categoryKey, common, withAnalysis));
+        var items = hits.Skip(offset).Take(limit).Select(h => new MaterialSummary(h.Material.Id, h.Material.Name, "raw", h.Material.Loi ?? 0,
+            JsonSerializer.SerializeToElement(h.Material.OxideAnalysis.ToDictionary(x => x.Key, x => x.Value)), h.Material.OxideAnalysis.Count > 0,
+            data.SourceOf(h.Material.Id), h.Category, h.Common, h.Aliases, h.MatchedAlias)).ToList();
+        var next = offset + items.Count < hits.Count ? Paging.Encode(offset + items.Count) : null;
+        return new MaterialListResponse(data.MaterialsVersion, hits.Count, items, curation.Categories, next);
     }
 
     /// <summary>
     /// Strict resolution for anything that will be stored or searched: each row must name a material in the list
     /// and carry a finite amount. The stateless calculator skips such rows, as the client does; this refuses them.
     /// </summary>
-    public static IReadOnlyList<RowResolution> Resolve(ChemistryData data, IReadOnlyList<RecipeRowInput> rows)
+    public static IReadOnlyList<RowResolution> Resolve(ChemistryData data, IReadOnlyList<RecipeRowInput> rows, MaterialCuration? curation = null)
     {
         var result = new List<RowResolution>(rows.Count);
         for (var i = 0; i < rows.Count; i++)
@@ -103,15 +117,23 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
                 var used = data.MaterialsById[material.Id];
                 result.Add(new RowResolution(i + 1, row.Material, "resolved", used.Id, used.Name, []));
             }
-            else if (material is null) result.Add(new RowResolution(i + 1, row.Material, "unresolved", null, null, Suggest(data, row.Material)));
+            else if (material is null) result.Add(new RowResolution(i + 1, row.Material, "unresolved", null, null, Suggest(data, row.Material, curation: curation)));
             else result.Add(new RowResolution(i + 1, row.Material, "invalid_amount", material.Id, material.Name, []));
         }
         return result;
     }
 
-    public static IReadOnlyList<string> Suggest(ChemistryData data, string? rawName, int max = 5)
+    /// <summary>Near names for an unresolved row. A known alias ("EPK", "Whiting") puts its material first.</summary>
+    public static IReadOnlyList<string> Suggest(ChemistryData data, string? rawName, int max = 5, MaterialCuration? curation = null)
     {
         if (string.IsNullOrWhiteSpace(rawName)) return [];
+        if (curation is not null && curation.AliasToId.TryGetValue(MaterialSearch.Normalize(rawName), out var aliasId) && data.MaterialsById.TryGetValue(aliasId, out var aliased))
+            return new[] { aliased.Name }.Concat(SuggestByName(data, rawName, max)).Distinct(StringComparer.Ordinal).Take(max).ToList();
+        return SuggestByName(data, rawName, max);
+    }
+
+    private static IReadOnlyList<string> SuggestByName(ChemistryData data, string rawName, int max)
+    {
         var q = rawName.Trim().ToLowerInvariant();
         var tokens = q.Split([' ', '-', '_', '.', ',', '(', ')'], StringSplitOptions.RemoveEmptyEntries).Where(t => t.Length >= 3).ToArray();
         return data.Materials
@@ -129,7 +151,7 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
             throw new ApiProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not yours to calculate.");
         var data = RequireData();
         var rows = RowsFromRecipe(recipe);
-        var resolutions = Resolve(data, rows);
+        var resolutions = Resolve(data, rows, provider.Curation);
         if (resolutions.Any(r => r.Status != "resolved"))
             throw new ApiProblemException(422, "materials_unresolved", "Materials could not be resolved",
                 "Every row must name a material in the materials list and carry an amount before the recipe's chemistry is stored.",

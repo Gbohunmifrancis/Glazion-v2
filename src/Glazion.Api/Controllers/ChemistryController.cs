@@ -29,10 +29,22 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
         catch (ApiProblemException ex) { return ApiProblems.ToResult(HttpContext, ex); }
     }
 
+    /// <summary>
+    /// The materials dropdown. q searches names and aliases (ranked, one typo allowed); category, common=true and
+    /// withAnalysis=true narrow the list. With no q, common=true returns the studio short list grouped by category.
+    /// Pages with cursor/pageSize (follow nextCursor) or offset/limit; at most 500 per page.
+    /// </summary>
     [HttpGet("materials")]
-    public ActionResult<MaterialListResponse> Materials([FromQuery] string? q, [FromQuery] int limit = 50, [FromQuery] int offset = 0)
+    public ActionResult<MaterialListResponse> Materials([FromQuery] string? q, [FromQuery] int limit = 50, [FromQuery] int offset = 0,
+        [FromQuery] string? category = null, [FromQuery] bool common = false, [FromQuery] bool withAnalysis = false,
+        [FromQuery] string? cursor = null, [FromQuery] int? pageSize = null)
     {
-        try { return Ok(umf.ListMaterials(q, limit, offset)); }
+        try
+        {
+            if (!string.IsNullOrWhiteSpace(cursor)) offset = Paging.Decode(cursor);
+            if (pageSize is { } size) limit = size;
+            return Ok(umf.ListMaterials(q, limit, offset, category, common, withAnalysis));
+        }
         catch (ApiProblemException ex) { return ApiProblems.ToResult(HttpContext, ex); }
     }
 

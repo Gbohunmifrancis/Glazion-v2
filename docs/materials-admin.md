@@ -21,6 +21,39 @@ after every change. The file itself is never edited.
 
 The id is the name's slug, so `CP#7 Ball Clay` and `CP-7 Ball Clay` are the same material (`cp-7-ball-clay`).
 
+### Search, categories and the common list
+
+```text
+GET /api/v2/materials?q=epk                  ranked search over names and aliases
+GET /api/v2/materials?common=true&limit=200  the studio short list, grouped by category
+GET /api/v2/materials?category=frit&q=31     narrowed to one category
+GET /api/v2/materials?withAnalysis=true      hides materials with no oxide analysis
+GET /api/v2/materials?pageSize=100&cursor=…  pages; follow nextCursor (offset/limit also work), max 500
+```
+
+- **Ranking:** exact name, then prefix, then any word starting with the text, then contains. Common
+  materials and materials with an analysis rank higher. One typo per word of four letters or more is forgiven
+  ("nephaline" finds Nepheline Syenite).
+- **Aliases** come from `ChemistryData/material-catalog.json`. These are the names potters type:
+  - EPK → EP Kaolin
+  - Whiting → Calcium Carbonate
+  - RIO → Iron Oxide Red
+  - 3134 → Ferro Frit 3134
+  - Shell Pink → Stain 6000
+
+  When only an alias matched, the item carries `matchedAlias` (for example "EPK"). An unresolved alias in a stored
+  recipe is suggested back as the real name.
+- **New fields on each item:**
+  - `category`: silica, clay, feldspar, flux, frit, opacifier, colorant, stain, ash, additive or other
+  - `common`
+  - `aliases`
+
+  The response lists `categories` with their labels.
+- The calculator never reads the catalog, so results still match the apps exactly. A test checks that every
+  catalog name exists in `materials.json`.
+
+The common list (74 materials) is in `material-catalog.json`. Edit that file to change it.
+
 ## Admin routes (role Admin)
 
 ```text
