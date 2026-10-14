@@ -68,19 +68,40 @@ Every result names the data and code that produced it (UMF-03).
 ## 3. Endpoints
 
 ```text
-POST /api/v2/umf/calculate                 { rows: [{ material, amount }], cone? }   stateless, nothing stored
-GET  /api/v2/umf/limits?cone=6             target ranges ("06" or -6 both mean cone 06)
+POST /api/v2/umf/calculate                 { rows: [{ materialId | material, amount }], cone? }   stateless, nothing stored
+GET  /api/v2/glaze-limits?cone=6           target ranges ("06" or -6 both mean cone 06); also /umf/limits
 GET  /api/v2/materials?q=&limit=&offset=   the materials list with analyses
 POST /api/v2/recipes/{recipeId}/calculate  calculate a stored recipe and keep the snapshot
 POST /api/v2/recipes/by-code/{code}/calculate   same, by lab code (A03-B2-009)
 ```
 
-`POST /umf/calculate` returns `versions`, `cone`, `result` (`{ chem, lines }` or `null`, exactly as
-`calculateRecipe`), `skippedRows`, `limits`, `suggestions`, `displayGroups`, `cteBand`, and `clayBodyNote`.
+### The calculate contract (agreed with the frontend, 2026-10-14)
+
+`POST /umf/calculate` follows the frontend's handoff (`glazion-umf-handoff/API.md`, Realdiamond/glazion
+`c28ff2d`) field for field:
+
+```text
+{ materialsVersion, skippedRows: [{ index, reason, material }], result: null | {
+    lines, moles, molePct, analysisPct, umf, fluxSum, warnings, ratios, cte, suggestions, clayBodyNote } }
+```
+
+- **Rows.** A row is `{ materialId, amount }` from the dropdown, or `{ material, amount }` by name for older
+  recipes. `materialId` wins when both are given. It resolves to the name of the entry the calculator uses for
+  that id, then takes the same name lookup (case and surrounding spaces ignored, first match in file order, no
+  aliases). `amount` is a number or the typed text (JavaScript `parseFloat`: `"40g"` is 40).
+- **`result`** is `null` when nothing can be calculated (still a 200).
+  - `suggestions` are empty without a cone, or for a cone with no target ranges. Only 06, 6, 9 and 10 have them.
+- **`skippedRows`** lists each left-out row by its index in the request. Reasons, in the apps' wording:
+  `no material`, `no amount`, `unknown material`, `amount is not a number`.
+- **`materialsVersion`** is the value stored with snapshots: `materials-sha256:` plus the first 12 hex digits
+  of the file's SHA-256, with `+overrides-sha256:…` appended when administrators have corrected materials.
+  The handoff shows the bare hash. Treat it as an opaque string.
+- **Additive fields:** `cone` (normalised), `limits` (that cone's target ranges, which the apps draw next to
+  the UMF), `displayGroups`, `cteBand` and `versions`.
+- **Errors:** 400 problem details when `rows` is not an array, and 401 when not signed in.
+
 `GET /materials` returns items in the client's `Material` shape: `{ id, name, type: "raw", loi_pct, oxideAnalysis }`,
-plus `hasAnalysis`.
-`skippedRows` (index, material, reason) is additive: the client skips the same rows silently, and
-this makes the skips visible without changing the numbers.
+plus `hasAnalysis` and the dropdown fields (see `materials-admin.md`).
 
 ### Storing chemistry is stricter than calculating it
 
@@ -119,6 +140,28 @@ copies; `oxides.json` holds the 31 weights from the `OXIDES` export of `oxides.t
 `ClientFixtureParityTests` performs the same checks as `test/chemistry.test.ts`: identical oxide sets in every
 map and values to 1e-10, `fluxSum` and `cte` to 1e-10, identical warning lists, ratio presence and values,
 2,830 materials, and 40 fixtures. It passes.
+
+**Golden cases.** `GoldenUmfTests` runs the frontend's 1,072 golden recipes
+(`tests/Glazion.Api.Tests/ChemistryData/golden-cases.json`) through `POST /umf/calculate`'s service. They cover:
+
+| Group | Recipes |
+|-------|--------:|
+| Base glazes | 24 |
+| Base + colourant variations | 672 |
+| Random recipes | 300 |
+| Edge cases | 76 |
+
+It serialises each response as the API does and compares it the way their `golden/verify.mjs` does:
+- numbers within 1e-9 relative;
+- lists in order;
+- oxide maps with the same oxides.
+
+All 1,072 match. Their `verify.mjs` run over HTTP against this API also reports
+`1072 of 1072 cases match`. Run golden cases with no material overrides in place, because an override changes
+the numbers for recipes that use that material.
+
+`materials.json` and `glaze-limits.json` must stay byte-identical to the apps' files, since `materialsVersion` is
+a hash of the bytes. `.gitattributes` pins `ChemistryData/**` to LF, so a Windows checkout cannot change them.
 
 When the client changes its data, re-sync and re-run:
 

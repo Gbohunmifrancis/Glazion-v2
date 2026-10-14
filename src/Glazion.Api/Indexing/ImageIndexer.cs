@@ -65,7 +65,7 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
                 }
             }
             await db.SaveChangesAsync(cancellationToken);
-            logger.LogInformation("Image {ImageId} indexed at source version {SourceVersion} ({Modalities})", imageId, asset.SourceVersion, string.Join(",", live.Select(x => x.Modality)));
+            logger.LogDebug("Image {ImageId} indexed at source version {SourceVersion} ({Modalities})", imageId, asset.SourceVersion, string.Join(",", live.Select(x => x.Modality)));
             await MarkUploadIndexedAsync(asset, cancellationToken);
             return JobResult.Succeeded;
         }

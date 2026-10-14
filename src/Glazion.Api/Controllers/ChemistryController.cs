@@ -22,7 +22,9 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
         catch (ApiProblemException ex) { return ApiProblems.ToResult(HttpContext, ex); }
     }
 
+    /// <summary>Target UMF ranges (glaze-limits.json) for a cone, or every range without one. Only cones 06, 6, 9 and 10 have ranges.</summary>
     [HttpGet("umf/limits")]
+    [HttpGet("glaze-limits")]
     public ActionResult<IReadOnlyList<GlazeLimit>> Limits([FromQuery] string? cone)
     {
         try { return Ok(GlazeChemistry.LimitsForCone(umf.RequireData(), cone)); }

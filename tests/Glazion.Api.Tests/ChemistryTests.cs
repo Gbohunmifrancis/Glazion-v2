@@ -114,7 +114,7 @@ public sealed class GlazeChemistryTests
         ], Data, skipped)!;
         Assert.Equal(["silica", "zinc-oxide"], r.Lines.Select(l => l.MaterialId));
         Assert.Equal(12 / 15.5 * 100, r.Lines[0].PartsPct, 12);
-        Assert.Equal(["material_not_found", "empty_amount", "no_material", "invalid_amount"], skipped.Select(s => s.Reason));
+        Assert.Equal(["unknown material", "no amount", "no material", "amount is not a number"], skipped.Select(s => s.Reason));
     }
 
     [Fact]
@@ -330,11 +330,14 @@ public sealed class UmfCalculationServiceTests
         using var db = NewDb();
         var response = Service(db).Calculate(new UmfCalculateRequest([.. TestChemistry.Leach, TestChemistry.Row("Rutile", 2)], "6"));
         Assert.Equal("glazion-umf-v1", response.Versions.CalculationProfile);
-        Assert.Equal(3.923, response.Result!.Chem.Umf["SiO2"], 3);    // Rutile is skipped exactly as the client skips it…
-        Assert.Equal("material_not_found", Assert.Single(response.SkippedRows).Reason); // …but the skip is reported
+        Assert.Equal(3.923, response.Result!.Umf["SiO2"], 3);         // Rutile is skipped exactly as the client skips it…
+        var skip = Assert.Single(response.SkippedRows);                // …but the skip is reported, by request index
+        Assert.Equal((4, "unknown material"), (skip.Index, skip.Reason));
         Assert.Equal(3, response.Limits.Count);
-        Assert.NotEmpty(response.Suggestions);
+        Assert.NotEmpty(response.Result.Suggestions);
+        Assert.StartsWith("Low CTE", response.Result.ClayBodyNote);
         Assert.Equal("low", response.CteBand);
+        Assert.Equal(response.Versions.MaterialsVersion, response.MaterialsVersion);
     }
 
     [Fact]

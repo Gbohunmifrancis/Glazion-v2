@@ -389,4 +389,28 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Equal("raw_recipe", run.QueryType);
         Assert.Contains("glazion-chemistry-1.0.0", run.QuerySnapshotJson);
     }
+
+    [Fact]
+    public async Task Raw_recipe_rows_can_name_materials_by_dropdown_id()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var data = TestChemistry.Data();
+        string Id(string name) => data.Materials.First(m => m.Name == name).Id;
+        var leach = GlazeChemistry.CalculateRecipe(TestChemistry.Leach, data)!.Chem.Umf;
+        var image = await f.AddImageAsync(JsonSerializer.Serialize(leach));
+        RecipeImageSearchRequest Search(IReadOnlyList<RawMaterialInput> rows) =>
+            new(new SearchQueryInput("raw_recipe", null, null, null, null, null, null, "Leach 4321", rows), new SearchFiringInput(6, 6, "oxidation", false), null, 12, false);
+
+        var byName = await f.Service().SearchAsync(Search([new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 20, "%"), new("Kaolin", 10, "%")]), f.AsUser, null, CancellationToken.None);
+        // The id wins over the name: the misspelt name on the third row is ignored.
+        var byId = await f.Service().SearchAsync(Search([new(null, 40, "%", Id("Custer Feldspar")), new(null, 30, "%", Id("Silica")), new("Wrong Name", 20, "%", Id("Vapenec Whiting")), new(null, 10, "%", Id("Kaolin"))]), f.AsUser, null, CancellationToken.None);
+        Assert.Equal(byName.Query.InputHash, byId.Query.InputHash);   // same UMF, so the same search
+        Assert.Equal(image.Id, byId.Items[0].ImageId);
+        Assert.Equal(1.0, byId.Items[0].ScoreBreakdown.ChemistrySimilarity!.Value, 6);
+
+        var unknown = await Assert.ThrowsAsync<ApiProblemException>(() => f.Service().SearchAsync(Search([new(null, 40, "%", "no-such-material"), new(null, 30, "%", Id("Silica"))]), f.AsUser, null, CancellationToken.None));
+        Assert.Equal(("materials_unresolved", 422), (unknown.Code, unknown.Status));
+        var resolutions = (IReadOnlyList<RowResolution>)unknown.Extensions["resolutions"]!;
+        Assert.Equal([("unresolved", "no-such-material"), ("resolved", Id("Silica"))], resolutions.Select(r => (r.Status, r.RawName)));
+    }
 }

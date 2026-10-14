@@ -298,7 +298,7 @@ public sealed class RecipeImageSearchService(
 
             if (!chemistry.TryGet(out var data, out var dataError))
                 throw new ApiProblemException(503, "chemistry_data_unavailable", "UMF calculator unavailable", dataError ?? "Chemistry data is not loaded.");
-            var rows = materials.Select(m => new RecipeRowInput(m.RawName, m.Amount is { } a ? JsonSerializer.SerializeToElement(a) : null)).ToList();
+            var rows = materials.Select(m => new RecipeRowInput(m.RawName, m.Amount is { } a ? JsonSerializer.SerializeToElement(a) : null, string.IsNullOrWhiteSpace(m.MaterialId) ? null : m.MaterialId.Trim())).ToList();
             var resolutions = UmfCalculationService.Resolve(data, rows, chemistry.Curation);
             if (resolutions.Any(r => r.Status != "resolved"))
                 throw new ApiProblemException(422, "materials_unresolved", "Materials could not be resolved",

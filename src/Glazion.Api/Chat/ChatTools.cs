@@ -81,7 +81,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var result = umf.Calculate(new UmfCalculateRequest(rows, cone));
         if (result.Result is null)
             return Done("calculate_umf", new { error = "No row could be calculated.", skipped = result.SkippedRows }, $"Tried to calculate a {rows.Count}-material recipe, but no material was recognised", []);
-        var chem = result.Result.Chem;
+        var chem = result.Result;
         var outOfRange = result.Limits
             .Where(l => chem.Umf.TryGetValue(l.Oxide, out var v) ? v < l.MinUmf || v > l.MaxUmf : l.MinUmf > 0)
             .Select(l => new { l.Oxide, value = Round(chem.Umf.GetValueOrDefault(l.Oxide)), l.MinUmf, l.MaxUmf, l.Notes });
@@ -94,7 +94,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             warnings = chem.Warnings,
             outsideConeLimits = outOfRange,
             skippedRows = result.SkippedRows,
-            suggestions = result.Suggestions.Take(4).Select(s => new { s.Oxide, s.Direction, s.Target, materials = s.Materials.Select(m => m.Name) })
+            suggestions = result.Result.Suggestions.Take(4).Select(s => new { s.Oxide, s.Direction, s.Target, materials = s.Materials.Select(m => m.Name) })
         }, $"Calculated the UMF of a {rows.Count}-material recipe{(cone is null ? "" : $" at cone {cone}")}", []);
     }
 

@@ -18,10 +18,34 @@ public sealed record UmfVersions(string CalculationProfile, string CalculationVe
 public sealed record OxideValue(string Oxide, double Value);
 public sealed record DisplayGroupResponse(string Key, string Label, IReadOnlyList<OxideValue> Oxides);
 
+/// <summary>
+/// The result as the apps' calculateRecipe returns it (handoff API.md), field for field. Ratios that can't be worked
+/// out are left out of the JSON. Suggestions are empty without a cone, or for a cone that has no target ranges.
+/// </summary>
+public sealed record UmfResult(
+    IReadOnlyList<RecipeLine> Lines,
+    OrderedDictionary<string, double> Moles,
+    OrderedDictionary<string, double> MolePct,
+    OrderedDictionary<string, double> AnalysisPct,
+    OrderedDictionary<string, double> Umf,
+    double FluxSum,
+    IReadOnlyList<string> Warnings,
+    ChemRatios Ratios,
+    double Cte,
+    IReadOnlyList<GlazeChemistry.Suggestion> Suggestions,
+    string ClayBodyNote);
+
+/// <summary>index is the row's position in the request; material is additive (the name or id the row named).</summary>
+public sealed record UmfSkippedRow(int Index, string Reason, string? Material);
+
+/// <summary>
+/// POST /api/v2/umf/calculate, as agreed with the frontend (handoff API.md): materialsVersion, skippedRows and result
+/// (null when nothing could be calculated). Additive: the cone as normalised, that cone's target ranges, the UMF
+/// display groups, the CTE band, and the calculation versions.
+/// </summary>
 public sealed record UmfCalculateResponse(
-    UmfVersions Versions, string? Cone, RecipeResult? Result, IReadOnlyList<SkippedRow> SkippedRows,
-    IReadOnlyList<GlazeLimit> Limits, IReadOnlyList<GlazeChemistry.Suggestion> Suggestions,
-    IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand, string? ClayBodyNote);
+    string MaterialsVersion, IReadOnlyList<UmfSkippedRow> SkippedRows, UmfResult? Result,
+    string? Cone, IReadOnlyList<GlazeLimit> Limits, IReadOnlyList<DisplayGroupResponse> DisplayGroups, string? CteBand, UmfVersions Versions);
 
 /// <summary>
 /// Same shape as Material in the client's types.ts (normaliseMaterials), plus, for the dropdown: hasAnalysis; source
@@ -59,20 +83,25 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
 
     public static UmfVersions Versions(ChemistryData data) => new(GlazeChemistry.CalculationProfile, GlazeChemistry.CalculationVersion, data.OxidesVersion, data.MaterialsVersion, data.LimitsVersion);
 
+    /// <summary>Stateless calculation of a recipe that may not be saved: same rows in, same numbers out as the apps. No writes.</summary>
     public UmfCalculateResponse Calculate(UmfCalculateRequest request)
     {
         var data = RequireData();
         var rows = request.Rows ?? [];
         if (rows.Count > 200) throw Validation("rows", "At most 200 rows.");
         var skipped = new List<SkippedRow>();
-        var result = GlazeChemistry.CalculateRecipe(rows, data, skipped);
+        var calculated = GlazeChemistry.CalculateRecipe(rows, data, skipped);
         var cone = string.IsNullOrWhiteSpace(request.Cone) ? null : GlazeChemistry.NormaliseCone(request.Cone);
-        return new UmfCalculateResponse(Versions(data), cone, result, skipped,
+        UmfResult? result = null;
+        if (calculated is { Chem: var chem })
+            result = new UmfResult(calculated.Lines, chem.Moles, chem.MolePct, chem.AnalysisPct, chem.Umf, chem.FluxSum, chem.Warnings, chem.Ratios, chem.Cte,
+                cone is null ? [] : GlazeChemistry.SuggestOptimisations(data, calculated, cone), GlazeChemistry.ClayBodyNote(chem.Cte));
+        return new UmfCalculateResponse(data.MaterialsVersion, skipped.Select(s => new UmfSkippedRow(s.Index, s.Reason, s.Material)).ToList(), result,
+            cone,
             cone is null ? [] : GlazeChemistry.LimitsForCone(data, cone),
-            cone is null ? [] : GlazeChemistry.SuggestOptimisations(data, result, cone),
-            result is null ? [] : GlazeChemistry.DisplayGroups(result.Chem).Select(g => new DisplayGroupResponse(g.Key, g.Label, g.Oxides.Select(o => new OxideValue(o.Key, o.Value)).ToList())).ToList(),
-            result is null ? null : GlazeChemistry.CteBand(result.Chem.Cte),
-            result is null ? null : GlazeChemistry.ClayBodyNote(result.Chem.Cte));
+            calculated is null ? [] : GlazeChemistry.DisplayGroups(calculated.Chem).Select(g => new DisplayGroupResponse(g.Key, g.Label, g.Oxides.Select(o => new OxideValue(o.Key, o.Value)).ToList())).ToList(),
+            calculated is null ? null : GlazeChemistry.CteBand(calculated.Chem.Cte),
+            Versions(data));
     }
 
     /// <summary>
@@ -108,17 +137,21 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var material = string.IsNullOrWhiteSpace(row.Material) ? null : GlazeChemistry.FindByName(data, row.Material);
+            // A dropdown id resolves exactly as the calculator resolves it: to that entry's name, then the name lookup.
+            var byId = !string.IsNullOrEmpty(row.MaterialId);
+            var name = byId ? (data.MaterialsById.TryGetValue(row.MaterialId!, out var picked) ? picked.Name : null) : row.Material;
+            var raw = byId ? row.MaterialId : row.Material;
+            var material = string.IsNullOrWhiteSpace(name) ? null : GlazeChemistry.FindByName(data, name);
             var amountOk = row.Amount is { } a && a.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && double.IsFinite(GlazeChemistry.ParseFloat(a));
             if (material is not null && amountOk)
             {
                 // The arithmetic reads the analysis by id, where the later of two same-id entries wins. Report the
                 // entry actually used so a duplicate-name surprise is visible.
                 var used = data.MaterialsById[material.Id];
-                result.Add(new RowResolution(i + 1, row.Material, "resolved", used.Id, used.Name, []));
+                result.Add(new RowResolution(i + 1, raw, "resolved", used.Id, used.Name, []));
             }
-            else if (material is null) result.Add(new RowResolution(i + 1, row.Material, "unresolved", null, null, Suggest(data, row.Material, curation: curation)));
-            else result.Add(new RowResolution(i + 1, row.Material, "invalid_amount", material.Id, material.Name, []));
+            else if (material is null) result.Add(new RowResolution(i + 1, raw, "unresolved", null, null, Suggest(data, row.Material, curation: curation)));
+            else result.Add(new RowResolution(i + 1, raw, "invalid_amount", material.Id, material.Name, []));
         }
         return result;
     }
