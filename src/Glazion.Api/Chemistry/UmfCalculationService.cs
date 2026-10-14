@@ -137,17 +137,21 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            var material = string.IsNullOrWhiteSpace(row.Material) ? null : GlazeChemistry.FindByName(data, row.Material);
+            // A dropdown id resolves exactly as the calculator resolves it: to that entry's name, then the name lookup.
+            var byId = !string.IsNullOrEmpty(row.MaterialId);
+            var name = byId ? (data.MaterialsById.TryGetValue(row.MaterialId!, out var picked) ? picked.Name : null) : row.Material;
+            var raw = byId ? row.MaterialId : row.Material;
+            var material = string.IsNullOrWhiteSpace(name) ? null : GlazeChemistry.FindByName(data, name);
             var amountOk = row.Amount is { } a && a.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined) && double.IsFinite(GlazeChemistry.ParseFloat(a));
             if (material is not null && amountOk)
             {
                 // The arithmetic reads the analysis by id, where the later of two same-id entries wins. Report the
                 // entry actually used so a duplicate-name surprise is visible.
                 var used = data.MaterialsById[material.Id];
-                result.Add(new RowResolution(i + 1, row.Material, "resolved", used.Id, used.Name, []));
+                result.Add(new RowResolution(i + 1, raw, "resolved", used.Id, used.Name, []));
             }
-            else if (material is null) result.Add(new RowResolution(i + 1, row.Material, "unresolved", null, null, Suggest(data, row.Material, curation: curation)));
-            else result.Add(new RowResolution(i + 1, row.Material, "invalid_amount", material.Id, material.Name, []));
+            else if (material is null) result.Add(new RowResolution(i + 1, raw, "unresolved", null, null, Suggest(data, row.Material, curation: curation)));
+            else result.Add(new RowResolution(i + 1, raw, "invalid_amount", material.Id, material.Name, []));
         }
         return result;
     }

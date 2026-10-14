@@ -16,7 +16,8 @@ public sealed record SearchQueryInput(
     string? Name,
     IReadOnlyList<RawMaterialInput>? Materials);
 
-public sealed record RawMaterialInput(string? RawName, decimal? Amount, string? Unit);
+/// <summary>A recipe row. <c>materialId</c> (from the materials dropdown) wins over <c>rawName</c> when both are given.</summary>
+public sealed record RawMaterialInput(string? RawName, decimal? Amount, string? Unit, string? MaterialId = null);
 
 /// <summary>Strict = hard filter on cone overlap and atmosphere (plan §11.6). Otherwise firing only affects the score.</summary>
 public sealed record SearchFiringInput(decimal? ConeMin, decimal? ConeMax, string? Atmosphere, bool? Strict);
