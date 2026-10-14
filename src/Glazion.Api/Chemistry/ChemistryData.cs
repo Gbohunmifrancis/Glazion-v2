@@ -164,12 +164,24 @@ public sealed partial class ChemistryData
 public sealed class ChemistryDataProvider
 {
     private readonly Lazy<(ChemistryData? Data, string? Error)> _data;
+    private readonly Lazy<MaterialCuration> _curation;
     public string Directory { get; }
+    /// <summary>material-catalog.json (categories, common list, aliases) for the dropdown; empty when absent or unreadable.</summary>
+    public MaterialCuration Curation => _curation.Value;
 
     public ChemistryDataProvider(IOptions<ChemistryOptions> options, ILogger<ChemistryDataProvider> logger)
     {
         var dir = options.Value.DataDirectory;
         Directory = Path.IsPathRooted(dir) ? dir : Path.Combine(AppContext.BaseDirectory, dir);
+        _curation = new(() =>
+        {
+            try { return MaterialCuration.Load(Directory); }
+            catch (Exception ex) when (ex is JsonException or IOException)
+            {
+                logger.LogError(ex, "{File} in {Directory} could not be read; the materials list has no categories or aliases", MaterialCuration.FileName, Directory);
+                return MaterialCuration.Empty;
+            }
+        });
         _data = new(() =>
         {
             var missing = new[] { ChemistryData.OxidesFile, ChemistryData.MaterialsFile, ChemistryData.LimitsFile }.Where(f => !File.Exists(Path.Combine(Directory, f))).ToList();
@@ -193,7 +205,12 @@ public sealed class ChemistryDataProvider
         });
     }
 
-    public ChemistryDataProvider(ChemistryData data) { Directory = "inline"; _data = new(() => (data, null)); }
+    public ChemistryDataProvider(ChemistryData data, MaterialCuration? curation = null)
+    {
+        Directory = "inline";
+        _data = new(() => (data, null));
+        _curation = new(() => curation ?? MaterialCuration.Empty);
+    }
 
     private sealed record Merged(IReadOnlyList<MaterialOverlayEntry> Overlay, ChemistryData Data);
     private volatile IReadOnlyList<MaterialOverlayEntry> _overlay = [];

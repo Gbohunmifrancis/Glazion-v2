@@ -27,14 +27,26 @@ public static class Paging
     public const int DefaultPageSize = 25;
     public const int MaxPageSize = 100;
 
-    public static async Task<PagedResult<TOut>> PageAsync<T, TOut>(IQueryable<T> ordered, string? cursor, int? pageSize, Func<List<T>, Task<IReadOnlyList<TOut>>> map, CancellationToken cancellationToken)
+    /// <summary>True when the caller asked for a page (cursor or pageSize), for lists that page only on request.</summary>
+    public static bool Requested(string? cursor, int? pageSize) => !string.IsNullOrWhiteSpace(cursor) || pageSize is not null;
+
+    public static async Task<PagedResult<TOut>> PageAsync<T, TOut>(IQueryable<T> ordered, string? cursor, int? pageSize, Func<List<T>, Task<IReadOnlyList<TOut>>> map, CancellationToken cancellationToken, int maxPageSize = MaxPageSize)
     {
-        var size = Math.Clamp(pageSize ?? DefaultPageSize, 1, MaxPageSize);
+        var size = Math.Clamp(pageSize ?? Math.Min(DefaultPageSize, maxPageSize), 1, maxPageSize);
         var offset = Decode(cursor);
         var total = await ordered.CountAsync(cancellationToken);
         var rows = await ordered.Skip(offset).Take(size).ToListAsync(cancellationToken);
         var next = offset + rows.Count < total ? Encode(offset + rows.Count) : null;
         return new PagedResult<TOut>(await map(rows), total, next);
+    }
+
+    /// <summary>The same page shape over a list already in memory (materials, duplicates).</summary>
+    public static PagedResult<T> Page<T>(IReadOnlyList<T> all, string? cursor, int? pageSize, int maxPageSize = MaxPageSize)
+    {
+        var size = Math.Clamp(pageSize ?? Math.Min(DefaultPageSize, maxPageSize), 1, maxPageSize);
+        var offset = Decode(cursor);
+        var rows = all.Skip(offset).Take(size).ToList();
+        return new PagedResult<T>(rows, all.Count, offset + rows.Count < all.Count ? Encode(offset + rows.Count) : null);
     }
 
     public static string Encode(int offset) => Convert.ToBase64String(Encoding.UTF8.GetBytes($"o:{offset}")).TrimEnd('=').Replace('+', '-').Replace('/', '_');

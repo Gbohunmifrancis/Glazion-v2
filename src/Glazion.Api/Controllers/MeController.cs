@@ -38,25 +38,25 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     /// <summary>Recipes assigned to the caller through any usable capture code, plus the caller's own coded variations.</summary>
     [HttpGet("recipes")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<RecipeDto>>> Recipes(CancellationToken cancellationToken)
+    public Task<PagedResult<RecipeDto>> Recipes([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
         var now = DateTimeOffset.UtcNow;
         var assigned = db.CodeRecipes.Where(x => x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null && (x.CaptureCode.ExpiresAt == null || x.CaptureCode.ExpiresAt > now)).Select(x => x.RecipeId);
-        var recipes = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze)
-            .Where(x => x.IsActive && (assigned.Contains(x.Id) || x.OwnerUserId == userId)).OrderBy(x => x.Name).ToListAsync(cancellationToken);
-        return Ok(recipes.Select(Views.Recipe).ToList());
+        var ordered = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze)
+            .Where(x => x.IsActive && (assigned.Contains(x.Id) || x.OwnerUserId == userId)).OrderBy(x => x.Name).ThenBy(x => x.Id);
+        return Paging.PageAsync(ordered, cursor, pageSize, rows => Task.FromResult<IReadOnlyList<RecipeDto>>(rows.Select(Views.Recipe).ToList()), cancellationToken);
     }
 
     // ---- The caller's base-glaze register (docs/lab-code-naming.md) ----
 
     [HttpGet("base-glazes")]
     [Authorize]
-    public async Task<ActionResult<IReadOnlyList<BaseGlazeResponse>>> MyBases(CancellationToken cancellationToken)
+    public Task<PagedResult<BaseGlazeResponse>> MyBases([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var ids = await db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId).OrderBy(x => x.BaseNumber).Select(x => x.Id).ToListAsync(cancellationToken);
-        return Ok(await Views.BasesAsync(db, ids, cancellationToken));
+        var ordered = db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId).OrderBy(x => x.BaseNumber).Select(x => x.Id);
+        return Paging.PageAsync(ordered, cursor, pageSize, ids => Views.BasesAsync(db, ids, cancellationToken), cancellationToken);
     }
 
     [HttpPost("base-glazes")]

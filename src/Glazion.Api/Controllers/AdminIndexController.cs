@@ -1,3 +1,4 @@
+using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
@@ -59,15 +60,16 @@ public sealed class AdminIndexController(GlazionDbContext db, IVectorIndex vecto
         return Ok(new RebuildIndexResponse(imageIds.Count));
     }
 
+    /// <summary>Newest first, up to 500 per page.</summary>
     [HttpGet("jobs")]
-    public async Task<ActionResult<IReadOnlyCollection<JobResponse>>> Jobs([FromQuery] JobStatus? status, [FromQuery] string? jobType, [FromQuery] int limit = 100, CancellationToken cancellationToken = default)
+    public Task<PagedResult<JobResponse>> Jobs([FromQuery] JobStatus? status, [FromQuery] string? jobType, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
-        limit = Math.Clamp(limit, 1, 500);
         var query = db.ProcessingJobs.AsNoTracking().AsQueryable();
         if (status is not null) query = query.Where(x => x.Status == status);
         if (!string.IsNullOrWhiteSpace(jobType)) query = query.Where(x => x.JobType == jobType);
-        var jobs = await query.OrderByDescending(x => x.CreatedAt).Take(limit).ToListAsync(cancellationToken);
-        return Ok(jobs.Select(j => new JobResponse(j.Id, j.JobType, j.EntityType, j.EntityId, j.Status, j.Attempts, j.MaxAttempts, j.ErrorCode, j.ErrorDetail, j.AvailableAt, j.StartedAt, j.CompletedAt, j.CreatedAt)).ToList());
+        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize,
+            jobs => Task.FromResult<IReadOnlyList<JobResponse>>(jobs.Select(j => new JobResponse(j.Id, j.JobType, j.EntityType, j.EntityId, j.Status, j.Attempts, j.MaxAttempts, j.ErrorCode, j.ErrorDetail, j.AvailableAt, j.StartedAt, j.CompletedAt, j.CreatedAt)).ToList()),
+            cancellationToken, maxPageSize: 500);
     }
 
     /// <summary>Re-queues a failed or dead-lettered job after the cause is fixed. Attempts reset; the handler is idempotent.</summary>

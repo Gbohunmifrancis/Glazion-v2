@@ -43,6 +43,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         ContractValidation.ValidateUpload(fileName, contentType, request.SizeBytes, options);
         if (!ingestionOptions.Value.TryNormalizeClayBody(request.ClayBody, out var clayBody))
             throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
+        if (clayBody is null && ingestionOptions.Value.RequireClayBodyAtCapture)
+            throw ApiProblems.Validation("clayBody", $"Choose the clay body the tile is made from: {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
 
         var userId = User.GetUserId();
         var code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)

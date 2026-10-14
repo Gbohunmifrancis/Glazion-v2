@@ -169,6 +169,78 @@ public sealed class ClayBodyTests
 
         Assert.Equal(400, (await Assert.ThrowsAsync<ApiProblemException>(() => ClayBodyBackfill.ApplyAsync(db, "stoneware", null, null, true, CancellationToken.None))).Status);
     }
+
+    /// <summary>
+    /// A participant's tiles: one uploaded through their capture code, one imported for them and linked to their coded
+    /// recipe. A Glazy-style import linked to an imported recipe is not theirs.
+    /// </summary>
+    private static async Task<(GlazionDbContext Db, ImageAsset Uploaded, ImageAsset ImportedForThem, ImageAsset Other, Guid BatchId)> ParticipantFixtureAsync()
+    {
+        var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("claybody-p-" + Guid.NewGuid()).Options);
+        var p01 = new AppUser { Id = Guid.NewGuid(), Username = "pilot_p01", ParticipantCode = "P01", Role = UserRole.User };
+        var code = new CaptureCode { Id = Guid.NewGuid(), AssignedUserId = p01.Id, CodeHash = "h", MaskedSuffix = "ABCD" };
+        var batch = new ImportBatch { Id = Guid.NewGuid(), Name = "NO STAIN", CreatedBy = Guid.NewGuid() };
+        var otherBatch = new ImportBatch { Id = Guid.NewGuid(), Name = "Glazy corpus", CreatedBy = Guid.NewGuid() };
+        var upload = new Upload { Id = Guid.NewGuid(), OwnerUserId = p01.Id, CaptureCodeId = code.Id, ObjectKey = "u", OriginalFileName = "a.jpg", ContentType = "image/jpeg" };
+        var record = new ImportRecord { Id = Guid.NewGuid(), BatchId = batch.Id, ExternalRecordId = "r1", ObjectKey = "k1", FileName = "b.jpg", DeclaredContentType = "image/jpeg" };
+        var otherRecord = new ImportRecord { Id = Guid.NewGuid(), BatchId = otherBatch.Id, ExternalRecordId = "g1", ObjectKey = "k2", FileName = "c.jpg", DeclaredContentType = "image/jpeg" };
+        var coded = new Recipe { Id = Guid.NewGuid(), Name = "pink", Code = "P01-B1-001" };
+        var imported = new Recipe { Id = Guid.NewGuid(), Name = "glazy 123", SourceType = RecipeSourceType.Imported };
+        ImageAsset Asset(Guid? uploadId, Guid? recordId, ApprovalStatus approval) => new()
+        {
+            Id = Guid.CreateVersion7(), SourceType = uploadId is null ? ImageSourceType.Import : ImageSourceType.UserUpload, UploadId = uploadId, ImportRecordId = recordId,
+            OriginalKey = Guid.NewGuid().ToString("N"), DeclaredContentType = "image/jpeg", ApprovalStatus = approval
+        };
+        var uploaded = Asset(upload.Id, null, ApprovalStatus.Approved);
+        var importedForThem = Asset(null, record.Id, ApprovalStatus.Approved);
+        var other = Asset(null, otherRecord.Id, ApprovalStatus.Approved);
+        db.AddRange(p01, code, batch, otherBatch, upload, record, otherRecord, coded, imported, uploaded, importedForThem, other);
+        db.RecipeImages.AddRange(new RecipeImage { RecipeId = coded.Id, ImageId = importedForThem.Id }, new RecipeImage { RecipeId = imported.Id, ImageId = other.Id });
+        await db.SaveChangesAsync();
+        return (db, uploaded, importedForThem, other, batch.Id);
+    }
+
+    [Fact]
+    public async Task A_participant_selection_covers_their_uploads_and_their_coded_recipes_only()
+    {
+        var (db, uploaded, importedForThem, other, _) = await ParticipantFixtureAsync();
+        await using var _db = db;
+
+        var dry = await ClayBodyBackfill.ApplyAsync(db, "porcelain", new ClayBodyBackfill.Selector(ParticipantCode: "p01"), onlyIfMissing: true, dryRun: true, CancellationToken.None);
+        Assert.Equal(new SetClayBodyResponse("porcelain", 2, 2, 2, DryRun: true), dry);
+        Assert.Empty(db.ProcessingJobs);
+        Assert.All(await db.ImageAssets.AsNoTracking().ToListAsync(), a => Assert.Null(a.ClayBody));       // nothing written
+
+        var real = await ClayBodyBackfill.ApplyAsync(db, "porcelain", new ClayBodyBackfill.Selector(ParticipantCode: "P01"), onlyIfMissing: true, dryRun: false, CancellationToken.None);
+        Assert.Equal((2, 2), (real.Updated, real.ReindexQueued));
+        var after = await db.ImageAssets.AsNoTracking().ToDictionaryAsync(x => x.Id, x => x.ClayBody);
+        Assert.Equal(("porcelain", "porcelain", (string?)null), (after[uploaded.Id], after[importedForThem.Id], after[other.Id]));
+    }
+
+    [Fact]
+    public async Task Sources_show_each_batch_and_participant_with_clay_body_counts()
+    {
+        var (db, _, _, _, batchId) = await ParticipantFixtureAsync();
+        await using var _db = db;
+        await ClayBodyBackfill.ApplyAsync(db, "porcelain", new ClayBodyBackfill.Selector(ImportBatchId: batchId), true, false, CancellationToken.None);
+
+        var sources = await ClayBodyBackfill.SourcesAsync(db, CancellationToken.None);
+        Assert.Contains(sources, s => s.Kind == "importBatch" && s.Label.StartsWith("NO STAIN") && s.Images == 1 && s.WithClayBody == 1);
+        Assert.Contains(sources, s => s.Kind == "importBatch" && s.Label.StartsWith("Glazy corpus") && s.Images == 1 && s.WithClayBody == 0);
+        Assert.Contains(sources, s => s.Kind == "participant" && s.Key == "P01" && s.Images == 2 && s.WithClayBody == 1);
+        Assert.Contains(sources, s => s.Kind == "all" && s.Images == 3 && s.WithClayBody == 1);
+    }
+
+    [Theory]
+    [InlineData(true, false, null)]
+    [InlineData(false, true, null)]
+    [InlineData(false, false, "P1")]
+    public async Task A_selection_needs_exactly_one_valid_selector(bool ids, bool batch, string? participant)
+    {
+        await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("claybody-s-" + Guid.NewGuid()).Options);
+        var selector = new ClayBodyBackfill.Selector(ids ? [Guid.NewGuid()] : null, batch ? Guid.NewGuid() : null, participant ?? (ids || batch ? "P01" : null));
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiProblemException>(() => ClayBodyBackfill.ApplyAsync(db, "porcelain", selector, true, true, CancellationToken.None))).Status);
+    }
 }
 
 public sealed class MaterialOverlayTests
