@@ -32,7 +32,8 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
             DeclaredSizeBytes = upload.DeclaredSizeBytes,
             DeclaredSha256 = Normalize(upload.DeclaredSha256),
             SizeBytes = stored.Size,
-            ETag = stored.ETag
+            ETag = stored.ETag,
+            ClayBody = upload.ClayBody
         };
         db.ImageAssets.Add(asset);
 
@@ -73,6 +74,7 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
             ConeMin = record.ConeMin,
             ConeMax = record.ConeMax,
             Atmosphere = record.Atmosphere,
+            ClayBody = record.ClayBody,
             LabelsJson = record.LabelsJson
         };
         db.ImageAssets.Add(asset);

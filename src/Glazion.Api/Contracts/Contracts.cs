@@ -34,13 +34,14 @@ public sealed record CreateCodeRequest(Guid AssignedUserId, string? LabelPrefix,
 public sealed record AssignRecipesRequest(IReadOnlyCollection<Guid> RecipeIds);
 public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string? LabelPrefix, DateTimeOffset? ExpiresAt, IReadOnlyList<RecipeDto> Recipes);
 
-public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode);
+/// <summary>clayBody is additive: porcelain, stoneware or red_body (Ingestion:AllowedClayBodies).</summary>
+public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode, string? ClayBody = null);
 public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
     string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null);
 public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
     long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl, string? ClayBody = null);
 /// <summary>PresignDto.</summary>
 public sealed record PresignResponse(Guid UploadId, string Method, string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers);
 public sealed record CompleteUploadRequest(string? Sha256);
@@ -76,10 +77,17 @@ public sealed record ImageAssetResponse(
     ChemistryStatus ChemistryStatus, CalculationSnapshotResponse? Chemistry, IReadOnlyCollection<RecipeLinkResponse> Recipes,
     Guid? DuplicateOfImageId, decimal? ConeMin, decimal? ConeMax, string? Atmosphere, string LabelsJson,
     long SourceVersion, DateTimeOffset CreatedAt, DateTimeOffset? ValidatedAt, Uri? DownloadUrl,
-    Uri? DisplayUrl, Uri? ThumbnailUrl, System.Text.Json.JsonElement? QualityMetrics, DateTimeOffset? DerivativesCreatedAt);
+    Uri? DisplayUrl, Uri? ThumbnailUrl, System.Text.Json.JsonElement? QualityMetrics, DateTimeOffset? DerivativesCreatedAt, string? ClayBody = null);
 
 public sealed record BackfillDerivativesRequest(IReadOnlyList<Guid>? ImageIds, bool? Regenerate);
 public sealed record BackfillDerivativesResponse(int Enqueued);
+
+/// <summary>
+/// Records the clay body on existing images: the listed images, or every image of an import batch. With
+/// onlyIfMissing (the default) images that already have a clay body keep it.
+/// </summary>
+public sealed record SetClayBodyRequest(string? ClayBody, IReadOnlyList<Guid>? ImageIds, Guid? ImportBatchId, bool? OnlyIfMissing);
+public sealed record SetClayBodyResponse(string ClayBody, int Matched, int Updated, int ReindexQueued);
 
 /// <summary>ApproveRequest { note }; recipeId is additive (attach and verify the recipe the curator confirms).</summary>
 public sealed record ApproveUploadRequest(string? Note, Guid? RecipeId);
@@ -93,7 +101,7 @@ public sealed record ImportBatchResponse(Guid Id, string Name, string SourceLabe
 public sealed record ImportManifestRow(
     string ExternalRecordId, string FileName, string ContentType, long SizeBytes, string? Sha256,
     string? TileVariantKey, decimal? ConeMin, decimal? ConeMax, string? Atmosphere,
-    Dictionary<string, string>? Labels, Guid? RecipeId, System.Text.Json.JsonElement? Umf, string? RecipeCode = null);
+    Dictionary<string, string>? Labels, Guid? RecipeId, System.Text.Json.JsonElement? Umf, string? RecipeCode = null, string? ClayBody = null);
 public sealed record RegisterImportRecordsRequest(IReadOnlyList<ImportManifestRow> Records);
 public sealed record ImportRecordRegistration(string ExternalRecordId, bool Accepted, ImportRecordStatus? Status, string? ObjectKey, PresignResponse? Upload, IReadOnlyList<string> Errors, IReadOnlyList<string> Warnings);
 public sealed record RegisterImportRecordsResponse(Guid BatchId, IReadOnlyList<ImportRecordRegistration> Records);
@@ -105,5 +113,25 @@ public sealed record ImportRecordResponse(Guid Id, string ExternalRecordId, stri
 // ---- Lab codes: base-glaze register and coded variations ----
 public sealed record RegisterBaseGlazeRequest(string? ParticipantCode, Guid? UserId, string Name, string? Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote);
 public sealed record RegisterVariationRequest(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
+/// <summary>
+/// Several variations of one base in one call (e.g. a stain at 2, 5, 7.5 and 10%). All are numbered together or none
+/// is created. captureCodeId (admin only) also assigns every new recipe to that capture code.
+/// </summary>
+public sealed record RegisterVariationsRequest(IReadOnlyList<RegisterVariationRequest>? Variations, Guid? CaptureCodeId);
+/// <summary>
+/// Makes a variation the constant of a new base: base formulation + the variation's additions. Name defaults to the
+/// variation's name; participantCode (admin only) puts the base in another participant's register (default: the variation's owner).
+/// </summary>
+public sealed record PromoteVariationRequest(string? Name, string? Description, string? ParticipantCode);
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
-public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes);
+public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
+    string? PromotedFromRecipeCode = null);
+
+// ---- Materials administration (overrides layered over materials.json) ----
+/// <summary>oxideAnalysis maps oxide symbols (SiO2, Al2O3, K2O...) to weight % of the raw material.</summary>
+public sealed record UpsertMaterialRequest(string Name, IReadOnlyDictionary<string, double>? OxideAnalysis, double? Loi, string? Note);
+public sealed record MaterialOverrideResponse(string MaterialId, string Name, IReadOnlyDictionary<string, double> OxideAnalysis, double? Loi, string? Note,
+    bool InFile, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string MaterialsVersion);
+public sealed record MaterialDuplicateEntry(int Position, string Name, IReadOnlyDictionary<string, double> OxideAnalysis, double? Loi, bool UsedByCalculator);
+/// <summary>Several materials.json entries share one id; identical = same analysis (harmless). resolvedByOverride = an admin has set the analysis.</summary>
+public sealed record MaterialDuplicateGroup(string MaterialId, bool Identical, bool ResolvedByOverride, IReadOnlyList<MaterialDuplicateEntry> Entries);

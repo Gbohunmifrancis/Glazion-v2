@@ -17,7 +17,7 @@ namespace Glazion.Api.Controllers;
 [ApiController]
 [Route("api/v2/uploads")]
 [Authorize]
-public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, ILogger<UploadsController> logger) : ControllerBase
+public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<UploadsController> logger) : ControllerBase
 {
     [HttpGet]
     public Task<PagedResult<UploadDto>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] UploadStatus? status, CancellationToken cancellationToken)
@@ -41,6 +41,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             throw new ApiProblemException(400, "unsupported_content_type", "Unsupported photo type", $"Send a JPEG, PNG or WebP photo{(string.IsNullOrWhiteSpace(request.ContentType) ? "" : $" (got {request.ContentType})")}.");
         var fileName = string.IsNullOrWhiteSpace(request.FileName) ? $"photo{UploadContentTypes.Extension(contentType)}" : Path.GetFileName(request.FileName.Trim());
         ContractValidation.ValidateUpload(fileName, contentType, request.SizeBytes, options);
+        if (!ingestionOptions.Value.TryNormalizeClayBody(request.ClayBody, out var clayBody))
+            throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
 
         var userId = User.GetUserId();
         var code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)
@@ -67,6 +69,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             CaptureCodeId = code.Id,
             RecipeId = recipe?.Id,
             Recipe = recipe,
+            ClayBody = clayBody,
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = fileName,
             ContentType = contentType,
@@ -161,7 +164,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
 
     public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
-        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl);
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {

@@ -24,6 +24,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<Conversation> Conversations => Set<Conversation>();
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
     public DbSet<ChatFeedback> ChatFeedback => Set<ChatFeedback>();
+    public DbSet<MaterialOverride> MaterialOverrides => Set<MaterialOverride>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -56,6 +57,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => new { x.OwnerUserId, x.BaseNumber }).IsUnique();
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.BaseGlazes).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.DerivedFromBase).WithMany().HasForeignKey(x => x.DerivedFromBaseId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.PromotedFromRecipe).WithMany().HasForeignKey(x => x.PromotedFromRecipeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.PromotedFromRecipeId).IsUnique().HasFilter("\"PromotedFromRecipeId\" IS NOT NULL");
         });
 
         modelBuilder.Entity<UserSession>(entity =>
@@ -118,6 +121,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ObjectKey).HasMaxLength(512).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
             entity.Property(x => x.ReviewNote).HasMaxLength(2000);
+            entity.Property(x => x.ClayBody).HasMaxLength(32);
             entity.HasIndex(x => new { x.Status, x.CreatedAt });
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.Uploads).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
@@ -173,6 +177,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ETag).HasMaxLength(128);
             entity.Property(x => x.QualityPolicyVersion).HasMaxLength(64);
             entity.Property(x => x.Atmosphere).HasMaxLength(32);
+            entity.Property(x => x.ClayBody).HasMaxLength(32);
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");
@@ -212,6 +217,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.DeclaredSha256).HasMaxLength(64);
             entity.Property(x => x.TileVariantKey).HasMaxLength(64).IsRequired();
             entity.Property(x => x.Atmosphere).HasMaxLength(32);
+            entity.Property(x => x.ClayBody).HasMaxLength(32);
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
@@ -308,6 +314,16 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.ToTable(t => t.HasCheckConstraint("CK_ChatFeedback_Value", "\"Feedback\" IN ('helpful', 'not_helpful')"));
             entity.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<MaterialOverride>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.MaterialId).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.Name).HasMaxLength(255).IsRequired();
+            entity.Property(x => x.OxideAnalysisJson).HasColumnType("jsonb");
+            entity.Property(x => x.Note).HasMaxLength(1000);
+            entity.HasIndex(x => x.MaterialId).IsUnique();
         });
 
         modelBuilder.Entity<ProcessingJob>(entity =>

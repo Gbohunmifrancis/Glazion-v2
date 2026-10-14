@@ -118,12 +118,12 @@ public sealed class RecipeImageSearchServiceTests
 
         public async Task InitAsync() { Db.Users.AddRange(Admin, User); await Db.SaveChangesAsync(); }
 
-        public async Task<ImageAsset> AddImageAsync(string? umfJson, string variant = "white", decimal? cone = 6, string? atmosphere = "oxidation", string labels = """{"surface":"glossy","colourFamily":"blue"}""", bool index = true, string? recipeCode = null)
+        public async Task<ImageAsset> AddImageAsync(string? umfJson, string variant = "white", decimal? cone = 6, string? atmosphere = "oxidation", string labels = """{"surface":"glossy","colourFamily":"blue"}""", bool index = true, string? recipeCode = null, string? clayBody = null)
         {
             var asset = new ImageAsset
             {
                 Id = Guid.CreateVersion7(), SourceType = ImageSourceType.Import, ImportRecordId = Guid.NewGuid(), OriginalKey = $"prod/originals/default/imports/b/{Guid.NewGuid():N}/source.jpg",
-                DeclaredContentType = "image/jpeg", DeclaredSizeBytes = 1, TileVariantKey = variant, ConeMin = cone, ConeMax = cone, Atmosphere = atmosphere, LabelsJson = labels,
+                DeclaredContentType = "image/jpeg", DeclaredSizeBytes = 1, TileVariantKey = variant, ConeMin = cone, ConeMax = cone, Atmosphere = atmosphere, LabelsJson = labels, ClayBody = clayBody,
                 QualityStatus = QualityStatus.Passed, ApprovalStatus = ApprovalStatus.Approved, SourceVersion = 2, ChemistryStatus = ChemistryStatus.Missing
             };
             if (umfJson is not null)
@@ -194,6 +194,30 @@ public sealed class RecipeImageSearchServiceTests
         var response = await f.Service().SearchAsync(UmfQuery(BlueUmf), f.AsUser, null, CancellationToken.None);
         Assert.Equal([good.Id], response.Items.Select(x => x.ImageId).ToArray());
         Assert.Equal(3, response.Ranker.CandidateCount);
+    }
+
+    [Fact]
+    public async Task Clay_body_filter_keeps_only_tiles_recorded_on_that_body()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var stoneware = await f.AddImageAsync(BlueUmf, clayBody: "stoneware");
+        var porcelain = await f.AddImageAsync(BlueUmf, clayBody: "porcelain");
+        var unknown = await f.AddImageAsync(BlueUmf);
+        var service = f.Service();
+
+        var filtered = await service.SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, null, null, null, ["Stoneware"])), f.AsUser, null, CancellationToken.None);
+        Assert.Equal([stoneware.Id], filtered.Items.Select(x => x.ImageId).ToArray());
+        Assert.Equal("stoneware", filtered.Items[0].Tile.ClayBody);
+        Assert.Contains("clayBody", filtered.Items[0].MatchedFields);
+        Assert.Contains("\"clayBodies\":[\"stoneware\"]", (await f.Db.SearchRuns.SingleAsync(x => x.Id == filtered.SearchId)).FiltersJson);
+
+        var all = await service.SearchAsync(UmfQuery(BlueUmf), f.AsUser, null, CancellationToken.None);
+        Assert.Equal(3, all.Items.Count);
+        Assert.Contains("Clay body was not recorded for this tile.", all.Items.Single(x => x.ImageId == unknown.Id).Limitations);
+        Assert.DoesNotContain("Clay body was not recorded for this tile.", all.Items.Single(x => x.ImageId == porcelain.Id).Limitations);
+
+        var bad = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, null, null, null, ["earthenware"])), f.AsUser, null, CancellationToken.None));
+        Assert.Equal(400, bad.Status);
     }
 
     [Fact]

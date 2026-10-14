@@ -16,6 +16,7 @@ public static class VectorMetadataKeys
     public const string ConeMin = "coneMin";
     public const string ConeMax = "coneMax";
     public const string Atmosphere = "atmosphere";
+    public const string ClayBody = "clayBody";
     public const string ChemistryStatus = "chemistryStatus";
     public const string ChemistryCompleteness = "chemistryCompleteness";
     public const string Surface = "surface";
@@ -89,6 +90,8 @@ public static class ImageIndexDocumentBuilder
         if (asset.ConeMin is { } coneMin) metadata[VectorMetadataKeys.ConeMin] = (double)coneMin;
         if (asset.ConeMax is { } coneMax) metadata[VectorMetadataKeys.ConeMax] = (double)coneMax;
         if (!string.IsNullOrWhiteSpace(asset.Atmosphere)) metadata[VectorMetadataKeys.Atmosphere] = asset.Atmosphere.ToLowerInvariant();
+        // Metadata only, not canonical text: recording a clay body refreshes the vector without a new embedding.
+        if (!string.IsNullOrWhiteSpace(asset.ClayBody)) metadata[VectorMetadataKeys.ClayBody] = asset.ClayBody;
         if (chemistry is not null) metadata[VectorMetadataKeys.ChemistryCompleteness] = Math.Round(chemistry.Completeness, 4);
         if (labels.TryGetValue("surface", out var surface)) metadata[VectorMetadataKeys.Surface] = surface.ToLowerInvariant();
         if (labels.TryGetValue("opacity", out var opacity)) metadata[VectorMetadataKeys.Opacity] = opacity.ToLowerInvariant();

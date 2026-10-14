@@ -32,13 +32,13 @@ public static class Views
 
     public static async Task<BaseGlazeResponse> BaseAsync(GlazionDbContext db, Guid baseId, bool includeRecipes, CancellationToken cancellationToken)
     {
-        var b = await db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).SingleAsync(x => x.Id == baseId, cancellationToken);
+        var b = await db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).Include(x => x.PromotedFromRecipe).SingleAsync(x => x.Id == baseId, cancellationToken);
         var recipesQuery = db.Recipes.AsNoTracking().Where(x => x.BaseGlazeId == baseId);
         var count = await recipesQuery.CountAsync(cancellationToken);
         var max = await recipesQuery.MaxAsync(x => x.RecipeNumber, cancellationToken) ?? 0;
         var recipes = includeRecipes ? (await recipesQuery.OrderBy(x => x.RecipeNumber).ToListAsync(cancellationToken)).Select(r => Recipe(r, b.Code)).ToList() : null;
         var formulation = JsonSerializer.Deserialize<List<MaterialRow>>(b.FormulationJson, Json) ?? [];
-        return new BaseGlazeResponse(b.Id, b.Code, b.ParticipantCode, b.BaseNumber, b.Name, b.Description, formulation, b.DerivedFromBase?.Code, b.ChangeNote, count, max >= LabCode.MaxRecipeNumber ? null : max + 1, b.CreatedAt, recipes);
+        return new BaseGlazeResponse(b.Id, b.Code, b.ParticipantCode, b.BaseNumber, b.Name, b.Description, formulation, b.DerivedFromBase?.Code, b.ChangeNote, count, max >= LabCode.MaxRecipeNumber ? null : max + 1, b.CreatedAt, recipes, b.PromotedFromRecipe?.Code);
     }
 
     public static async Task<IReadOnlyList<BaseGlazeResponse>> BasesAsync(GlazionDbContext db, IEnumerable<Guid> ids, CancellationToken cancellationToken)

@@ -60,6 +60,12 @@ public sealed class BaseGlaze
     public BaseGlaze? DerivedFromBase { get; set; }
     /// <summary>What changed relative to DerivedFromBase, e.g. "Original base + 2% rutile".</summary>
     public string? ChangeNote { get; set; }
+    /// <summary>
+    /// The variation this base was promoted from: a tester built on that tile, so its base + additions became a new
+    /// constant (A03-B1-004 → A03-B5). A variation is promoted at most once.
+    /// </summary>
+    public Guid? PromotedFromRecipeId { get; set; }
+    public Recipe? PromotedFromRecipe { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
@@ -153,6 +159,8 @@ public sealed class Upload
     /// <summary>Recipe the user declared at capture (by lab code). Resolved and ownership-checked by the API; the image is linked to it on completion.</summary>
     public Guid? RecipeId { get; set; }
     public Recipe? Recipe { get; set; }
+    /// <summary>Clay body the tile was made from, as declared at capture (Ingestion:AllowedClayBodies); copied onto the image.</summary>
+    public string? ClayBody { get; set; }
     public string ObjectKey { get; set; } = string.Empty;
     public string OriginalFileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = string.Empty;
@@ -255,6 +263,11 @@ public sealed class ImageAsset
     public decimal? ConeMin { get; set; }
     public decimal? ConeMax { get; set; }
     public string? Atmosphere { get; set; }
+    /// <summary>
+    /// Clay body under the glaze ("porcelain", "stoneware", "red_body"). The same recipe looks different on each, so
+    /// every tile records it; null means not recorded (images captured before 2026-10-13).
+    /// </summary>
+    public string? ClayBody { get; set; }
     /// <summary>Controlled labels supplied at ingestion (colourFamily, surface, opacity...). Proposed, not approved, until review.</summary>
     public string LabelsJson { get; set; } = "{}";
     /// <summary>Increments on every label/recipe/approval change. Indexing supersedes an old vector only after a newer SourceVersion is live.</summary>
@@ -296,6 +309,7 @@ public sealed class ImportRecord
     public decimal? ConeMin { get; set; }
     public decimal? ConeMax { get; set; }
     public string? Atmosphere { get; set; }
+    public string? ClayBody { get; set; }
     public string LabelsJson { get; set; } = "{}";
     public Guid? RecipeId { get; set; }
     public string? UmfJson { get; set; }
@@ -355,6 +369,28 @@ public sealed class IndexRecord
     public DateTimeOffset? SupersededAt { get; set; }
     public string? LastErrorCode { get; set; }
     public string? LastErrorDetail { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}
+
+/// <summary>
+/// An administrator's correction or addition to the materials list, layered over materials.json at load time. Keyed by
+/// the material id (the name's slug): when the file has entries with that id, every one of them takes this analysis
+/// (which settles the file's conflicting duplicates); otherwise it is a new material. Deleting the row reverts to the file.
+/// </summary>
+public sealed class MaterialOverride
+{
+    public Guid Id { get; set; }
+    /// <summary>Slug of Name, e.g. "cp-7-ball-clay". Unique.</summary>
+    public string MaterialId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    /// <summary>Oxide symbol → weight % of the raw material, e.g. {"SiO2": 68.5, "Al2O3": 18.2}.</summary>
+    public string OxideAnalysisJson { get; set; } = "{}";
+    public double? Loi { get; set; }
+    /// <summary>Why it was changed or where the analysis came from (supplier sheet, lab test).</summary>
+    public string? Note { get; set; }
+    public Guid CreatedBy { get; set; }
+    public Guid UpdatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }

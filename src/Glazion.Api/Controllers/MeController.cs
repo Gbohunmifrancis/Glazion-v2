@@ -90,15 +90,46 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         return Created($"/api/v2/me/recipes/by-code/{recipe.Code}", Views.Recipe(recipe, baseGlaze.Code));
     }
 
+    [HttpPost("base-glazes/{code}/recipes/batch")]
+    [Authorize]
+    public async Task<ActionResult<IReadOnlyList<RecipeDto>>> RegisterMyVariations(string code, RegisterVariationsRequest request, CancellationToken cancellationToken)
+    {
+        var userId = User.GetUserId();
+        if (request.CaptureCodeId is not null) throw ApiProblems.Validation("captureCodeId", "Only an administrator assigns recipes to capture codes.");
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId, cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
+        var recipes = await labCodes.RegisterVariationsAsync(baseGlaze, AdminController.ToInputs(request), userId, cancellationToken);
+        return StatusCode(201, recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList());
+    }
+
     [HttpGet("recipes/by-code/{code}")]
     [Authorize]
-    public async Task<ActionResult<RecipeDto>> MyRecipeByCode(string code, CancellationToken cancellationToken)
+    public async Task<ActionResult<RecipeDto>> MyRecipeByCode(string code, CancellationToken cancellationToken) =>
+        Ok(Views.Recipe(await FindPermittedAsync(code, cancellationToken)));
+
+    /// <summary>
+    /// Builds on a variation the caller owns or was assigned: its base + additions become a new base in the caller's
+    /// register. 409 if the variation was already promoted.
+    /// </summary>
+    [HttpPost("recipes/by-code/{code}/promote")]
+    [Authorize]
+    public async Task<ActionResult<BaseGlazeResponse>> PromoteMyVariation(string code, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] PromoteVariationRequest? request, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(request?.ParticipantCode)) throw ApiProblems.Validation("participantCode", "A promoted base always goes into your own register.");
+        var variation = await FindPermittedAsync(code, cancellationToken);
+        var owner = await db.Users.SingleAsync(x => x.Id == User.GetUserId(), cancellationToken);
+        var entity = await labCodes.PromoteVariationAsync(variation, owner, request?.Name, request?.Description, owner.Id, cancellationToken);
+        return Created($"/api/v2/me/base-glazes/{entity.Code}", await Views.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
+    }
+
+    /// <summary>A recipe the caller owns, or one assigned to them through an active capture code; 404 otherwise.</summary>
+    private async Task<Domain.Recipe> FindPermittedAsync(string code, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
         var recipe = await labCodes.FindByCodeAsync(code, cancellationToken);
         var permitted = recipe is not null && (recipe.OwnerUserId == userId ||
             await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken));
         if (!permitted) throw new ApiProblemException(404, "recipe_code_not_found", "Not found", $"Recipe code '{code}' was not found.");
-        return Ok(Views.Recipe(recipe!));
+        return recipe!;
     }
 }

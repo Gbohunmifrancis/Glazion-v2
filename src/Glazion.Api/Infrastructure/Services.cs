@@ -44,8 +44,24 @@ public sealed class IngestionOptions
     public int HeaderBufferBytes { get; set; } = 1024 * 1024;
     public string[] AllowedTileVariants { get; set; } = ["white", "off_white", "pink"];
     public string[] AllowedAtmospheres { get; set; } = ["oxidation", "reduction", "neutral"];
+    /// <summary>The dataset's three clay bodies (meeting 2026-10-10): every recipe is tested on each.</summary>
+    public string[] AllowedClayBodies { get; set; } = ["porcelain", "stoneware", "red_body"];
     public int MaxImportRecordsPerRequest { get; set; } = 200;
     public int ImportHeadConcurrency { get; set; } = 8;
+
+    /// <summary>
+    /// Canonical clay body key ("Red Body", "red-body" → "red_body"). Null when nothing was supplied; false when the
+    /// value is not one of AllowedClayBodies.
+    /// </summary>
+    public bool TryNormalizeClayBody(string? value, out string? clayBody)
+    {
+        clayBody = null;
+        if (string.IsNullOrWhiteSpace(value)) return true;
+        var key = string.Join('_', value.Trim().ToLowerInvariant().Split([' ', '-', '_'], StringSplitOptions.RemoveEmptyEntries));
+        if (!AllowedClayBodies.Contains(key, StringComparer.Ordinal)) return false;
+        clayBody = key;
+        return true;
+    }
 }
 
 public sealed class WorkerOptions

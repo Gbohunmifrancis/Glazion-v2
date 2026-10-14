@@ -29,7 +29,9 @@ A04-B1   Participant 04's own Base 1         (B numbers are per participant, so 
 | Record the complete recipe separately | `Recipes.RecipeJson` stores `{ baseCode, baseFormulation, additions, full }`; `AdditionsJson` keeps the delta alone. |
 | Use the same code everywhere | The code appears on the recipe, the upload (`recipeCode` at capture), the image asset, the import record, vector metadata (`recipeCode`), and the download filename of signed image URLs (`A03-B2-009.jpg`). R2 object keys stay UUID-based by spec; the code is metadata, not the storage address. |
 | Participant codes disambiguate bases | `BaseGlazes.Code` is `{ParticipantCode}-B{n}` with a unique index; `ParticipantCode` is snapshotted on the base so it cannot drift. A participant code cannot be changed once that participant has registered a base. |
-| 999 variations per base | `RegisterVariationAsync` rejects the thousandth with `409 base_full` and tells the user to register a new base. |
+| 999 variations per base | `RegisterVariationAsync` rejects the thousandth with `409 base_full` and tells the user to register a new base. A batch that would pass 999 is refused whole, with the room left. |
+| A variation someone builds on becomes a base | `POST …/recipes/by-code/{code}/promote` registers the next base for that participant with the variation's full formulation (base + additions), `derivedFromBaseCode` = the variation's base, and a generated `changeNote` (`Promoted from A03-B1-004: A03-B1 + 3% Zircopax`). The base records `promotedFromRecipeCode`; a unique index lets each variation be promoted once (`409 already_promoted` names the base). |
+| Codes stay three parts | Promotion issues a new `B` number instead of lengthening the code, so a line of descent never reads `P1-B2-V3-D4` (meeting 2026-10-10). The family tree is in the register: `derivedFromBaseCode` and `promotedFromRecipeCode` on each base. |
 
 ## API
 
@@ -42,6 +44,8 @@ POST  /api/v2/admin/base-glazes                  { participantCode | userId, nam
 GET   /api/v2/admin/base-glazes?participantCode= register
 GET   /api/v2/admin/base-glazes/{code}           one base with its variations
 POST  /api/v2/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}] } → next code
+POST  /api/v2/admin/base-glazes/{code}/recipes/batch  { variations: [{ name, description?, additions }], captureCodeId? } → codes in order (max 100; all or none)
+POST  /api/v2/admin/recipes/by-code/{code}/promote    { name?, description?, participantCode? } → new base (default: the variation owner's register)
 GET   /api/v2/admin/recipes/by-code/{code}
 PATCH /api/v2/admin/recipes/by-code/{code}       { outcomeNote?, isActive? }   (never the number, never the formulation)
 ```
@@ -53,7 +57,9 @@ GET   /api/v2/me/base-glazes
 POST  /api/v2/me/base-glazes
 GET   /api/v2/me/base-glazes/{code}
 POST  /api/v2/me/base-glazes/{code}/recipes
+POST  /api/v2/me/base-glazes/{code}/recipes/batch       (no captureCodeId: only admins assign)
 GET   /api/v2/me/recipes/by-code/{code}
+POST  /api/v2/me/recipes/by-code/{code}/promote         own or assigned variation → new base in the caller's register
 ```
 
 Where the code is consumed:
@@ -74,6 +80,14 @@ POST /admin/base-glazes/A03-B1/recipes { name: "0.1% cobalt", additions: [{ rawN
 POST /admin/base-glazes         { participantCode: "A03", name: "Base + rutile", formulation: [...], derivedFromBaseCode: "A03-B1", changeNote: "Original base + 2% rutile" } → A03-B2
 POST /admin/base-glazes/A03-B2/recipes × 9                                                                       → A03-B2-001 … A03-B2-009
 POST /uploads                   { captureCodeId, recipeCode: "A03-B2-009", fileName: "IMG_0042.jpg", ... }
+```
+
+Building on a result (the zircon example from the 2026-10-10 meeting):
+
+```
+POST /admin/base-glazes/A03-B1/recipes/batch { variations: [3%, 6%, 9% Zircopax] }        → A03-B1-001 … 003
+POST /admin/recipes/by-code/A03-B1-001/promote                                           → A03-B3 = B1 + 3% Zircopax
+POST /admin/base-glazes/A03-B3/recipes/batch { variations: [1%…10% iron oxide] }          → A03-B3-001 … 010
 ```
 
 The tile is labelled `A03-B2-009`; the photograph downloads as `A03-B2-009.jpg`; the search index
