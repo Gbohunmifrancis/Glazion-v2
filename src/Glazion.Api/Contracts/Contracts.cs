@@ -86,8 +86,12 @@ public sealed record BackfillDerivativesResponse(int Enqueued);
 /// Records the clay body on existing images: the listed images, or every image of an import batch. With
 /// onlyIfMissing (the default) images that already have a clay body keep it.
 /// </summary>
-public sealed record SetClayBodyRequest(string? ClayBody, IReadOnlyList<Guid>? ImageIds, Guid? ImportBatchId, bool? OnlyIfMissing);
-public sealed record SetClayBodyResponse(string ClayBody, int Matched, int Updated, int ReindexQueued);
+/// <remarks>Exactly one of imageIds, importBatchId or participantCode (P01: the images they uploaded plus those linked to their
+/// coded recipes). dryRun reports what would change without writing.</remarks>
+public sealed record SetClayBodyRequest(string? ClayBody, IReadOnlyList<Guid>? ImageIds, Guid? ImportBatchId, bool? OnlyIfMissing, string? ParticipantCode = null, bool? DryRun = null);
+public sealed record SetClayBodyResponse(string ClayBody, int Matched, int Updated, int ReindexQueued, bool DryRun = false);
+/// <summary>kind: importBatch (key = batch id), participant (key = participant code) or all.</summary>
+public sealed record ImageSourceGroup(string Kind, string Key, string Label, int Images, int WithClayBody);
 
 /// <summary>ApproveRequest { note }; recipeId is additive (attach and verify the recipe the curator confirms).</summary>
 public sealed record ApproveUploadRequest(string? Note, Guid? RecipeId);

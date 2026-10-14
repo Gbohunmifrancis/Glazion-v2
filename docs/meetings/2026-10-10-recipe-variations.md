@@ -118,6 +118,16 @@ This is why each recipe's chemistry is calculated from its materials and stored 
 4. **Codes:** is `P01-B2-001` acceptable, or is a different prefix wanted (Toluwalope mentioned "PB P01")?
 5. **Variation limit:** 999 per base is the current cap. Is that right, or 500?
 
+**Answers (Toluwalope, 14 October 2026)**
+
+| # | Answer | Done |
+|---|--------|------|
+| 1 | Porcelain. The ~11,000 are the photos he sent (the STAIN SPECTRUM / NO STAIN sets), not the Glazy images captured earlier, which will not be used at all. | `POST /admin/images/clay-body` now selects by participant and has a dry run; `GET /admin/images/sources` lists where images came from. `scripts/admin/tag_clay_body.py` walks through it. |
+| 2 | Clay body is compulsory in the capture app. | `Ingestion__RequireClayBodyAtCapture=true` refuses uploads without it. Off until the Capture app sends the field, so uploads keep working meanwhile. |
+| 3 | He will verify the materials himself. | Sent as a workbook: the common list, the six conflicting duplicates and the known issues, with columns for his answers. |
+| 4 | `P01-B2-001` is fine. | No change. |
+| 5 | 999 is right. | No change. |
+
 ## 9. What was built (2026-10-13)
 
 | Need | Built |

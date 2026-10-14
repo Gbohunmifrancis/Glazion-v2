@@ -69,7 +69,8 @@ All additive; existing calls behave as before. Background: [`meetings/2026-10-10
 | A variation becomes a new base | `POST /admin/recipes/by-code/{code}/promote` `{ name?, description?, participantCode? }` → `BaseGlazeResponse` with additive `promotedFromRecipeCode`. Participants: `POST /me/recipes/by-code/{code}/promote`. 409 `already_promoted` if done before. |
 | Edit materials from the frontend | `GET /admin/materials/duplicates`, `GET /admin/materials/overrides`, `PUT /admin/materials/{id}`, `DELETE /admin/materials/{id}`. See [`materials-admin.md`](materials-admin.md). |
 | Clay body at capture | `CreateUploadRequest.clayBody`: `porcelain`, `stoneware` or `red_body` ("Red Body" is accepted and stored as `red_body`). Optional for now; `UploadDto`, `AdminUploadDto` and image responses carry `clayBody`. Import manifest rows accept `clayBody`. |
-| Clay body on images already loaded | `POST /admin/images/clay-body` `{ clayBody, importBatchId \| imageIds, onlyIfMissing? }`. |
+| Clay body on images already loaded | `POST /admin/images/clay-body` `{ clayBody, importBatchId \| imageIds \| participantCode, onlyIfMissing?, dryRun? }`; `GET /admin/images/sources` shows each import batch and participant with how many images already have a clay body. |
+| Clay body compulsory at capture | With `Ingestion__RequireClayBodyAtCapture=true` the API refuses `POST /uploads` without `clayBody` (400, field `clayBody`). The Capture app must send it before this is switched on. |
 | Search by clay body | `filters.clayBodies: ["stoneware"]` is a hard filter. Results carry `tile.clayBody`; a tile with none says so in `limitations`. |
 
 The capture app should make clay body a required choice. The API accepts uploads without it, so older app

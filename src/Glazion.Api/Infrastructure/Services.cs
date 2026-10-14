@@ -46,6 +46,11 @@ public sealed class IngestionOptions
     public string[] AllowedAtmospheres { get; set; } = ["oxidation", "reduction", "neutral"];
     /// <summary>The dataset's three clay bodies (meeting 2026-10-10): every recipe is tested on each.</summary>
     public string[] AllowedClayBodies { get; set; } = ["porcelain", "stoneware", "red_body"];
+    /// <summary>
+    /// When true, a capture upload without clayBody is refused (Toluwalope, 2026-10-14: compulsory). Off by default so
+    /// the Capture app keeps working until it sends the field; turn on with Ingestion__RequireClayBodyAtCapture=true.
+    /// </summary>
+    public bool RequireClayBodyAtCapture { get; set; }
     public int MaxImportRecordsPerRequest { get; set; } = 200;
     public int ImportHeadConcurrency { get; set; } = 8;
 

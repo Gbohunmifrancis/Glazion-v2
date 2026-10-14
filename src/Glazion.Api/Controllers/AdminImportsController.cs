@@ -279,9 +279,15 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         var options = ingestionOptions.Value;
         if (string.IsNullOrWhiteSpace(request.ClayBody) || !options.TryNormalizeClayBody(request.ClayBody, out var clayBody) || clayBody is null)
             throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", options.AllowedClayBodies)}.");
-        if (request.ImageIds is { Count: > 5000 }) throw ApiProblems.Validation("imageIds", "At most 5000 image ids per call; use importBatchId for a whole batch.");
-        return Ok(await ClayBodyBackfill.ApplyAsync(db, clayBody, request.ImageIds, request.ImportBatchId, request.OnlyIfMissing ?? true, cancellationToken));
+        if (request.ImageIds is { Count: > 5000 }) throw ApiProblems.Validation("imageIds", "At most 5000 image ids per call; use importBatchId or participantCode for larger sets.");
+        var selector = new ClayBodyBackfill.Selector(request.ImageIds, request.ImportBatchId, request.ParticipantCode);
+        return Ok(await ClayBodyBackfill.ApplyAsync(db, clayBody, selector, request.OnlyIfMissing ?? true, request.DryRun == true, cancellationToken));
     }
+
+    /// <summary>Where the images came from (each import batch, each participant) and how many already have a clay body. Read-only.</summary>
+    [HttpGet("sources")]
+    public async Task<ActionResult<IReadOnlyList<ImageSourceGroup>>> Sources(CancellationToken cancellationToken) =>
+        Ok(await ClayBodyBackfill.SourcesAsync(db, cancellationToken));
 
     /// <summary>Approve any image (upload or import) once validated; optional recipeId is attached and verified. Queues index sync.</summary>
     [HttpPost("{imageId:guid}/approve")]
