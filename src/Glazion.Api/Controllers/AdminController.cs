@@ -89,6 +89,18 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return NoContent();
     }
 
+    /// <summary>
+    /// Sets a new password for a user who has forgotten theirs (8–256 characters). The user is signed out everywhere and
+    /// signs in again with the new password. Setting your own signs you out too.
+    /// </summary>
+    [HttpPost("users/{userId:guid}/password")]
+    public async Task<ActionResult<SetPasswordResponse>> SetPassword(Guid userId, SetPasswordRequest request, CancellationToken cancellationToken)
+    {
+        var ended = await auth.SetPasswordAsync(userId, request.Password, cancellationToken);
+        logger.LogInformation("Password for user {UserId} set by {AdminId}; {Sessions} sessions ended", userId, User.GetUserId(), ended);
+        return Ok(new SetPasswordResponse(ended));
+    }
+
     /// <summary>Participant code (A03) and display name. The participant code is set once and then fixed.</summary>
     [HttpPatch("users/{userId:guid}")]
     public async Task<ActionResult<UserDto>> UpdateUser(Guid userId, UpdateUserRequest request, CancellationToken cancellationToken)
@@ -207,7 +219,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     /// which returns PagedResult; the admin app still reads the array.
     /// </summary>
     [HttpGet("base-glazes")]
-    [ProducesResponseType<IReadOnlyList<BaseGlazeResponse>>(StatusCodes.Status200OK)]
+    [OptInPaging(typeof(BaseGlazeResponse))]
     public async Task<IActionResult> BaseGlazes([FromQuery] string? participantCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var query = db.BaseGlazes.AsNoTracking().AsQueryable();
@@ -361,7 +373,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
 
     /// <summary>Recipes on the code, by name. A plain array unless cursor or pageSize is sent, which returns PagedResult.</summary>
     [HttpGet("capture-codes/{codeId:guid}/recipes")]
-    [ProducesResponseType<IReadOnlyList<RecipeDto>>(StatusCodes.Status200OK)]
+    [OptInPaging(typeof(RecipeDto))]
     public async Task<IActionResult> CodeRecipes(Guid codeId, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         if (!await db.CaptureCodes.AnyAsync(x => x.Id == codeId, cancellationToken)) throw ApiProblems.NotFound("Capture code");

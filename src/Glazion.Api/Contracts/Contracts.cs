@@ -21,6 +21,8 @@ public sealed record UserDto(Guid Id, string Username, string? DisplayName, User
 public sealed record CreateUserRequest(string Username, string Password, string? DisplayName, string? ParticipantCode, string? Email);
 public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
 public sealed record SetStatusRequest(AccountStatus Status);
+public sealed record SetPasswordRequest(string? Password);
+public sealed record SetPasswordResponse(int SessionsEnded);
 
 /// <summary>recipeJson is null when no structured recipe is attached (the admin app shows "—").</summary>
 public sealed record RecipeDto(Guid Id, string Name, string Description, string? RecipeJson, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,

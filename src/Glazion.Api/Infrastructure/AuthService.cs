@@ -64,6 +64,22 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    /// <summary>
+    /// An administrator sets a user's password (there is no self-service reset until email is set up). The user is
+    /// signed out everywhere, so the old password and any session opened with it stop working. Returns the number of
+    /// sessions ended.
+    /// </summary>
+    public async Task<int> SetPasswordAsync(Guid userId, string? password, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(password) || password.Length < 8 || password.Length > 256)
+            throw ApiProblems.Validation("password", "Password must be between 8 and 256 characters.");
+        var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) ?? throw ApiProblems.NotFound("User");
+        user.PasswordHash = passwords.Hash(password);
+        user.UpdatedAt = DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(cancellationToken);
+        return await RevokeAllAsync(userId, cancellationToken);
+    }
+
     public async Task<int> RevokeAllAsync(Guid userId, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)

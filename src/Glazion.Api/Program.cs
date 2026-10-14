@@ -112,6 +112,7 @@ try
             Description = "Paste tokens.accessToken from POST /api/v2/auth/login."
         });
         options.AddSecurityRequirement(document => new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference("Bearer", document)] = [] });
+        options.OperationFilter<OptInPagingOperationFilter>();
     });
     builder.Services.AddHealthChecks();
     builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy.AllowAnyOrigin().AllowAnyHeader().AllowAnyMethod()));

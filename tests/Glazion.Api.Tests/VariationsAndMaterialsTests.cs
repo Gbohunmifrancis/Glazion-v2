@@ -126,6 +126,7 @@ public sealed class ClayBodyTests
     [InlineData(" Porcelain ", "porcelain")]
     [InlineData("Red Body", "red_body")]
     [InlineData("red-body", "red_body")]
+    [InlineData("Red", "red_body")]          // what the apps sent before 2026-10-14
     [InlineData(null, null)]
     [InlineData("  ", null)]
     public void Clay_bodies_normalise_to_their_keys(string? input, string? expected)
@@ -136,7 +137,7 @@ public sealed class ClayBodyTests
 
     [Theory]
     [InlineData("earthenware")]
-    [InlineData("red")]
+    [InlineData("red clay")]
     public void Unknown_clay_bodies_are_refused(string input) => Assert.False(new IngestionOptions().TryNormalizeClayBody(input, out _));
 
     [Fact]
