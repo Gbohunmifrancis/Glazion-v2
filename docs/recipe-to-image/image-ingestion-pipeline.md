@@ -334,7 +334,10 @@ GET  /api/v2/admin/imports/{batchId}/records            records; filter by statu
 POST /api/v2/admin/imports/{batchId}/records            register ≤200 rows → object keys + presigned PUTs
 POST /api/v2/admin/imports/{batchId}/records/complete   HeadObject verify → image assets + chemistry + jobs
 POST /api/v2/admin/imports/{batchId}/close
-GET  /api/v2/admin/images                               filter by approval / quality / chemistry status
+GET  /api/v2/admin/images                               filters (combine): approval, quality, chemistry,
+                                                        recipeCode (A03-B2-009 or prefix A03-B2), clayBody (or "none"),
+                                                        importBatchId, participantCode, cone ("06" or 6), hasThumbnail,
+                                                        q (file name, record id, recipe name or lab code)
 GET  /api/v2/admin/images/{imageId}                     one image: provenance, recipe links, pinned UMF snapshot
 POST /api/v2/admin/uploads/{uploadId}/approve           now gated on validation; optional { "note": ..., "recipeId": ... }
 POST /api/v2/admin/images/derivatives/backfill          { imageIds?, regenerate? } → image.derivatives.create jobs

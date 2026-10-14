@@ -334,15 +334,24 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         return Ok(await ImageAssetMapper.ToResponseAsync(asset, storage, cancellationToken));
     }
 
-    /// <summary>Newest first, up to 200 per page.</summary>
+    /// <summary>
+    /// Newest first, up to 200 per page. Filters combine: approval, quality, chemistry, recipeCode (A03-B2-009 or a
+    /// prefix such as A03-B2), clayBody (or "none"), importBatchId, participantCode, cone ("06" or 6), hasThumbnail,
+    /// and q (file name, record id, recipe name or lab code).
+    /// </summary>
     [HttpGet]
-    public Task<PagedResult<ImageAssetResponse>> List([FromQuery] ApprovalStatus? approval, [FromQuery] QualityStatus? quality, [FromQuery] ChemistryStatus? chemistry, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
+    public async Task<ActionResult<PagedResult<ImageAssetResponse>>> List([FromQuery] ApprovalStatus? approval, [FromQuery] QualityStatus? quality, [FromQuery] ChemistryStatus? chemistry,
+        [FromQuery] string? recipeCode, [FromQuery] string? clayBody, [FromQuery] Guid? importBatchId, [FromQuery] string? participantCode, [FromQuery] string? cone,
+        [FromQuery] bool? hasThumbnail, [FromQuery] string? q, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
-        var query = db.ImageAssets.AsNoTracking().Include(x => x.ImportRecord).Include(x => x.CalculationResult).Include(x => x.Recipes).ThenInclude(x => x.Recipe).AsQueryable();
-        if (approval is not null) query = query.Where(x => x.ApprovalStatus == approval);
-        if (quality is not null) query = query.Where(x => x.QualityStatus == quality);
-        if (chemistry is not null) query = query.Where(x => x.ChemistryStatus == chemistry);
-        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async assets =>
+        IQueryable<ImageAsset> query;
+        try
+        {
+            query = AdminImageFilter.Apply(db.ImageAssets.AsNoTracking().Include(x => x.ImportRecord).Include(x => x.CalculationResult).Include(x => x.Recipes).ThenInclude(x => x.Recipe),
+                new AdminImageQuery(approval, quality, chemistry, recipeCode, clayBody, importBatchId, participantCode, cone, hasThumbnail, q), ingestionOptions.Value);
+        }
+        catch (ApiProblemException ex) { return ApiProblems.ToResult(HttpContext, ex); }
+        return await Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async assets =>
         {
             var result = new List<ImageAssetResponse>(assets.Count);
             foreach (var asset in assets) result.Add(await ImageAssetMapper.ToResponseAsync(asset, storage, cancellationToken));

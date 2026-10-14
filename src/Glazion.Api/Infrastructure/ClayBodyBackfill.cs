@@ -67,7 +67,13 @@ public static class ClayBodyBackfill
         if (selectors != 1) throw ApiProblems.Validation("imageIds", "Give exactly one of imageIds, importBatchId or participantCode.");
         if (selector.ImageIds is { Count: > 0 } ids) return query.Where(x => ids.Contains(x.Id));
         if (selector.ImportBatchId is { } batchId) return query.Where(x => x.ImportRecord != null && x.ImportRecord.BatchId == batchId);
-        var code = LabCode.NormalizeParticipant(selector.ParticipantCode!);
+        return ForParticipant(query, selector.ParticipantCode!);
+    }
+
+    /// <summary>A participant's images: the ones they uploaded plus the ones linked to their coded recipes.</summary>
+    public static IQueryable<ImageAsset> ForParticipant(IQueryable<ImageAsset> query, string participantCode)
+    {
+        var code = LabCode.NormalizeParticipant(participantCode);
         if (!LabCode.IsValidParticipant(code)) throw ApiProblems.Validation("participantCode", "Participant code must be a letter followed by two digits, e.g. P01.");
         var prefix = code + "-";
         return query.Where(x => (x.Upload != null && x.Upload.OwnerUser.ParticipantCode == code)
