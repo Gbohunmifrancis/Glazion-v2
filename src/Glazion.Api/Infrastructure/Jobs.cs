@@ -183,7 +183,10 @@ public sealed class JobWorker(IServiceScopeFactory scopeFactory, IOptions<Worker
                 break;
         }
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Job {JobId} ({JobType}) for {EntityType} {EntityId} -> {Status}", job.Id, job.JobType, job.EntityType, job.EntityId, job.Status);
+        // One line per job floods the log during bulk reindexing (Railway drops lines past its rate limit), so a
+        // success is Debug; anything else stays visible.
+        logger.Log(job.Status == JobStatus.Succeeded ? LogLevel.Debug : LogLevel.Information,
+            "Job {JobId} ({JobType}) for {EntityType} {EntityId} -> {Status}", job.Id, job.JobType, job.EntityType, job.EntityId, job.Status);
     }
 
     private static string? Truncate(string? value) => value is { Length: > 2000 } ? value[..2000] : value;
