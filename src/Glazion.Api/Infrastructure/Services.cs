@@ -46,6 +46,8 @@ public sealed class IngestionOptions
     public string[] AllowedAtmospheres { get; set; } = ["oxidation", "reduction", "neutral"];
     /// <summary>The dataset's three clay bodies (meeting 2026-10-10): every recipe is tested on each.</summary>
     public string[] AllowedClayBodies { get; set; } = ["porcelain", "stoneware", "red_body"];
+    /// <summary>Other spellings that mean an allowed clay body. The apps sent "red" before 2026-10-14.</summary>
+    public Dictionary<string, string> ClayBodyAliases { get; set; } = new(StringComparer.Ordinal) { ["red"] = "red_body" };
     /// <summary>
     /// When true, a capture upload without clayBody is refused (Toluwalope, 2026-10-14: compulsory). Off by default so
     /// the Capture app keeps working until it sends the field; turn on with Ingestion__RequireClayBodyAtCapture=true.
@@ -56,13 +58,14 @@ public sealed class IngestionOptions
 
     /// <summary>
     /// Canonical clay body key ("Red Body", "red-body" → "red_body"). Null when nothing was supplied; false when the
-    /// value is not one of AllowedClayBodies.
+    /// value is not one of AllowedClayBodies or a ClayBodyAliases key.
     /// </summary>
     public bool TryNormalizeClayBody(string? value, out string? clayBody)
     {
         clayBody = null;
         if (string.IsNullOrWhiteSpace(value)) return true;
         var key = string.Join('_', value.Trim().ToLowerInvariant().Split([' ', '-', '_'], StringSplitOptions.RemoveEmptyEntries));
+        if (ClayBodyAliases.TryGetValue(key, out var canonical)) key = canonical;
         if (!AllowedClayBodies.Contains(key, StringComparer.Ordinal)) return false;
         clayBody = key;
         return true;

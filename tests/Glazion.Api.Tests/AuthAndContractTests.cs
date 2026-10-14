@@ -40,6 +40,32 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task An_admin_set_password_replaces_the_old_one_and_signs_the_user_out()
+    {
+        var user = await AddUserAsync("potter");
+        var before = await Auth.LoginAsync("potter", "correct-horse", default);
+        await Auth.LoginAsync("potter", "correct-horse", default);
+
+        Assert.Equal(2, await Auth.SetPasswordAsync(user.Id, "new-glaze-pass", default));
+        Assert.All(await _db.Sessions.ToListAsync(), s => Assert.NotNull(s.RevokedAt));
+        Assert.Equal(401, (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.RefreshAsync(before.Tokens.RefreshToken, default))).Status);
+        Assert.Equal("invalid_credentials", (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.LoginAsync("potter", "correct-horse", default))).Code);
+        Assert.Equal(user.Id, (await Auth.LoginAsync("potter", "new-glaze-pass", default)).UserId);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("short")]
+    public async Task A_set_password_must_be_8_to_256_characters(string? password)
+    {
+        var user = await AddUserAsync("potter");
+        var hash = user.PasswordHash;
+        Assert.Equal(400, (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.SetPasswordAsync(user.Id, password, default))).Status);
+        Assert.Equal(hash, (await _db.Users.SingleAsync()).PasswordHash);
+        Assert.Equal(404, (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.SetPasswordAsync(Guid.NewGuid(), "long-enough-pass", default))).Status);
+    }
+
+    [Fact]
     public async Task Wrong_password_is_401_invalid_credentials()
     {
         await AddUserAsync("potter");

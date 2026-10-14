@@ -40,6 +40,7 @@ Admin (role Admin):
 ```text
 POST  /api/v2/admin/users                       { ..., participantCode? }
 PATCH /api/v2/admin/users/{userId}               { participantCode?, displayName? }   (status: PATCH …/{userId}/status)
+POST  /api/v2/admin/users/{userId}/password      { password }   sets a forgotten password; signs the user out everywhere
 POST  /api/v2/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote? }
 GET   /api/v2/admin/base-glazes?participantCode= register
 GET   /api/v2/admin/base-glazes/{code}           one base with its variations
