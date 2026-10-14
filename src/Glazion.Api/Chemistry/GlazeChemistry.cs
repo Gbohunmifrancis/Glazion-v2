@@ -5,7 +5,9 @@ using System.Text.RegularExpressions;
 
 namespace Glazion.Api.Chemistry;
 
-public sealed record RecipeRowInput(string? Material, JsonElement? Amount);
+/// <summary>A typed row. materialId (from the dropdown) wins over material: it resolves to the name of the entry the
+/// calculator uses for that id, which then goes through the same name lookup (handoff API.md).</summary>
+public sealed record RecipeRowInput(string? Material, JsonElement? Amount, string? MaterialId = null);
 public sealed record RecipeLine(string MaterialId, double PartsPct);
 
 /// <summary>Ratios as the apps read them; a ratio that can't be worked out is left out of the JSON.</summary>
@@ -26,7 +28,10 @@ public sealed record ChemResult(
 
 public sealed record RecipeResult(ChemResult Chem, IReadOnlyList<RecipeLine> Lines);
 
-/// <summary>Why a row did not reach the calculation. Additive diagnostics; the calculation itself is unchanged.</summary>
+/// <summary>
+/// Why a row did not reach the calculation, by its index in the request. Reasons are the apps' wording (handoff
+/// API.md): "no material", "no amount", "unknown material", "amount is not a number".
+/// </summary>
 public sealed record SkippedRow(int Index, string? Material, string Reason);
 
 /// <summary>
@@ -80,12 +85,14 @@ public static partial class GlazeChemistry
         for (var i = 0; i < rows.Count; i++)
         {
             var row = rows[i];
-            if (string.IsNullOrEmpty(row.Material)) { skipped?.Add(new(i, row.Material, "no_material")); continue; }
-            if (IsEmptyAmount(row.Amount)) { skipped?.Add(new(i, row.Material, "empty_amount")); continue; }
-            var material = FindByName(data, row.Material);
-            if (material is null) { skipped?.Add(new(i, row.Material, "material_not_found")); continue; }
+            var byId = !string.IsNullOrEmpty(row.MaterialId);
+            var name = byId ? (data.MaterialsById.TryGetValue(row.MaterialId!, out var picked) ? picked.Name : null) : row.Material;
+            if (!byId && string.IsNullOrEmpty(name)) { skipped?.Add(new(i, row.Material, "no material")); continue; }
+            if (IsEmptyAmount(row.Amount)) { skipped?.Add(new(i, name ?? row.MaterialId, "no amount")); continue; }
+            var material = name is null ? null : FindByName(data, name);
+            if (material is null) { skipped?.Add(new(i, name ?? row.MaterialId, "unknown material")); continue; }
             var amount = ParseFloat(row.Amount!.Value);
-            if (!double.IsFinite(amount)) { skipped?.Add(new(i, row.Material, "invalid_amount")); continue; }
+            if (!double.IsFinite(amount)) { skipped?.Add(new(i, material.Name, "amount is not a number")); continue; }
             lines.Add((material.Id, amount)); // negative amounts are not rejected here (the apps' inputs stop them)
         }
         if (lines.Count == 0) return null;
