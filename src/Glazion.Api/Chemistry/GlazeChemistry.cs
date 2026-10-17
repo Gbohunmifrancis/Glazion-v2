@@ -195,7 +195,7 @@ public static partial class GlazeChemistry
     }
 
     /// <summary>JavaScript Number() coercion, which is what arithmetic on an analysis value does.</summary>
-    private static double ToNumber(JsonElement value) => value.ValueKind switch
+    public static double ToNumber(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.Number => value.GetDouble(),
         JsonValueKind.Null => 0,

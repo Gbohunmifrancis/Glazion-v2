@@ -39,6 +39,10 @@ public sealed class KnowledgeOptions
     public string PineconeIndexHost { get; set; } = string.Empty;
     /// <summary>Empty = the default namespace, where the first build stored its knowledge entries.</summary>
     public string Namespace { get; set; } = string.Empty;
+    /// <summary>More namespaces on the same index, comma-separated (e.g. "glazes,firing,materials"), searched alongside Namespace.</summary>
+    public string Namespaces { get; set; } = string.Empty;
+    /// <summary>Knowledge in other indexes (Chat__Knowledge__Sources__0__IndexHost, …__Namespace, …__EmbeddingModel).</summary>
+    public List<KnowledgeIndexSource> Sources { get; set; } = [];
     public string PineconeApiVersion { get; set; } = "2025-01";
     /// <summary>Embeddings endpoint for questions; defaults to the chat model's OpenAI base URL and key.</summary>
     public string EmbeddingBaseUrl { get; set; } = string.Empty;
@@ -52,4 +56,12 @@ public sealed class KnowledgeOptions
     /// <summary>Metadata fields tried, in order, for an entry's title and body.</summary>
     public List<string> TitleFields { get; set; } = ["title", "question", "topic", "name"];
     public List<string> TextFields { get; set; } = ["answer", "content", "text", "body", "description"];
+}
+
+/// <summary>One more place knowledge is stored. EmbeddingModel defaults to Knowledge.EmbeddingModel and must be the model its vectors were built with.</summary>
+public sealed class KnowledgeIndexSource
+{
+    public string IndexHost { get; set; } = string.Empty;
+    public string Namespace { get; set; } = string.Empty;
+    public string? EmbeddingModel { get; set; }
 }

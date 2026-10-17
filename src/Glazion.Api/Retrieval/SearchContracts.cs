@@ -32,11 +32,18 @@ public sealed record SearchFiltersInput(IReadOnlyList<string>? TileVariantKeys, 
 public sealed record SearchFeedbackRequest(Guid SearchId, Guid ImageId, string? Feedback, string? Note);
 
 // Response (plan §10.4), with additive diagnostic fields.
+/// <remarks>
+/// <c>closestMatch</c> is the best image (items[0]); <c>similar</c> suggests other recipes, the best image of each,
+/// excluding the closest match's recipe. Both are additive: <c>items</c> is the ranked list as before.
+/// </remarks>
 public sealed record RecipeImageSearchResponse(
     Guid SearchId, SearchQuerySummary Query, SearchRankerSummary Ranker,
-    IReadOnlyList<SearchResultItem> Items, IReadOnlyList<string> Warnings, DateTimeOffset CreatedAt);
+    IReadOnlyList<SearchResultItem> Items, IReadOnlyList<string> Warnings, DateTimeOffset CreatedAt,
+    SearchResultItem? ClosestMatch = null, IReadOnlyList<SearchResultItem>? Similar = null);
 
-public sealed record SearchQuerySummary(string Type, string InputHash, string? CalculationProfile, string? RecipeCode);
+/// <summary><c>umf</c> is the chemistry the search used (calculated from the materials for raw_recipe); <c>colourants</c> the stains it found (null when unknown, e.g. a UMF query).</summary>
+public sealed record SearchQuerySummary(string Type, string InputHash, string? CalculationProfile, string? RecipeCode,
+    IReadOnlyDictionary<string, decimal>? Umf = null, IReadOnlyList<Glazion.Api.Chemistry.Colourant>? Colourants = null);
 public sealed record SearchRankerSummary(string Version, int CandidateCount, int ReturnedCount, double MinimumConfidence);
 
 public sealed record SearchResultItem(
@@ -57,7 +64,8 @@ public sealed record SearchResultItem(
 /// <summary>The four ranked dimensions plus the components behind them, so rank changes are diagnosable (plan §11.5).</summary>
 public sealed record SearchScoreBreakdown(
     double? ChemistrySimilarity, double? FiringCompatibility, double? LabelOrTextSimilarity, double? ImageSimilarity,
-    double? ChemistryCosine, double? ChemistryDistance, double? ChemistryCoverage, double? TextSimilarity, double? LabelMatch);
+    double? ChemistryCosine, double? ChemistryDistance, double? ChemistryCoverage, double? TextSimilarity, double? LabelMatch,
+    double? ColourantSimilarity = null);
 
 public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily, string? ClayBody = null);
 public sealed record SearchFiringSummary(decimal? ConeMin, decimal? ConeMax, string? Atmosphere);

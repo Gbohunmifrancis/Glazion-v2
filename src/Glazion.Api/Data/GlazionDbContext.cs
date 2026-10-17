@@ -244,6 +244,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.EmbeddingModel).HasMaxLength(128).IsRequired();
             entity.Property(x => x.EmbeddingVersion).HasMaxLength(64).IsRequired();
             entity.Property(x => x.VectorNamespace).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.VectorProvider).HasMaxLength(32);
             entity.Property(x => x.VectorId).HasMaxLength(255).IsRequired();
             entity.Property(x => x.LastErrorCode).HasMaxLength(64);
             entity.Property(x => x.MetadataJson).HasColumnType("jsonb");

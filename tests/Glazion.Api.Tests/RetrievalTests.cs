@@ -170,7 +170,7 @@ public sealed class RecipeImageSearchServiceTests
         Assert.NotNull(first.DisplayUrl);
         Assert.True(response.Items.All(i => i.ImageId != matte.Id) || response.Items.Single(i => i.ImageId == matte.Id).Score < first.Score);
         Assert.StartsWith("sha256:", response.Query.InputHash);
-        Assert.Equal("hybrid-ranker-1.0.0", response.Ranker.Version);
+        Assert.Equal("hybrid-ranker-1.1.0", response.Ranker.Version);
         Assert.Equal(2, response.Ranker.CandidateCount);
 
         var run = await f.Db.SearchRuns.SingleAsync(x => x.Id == response.SearchId);

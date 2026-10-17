@@ -27,7 +27,12 @@ public sealed class AdminIndexController(GlazionDbContext db, IVectorIndex vecto
     public async Task<ActionResult<IndexStatusResponse>> Status(CancellationToken cancellationToken)
     {
         var approved = await db.ImageAssets.CountAsync(x => x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed, cancellationToken);
-        var indexedImages = await db.IndexRecords.Where(x => x.EntityType == EntityTypes.Image && x.Indexable && x.IndexedAt != null).Select(x => x.EntityId).Distinct().CountAsync(cancellationToken);
+        // Only records this store confirmed count as indexed: right after a switch to Pinecone the backlog shows the re-send.
+        var provider = vectorIndex.ProviderName;
+        var legacyCounts = provider == "InMemory"; // records written before the provider was recorded came from the in-memory index
+        var indexedImages = await db.IndexRecords.Where(x => x.EntityType == EntityTypes.Image && x.Indexable && x.IndexedAt != null && x.SupersededAt == null
+                && (x.VectorProvider == provider || (legacyCounts && x.VectorProvider == null)))
+            .Select(x => x.EntityId).Distinct().CountAsync(cancellationToken);
         var namespaces = await db.IndexRecords.Where(x => x.EntityType == EntityTypes.Image)
             .GroupBy(x => new { x.VectorNamespace, x.Modality, x.EmbeddingModel, x.EmbeddingVersion })
             .Select(g => new { g.Key, Indexed = g.Count(x => x.Indexable && x.IndexedAt != null), Superseded = g.Count(x => x.SupersededAt != null), Errored = g.Count(x => x.LastErrorCode != null) })

@@ -43,7 +43,9 @@ A knowledge-base failure does not fail the send; the answer is then marked `low`
 
 ## Configuration
 
-Chat is off until configured. Railway service variables:
+Chat is off until configured. Knowledge can come from several Pinecone namespaces and indexes
+(`Chat__Knowledge__Namespaces`, `Chat__Knowledge__Sources__N__*`); see [deploy/pinecone.md](deploy/pinecone.md).
+Railway service variables:
 
 ```
 Chat__Provider=OpenAI

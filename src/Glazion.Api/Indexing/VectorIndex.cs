@@ -41,7 +41,10 @@ public abstract record VectorFilter
             case EqualTo eq:
                 return metadata.TryGetValue(eq.Field, out var v) && ValueEquals(v, eq.Value);
             case In @in:
-                return metadata.TryGetValue(@in.Field, out var iv) && iv is not null && @in.Values.Contains(Convert.ToString(iv, System.Globalization.CultureInfo.InvariantCulture)!, StringComparer.Ordinal);
+                if (!metadata.TryGetValue(@in.Field, out var iv) || iv is null) return false;
+                // A list-valued field matches when any element is one of the values (Pinecone's $in on a list).
+                if (iv is IEnumerable<string> list) return list.Any(x => @in.Values.Contains(x, StringComparer.Ordinal));
+                return @in.Values.Contains(Convert.ToString(iv, System.Globalization.CultureInfo.InvariantCulture)!, StringComparer.Ordinal);
             case GreaterOrEqual ge:
                 return metadata.TryGetValue(ge.Field, out var gv) && TryNumber(gv, out var gn) && gn >= ge.Value;
             case LessOrEqual le:
