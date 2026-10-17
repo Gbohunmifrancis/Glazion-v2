@@ -208,6 +208,33 @@ public sealed class ChatServiceTests
     }
 
     [Fact]
+    public async Task Invented_image_links_are_removed_from_a_tile_answer_and_the_model_is_told_not_to_write_them()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var tile = await f.AddIndexedTileAsync("P01-B1-005");
+        var model = new ScriptedModel(
+            Tool("search_recipe_images", new { umf = JsonDocument.Parse(BlueUmf).RootElement }),
+            Text("Tile #1 · P01-B1-005 is the closest.\n\n![Tile 1](https://example.com/image1)\n\nSee [the photo](https://example.com/image1) or [Digitalfire](https://digitalfire.com/glossary/crazing)."));
+        var chat = f.Service(model);
+        var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
+
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", CancellationToken.None);
+
+        Assert.Equal("Tile #1 · P01-B1-005 is the closest.\n\nSee the photo or [Digitalfire](https://digitalfire.com/glossary/crazing).", reply.AssistantMessage.Content);
+        Assert.Equal((tile.Id.ToString(), "image"), (reply.AssistantMessage.Sources![0].Id, reply.AssistantMessage.Sources[0].Kind));
+        Assert.Contains("Never write image links", model.Requests[0].Turns[0].Content);
+        Assert.Contains("do not write image links", model.Requests[1].Turns.Last(t => t.Role == "tool").Content);
+    }
+
+    [Theory]
+    [InlineData("A ![x](https://cdn.example/a.png) tile", "A  tile")]
+    [InlineData("[Tile 2](tile-2.png)", "Tile 2")]
+    [InlineData("[shot](https://placeholder.co/600)", "shot")]
+    [InlineData("[Glazy](https://glazy.org/recipes/1)", "[Glazy](https://glazy.org/recipes/1)")]
+    public void Only_images_and_placeholder_links_are_stripped(string answer, string expected) =>
+        Assert.Equal(expected, ChatService.StripInventedLinks(answer));
+
+    [Fact]
     public async Task Tile_search_respects_the_system_wide_switch()
     {
         await using var f = new Fixture(); await f.InitAsync();
