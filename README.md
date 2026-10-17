@@ -71,13 +71,16 @@ After step 10 the API creates an `ImageAsset` (the canonical `imageId`) and enqu
 
 ## Recipe-to-image search
 
-`POST /api/v2/recipe-image/search` takes a UMF or a stored recipe (by ID or lab code) plus optional firing and filters, and returns ranked, approved, real tile images with a score breakdown, matched fields, and limitations. It never fabricates a result: below the confidence threshold it returns `no_reliable_match`. Runs are persisted and can be re-read (`GET /api/v2/recipe-image/search/{id}`); `POST /api/v2/recipe-image/feedback` records relevance judgements for evaluation. Behind `Features:RecipeImageRetrieval` (off by default outside Development; admins can always search). Ranker, filters, and contracts: [`docs/recipe-to-image/04-search.md`](docs/recipe-to-image/04-search.md).
+`POST /api/v2/recipe-image/search` takes a recipe's **materials** (`raw_recipe`), a stored recipe (by ID or lab code) or a UMF, plus optional firing and filters. Materials are broken down into a UMF with the calculator, and stains, which have no oxide analysis and so do not show in a UMF, are compared separately by stain and amount. The response gives the computed UMF and stains (`query.umf`, `query.colourants`), the `closestMatch`, `similar` suggestions (the best image of each other recipe), and the ranked `items` with a score breakdown, matched fields and limitations. It never fabricates a result: below the confidence threshold it returns `no_reliable_match`. Runs are persisted and can be re-read (`GET /api/v2/recipe-image/search/{id}`); `POST /api/v2/recipe-image/feedback` records relevance judgements. Recipes and search are system scoped: every signed-in account searches the whole approved corpus and can search by any recipe; `Features:RecipeImageRetrieval` (on by default) switches search off for everyone at once. Ranker, stains, filters and contracts: [`docs/recipe-to-image/04-search.md`](docs/recipe-to-image/04-search.md). Moving the vector index to Pinecone so it survives restarts, and adding chat knowledge: [`docs/deploy/pinecone.md`](docs/deploy/pinecone.md).
 
 ```bash
 curl -X POST http://localhost:5136/api/v2/recipe-image/search \
   -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -H "Idempotency-Key: $(uuidgen)" \
-  -d '{"query":{"type":"umf","umf":{"Na2O":0.18,"K2O":0.12,"CaO":0.52,"MgO":0.18,"Al2O3":0.35,"B2O3":0.2,"SiO2":3.2}},
-       "firing":{"coneMin":6,"coneMax":6,"atmosphere":"oxidation"},"filters":{"tileVariantKeys":["white"]},"topK":12}'
+  -d '{"query":{"type":"raw_recipe","materials":[
+         {"rawName":"Minspar 200","amount":16},{"rawName":"Gerstley Borate","amount":20},{"rawName":"Ball Clay","amount":18},
+         {"rawName":"Ferro Frit 3124","amount":23},{"rawName":"Mahavir Potash Feldspar","amount":12.5},{"rawName":"Wollastonite","amount":2},
+         {"rawName":"Silica","amount":9},{"rawName":"Mason Stain 6001","amount":2.5}]},
+       "firing":{"coneMin":6,"coneMax":6,"atmosphere":"oxidation"},"topK":12}'
 ```
 
 ## Frontend

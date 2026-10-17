@@ -208,7 +208,7 @@ public sealed class ChatServiceTests
     }
 
     [Fact]
-    public async Task Tile_search_respects_the_feature_flag_for_non_admins()
+    public async Task Tile_search_respects_the_system_wide_switch()
     {
         await using var f = new Fixture(); await f.InitAsync();
         f.Features.RecipeImageRetrieval = false;
@@ -219,12 +219,12 @@ public sealed class ChatServiceTests
 
         var call = Assert.Single(reply.AssistantMessage.ToolCalls!);
         Assert.Null(call.SearchId);
-        Assert.Equal("Tile search is not enabled for this account yet.", call.Summary);
+        Assert.Equal("Tile search is switched off at the moment.", call.Summary);
         Assert.Equal("low", reply.AssistantMessage.Confidence);
     }
 
     [Fact]
-    public async Task Uploads_and_recipes_are_limited_to_what_the_user_may_see()
+    public async Task Recipes_are_system_scoped_but_uploads_stay_private()
     {
         await using var f = new Fixture(); await f.InitAsync();
         f.Db.Recipes.Add(new Recipe { Id = Guid.CreateVersion7(), Name = "Secret shino", SourceType = RecipeSourceType.Manual, OwnerUserId = f.Other.Id });
@@ -237,7 +237,7 @@ public sealed class ChatServiceTests
 
         var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show my shino and my uploads", CancellationToken.None);
 
-        Assert.Equal(["No recipe with that id, code or name is visible to you.", "Checked upload mine.jpg: Approved"], reply.AssistantMessage.ToolCalls!.Select(c => c.Summary));
+        Assert.Equal(["Looked up recipe Secret shino", "Checked upload mine.jpg: Approved"], reply.AssistantMessage.ToolCalls!.Select(c => c.Summary));
         var uploadsResult = model.Requests[1].Turns.Single(t => t.ToolCallId == "c2").Content!;
         Assert.Contains("mine.jpg", uploadsResult);
         Assert.DoesNotContain("theirs.jpg", uploadsResult);

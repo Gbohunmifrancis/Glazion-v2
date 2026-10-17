@@ -5,13 +5,17 @@ namespace Glazion.Api.Retrieval;
 
 public sealed class FeatureOptions
 {
-    /// <summary>R2I feature flag (plan Phase 0/4). Admins can always search so the corpus can be evaluated before release.</summary>
-    public bool RecipeImageRetrieval { get; set; }
+    /// <summary>
+    /// R2I switch (plan Phase 0/4). System scoped: on or off for every signed-in account alike, admins included.
+    /// On by default; set Features__RecipeImageRetrieval=false to pause search for everyone.
+    /// </summary>
+    public bool RecipeImageRetrieval { get; set; } = true;
 }
 
 public sealed class RetrievalOptions
 {
-    public string RankerVersion { get; set; } = "hybrid-ranker-1.0.0";
+    /// <summary>1.1.0 adds the colourant dimension (stains the UMF cannot see).</summary>
+    public string RankerVersion { get; set; } = "hybrid-ranker-1.1.0";
     public RankerWeights Weights { get; set; } = new();
     /// <summary>Results scoring below this are not returned; an empty result carries no_reliable_match (R2I-07).</summary>
     public double MinimumConfidence { get; set; } = 0.45;
@@ -29,6 +33,8 @@ public sealed class RetrievalOptions
     public double ChemistryCosineShare { get; set; } = 0.5;
     /// <summary>A candidate measuring fewer than this share of the query's oxides drops one confidence band.</summary>
     public double MinimumChemistryCoverage { get; set; } = 0.75;
+    /// <summary>How many other recipes to suggest next to the closest match (one image each).</summary>
+    public int SimilarCount { get; set; } = 8;
 }
 
 public sealed class RankerWeights
@@ -37,6 +43,8 @@ public sealed class RankerWeights
     public double Firing { get; set; } = 0.20;
     public double LabelOrText { get; set; } = 0.15;
     public double Image { get; set; } = 0.10;
+    /// <summary>Stain identity and amount (Colourants.Similarity). Dropped when either side's stains are unknown, e.g. a UMF-only query.</summary>
+    public double Colourant { get; set; } = 0.30;
 }
 
 public enum ConeMatch { NotRequested, Exact, Compatible, Unknown, Conflict }
@@ -173,7 +181,7 @@ public static class HybridRanker
     }
 
     /// <summary>Weighted mean over the dimensions that are available; unavailable ones are dropped and the rest renormalised.</summary>
-    public static double Combine(RankerWeights weights, double? chemistry, double? firing, double? labelOrText, double? image)
+    public static double Combine(RankerWeights weights, double? chemistry, double? firing, double? labelOrText, double? image, double? colourant = null)
     {
         double sum = 0, total = 0;
         void Add(double w, double? v) { if (v is { } x) { sum += w * Math.Clamp(x, 0, 1); total += w; } }
@@ -181,6 +189,7 @@ public static class HybridRanker
         Add(weights.Firing, firing);
         Add(weights.LabelOrText, labelOrText);
         Add(weights.Image, image);
+        Add(weights.Colourant, colourant);
         return total == 0 ? 0 : sum / total;
     }
 

@@ -26,6 +26,10 @@ public static class VectorMetadataKeys
     public const string RecipeId = "recipeId";
     public const string RecipeCode = "recipeCode";
     public const string Modality = "modality";
+    /// <summary>Material ids of the image's stains (materials with no oxide analysis), so tiles sharing a stain can be pulled in even when hundreds share one UMF.</summary>
+    public const string Colourants = "colourants";
+    /// <summary>True when the image's recipe adds a stain, false when it adds none; absent when unknown.</summary>
+    public const string Stained = "stained";
 }
 
 /// <summary>
@@ -56,7 +60,7 @@ public static class ImageIndexDocumentBuilder
     private static readonly JsonSerializerOptions LabelJson = new(JsonSerializerDefaults.Web);
 
     /// <summary>Requires asset.CalculationResult to be loaded when ChemistryStatus is Linked.</summary>
-    public static ImageIndexDocument Build(ImageAsset asset, Guid? primaryRecipeId = null)
+    public static ImageIndexDocument Build(ImageAsset asset, Guid? primaryRecipeId = null, IReadOnlyList<Chemistry.Colourant>? colourants = null)
     {
         var labels = ParseLabels(asset.LabelsJson);
         IReadOnlyDictionary<string, decimal>? umf = null;
@@ -100,6 +104,8 @@ public static class ImageIndexDocumentBuilder
         var recipeId = primaryRecipeId ?? primary?.RecipeId;
         if (recipeId is { } r) metadata[VectorMetadataKeys.RecipeId] = r.ToString("D");
         if (primary?.Recipe?.Code is { } recipeCode) metadata[VectorMetadataKeys.RecipeCode] = recipeCode;
+        if (colourants is { Count: > 0 }) metadata[VectorMetadataKeys.Colourants] = colourants.Select(c => c.MaterialId).ToList();
+        if (colourants is not null) metadata[VectorMetadataKeys.Stained] = colourants.Count > 0;
 
         var versions = new ImageIndexVersions(ChemistrySchema.Version, CanonicalTextBuilder.Version,
             asset.CalculationResult?.CalculationProfile, asset.CalculationResult?.CalculationVersion, asset.CalculationResult?.MaterialAnalysisVersion, asset.QualityPolicyVersion);

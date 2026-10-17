@@ -41,7 +41,8 @@ public sealed class RecipeImageSearchService(
         Guid? RecipeId, string? RecipeCode, Guid? CalculationResultId,
         FiringQuery Firing, bool Strict,
         IReadOnlyList<string> TileVariants, IReadOnlyList<string> Surface, IReadOnlyList<string> Opacity, IReadOnlyList<string> ColourFamily,
-        IReadOnlyList<string> ClayBodies, int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson);
+        IReadOnlyList<string> ClayBodies, int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson,
+        IReadOnlyList<Colourant>? Colourants);
 
     public async Task<RecipeImageSearchResponse> SearchAsync(RecipeImageSearchRequest request, SearchRequester requester, string? idempotencyKey, CancellationToken cancellationToken)
     {
@@ -83,9 +84,23 @@ public sealed class RecipeImageSearchService(
 
         var chemistryTask = QuerySafeAsync(new VectorQuery(chemistryNamespace, chemistryVector.Normalized(), poolSize, filter, IncludeMetadata: false), cancellationToken);
         var textTask = textVector is null ? Task.FromResult<IReadOnlyList<VectorMatch>?>(null) : QuerySafeAsync(new VectorQuery(textNamespace, textVector, poolSize, filter, IncludeMetadata: false), cancellationToken);
-        await Task.WhenAll(chemistryTask, textTask);
+        // Stains do not move the UMF, so hundreds of variations of one base share a chemistry vector and the plain
+        // KNN returns an arbitrary few of them. A second chemistry query restricted to tiles containing every one of
+        // the query's stains makes sure those are candidates (every, not any: an unanalysed common material, such as
+        // a whiting with no analysis, would otherwise match nearly every tile). A third keeps the closest unstained
+        // tiles, the base glaze itself, in view for the same reason.
+        var colourantTask = query.Colourants is { Count: > 0 } qc
+            ? QuerySafeAsync(new VectorQuery(chemistryNamespace, chemistryVector.Normalized(), poolSize,
+                VectorFilter.All([filter, .. qc.Select(c => VectorFilter.AnyOf(VectorMetadataKeys.Colourants, [c.MaterialId]))]), IncludeMetadata: false), cancellationToken)
+            : Task.FromResult<IReadOnlyList<VectorMatch>?>(null);
+        var unstainedTask = query.Colourants is not null
+            ? QuerySafeAsync(new VectorQuery(chemistryNamespace, chemistryVector.Normalized(), poolSize, VectorFilter.All(filter, VectorFilter.Eq(VectorMetadataKeys.Stained, false)), IncludeMetadata: false), cancellationToken)
+            : Task.FromResult<IReadOnlyList<VectorMatch>?>(null);
+        await Task.WhenAll(chemistryTask, textTask, colourantTask, unstainedTask);
         var chemistryMatches = chemistryTask.Result;
         var textMatches = textTask.Result;
+        var colourantMatches = colourantTask.Result;
+        var unstainedMatches = unstainedTask.Result;
         if (chemistryMatches is null && textMatches is null)
             throw new ApiProblemException(503, "vector_index_unavailable", "Search temporarily unavailable", "The vector index could not be queried. Retry shortly.");
         if (chemistryMatches is null) warnings.Add("chemistry_search_unavailable");
@@ -107,6 +122,8 @@ public sealed class RecipeImageSearchService(
         }
         Collect(chemistryMatches, chemistryNamespace, false);
         Collect(textMatches, textNamespace, true);
+        Collect(colourantMatches, chemistryNamespace, false);
+        Collect(unstainedMatches, chemistryNamespace, false);
         var candidateIds = matchedIn.Keys.ToList();
 
         // Authoritative rows: approval and quality come from PostgreSQL, never from vector metadata.
@@ -147,17 +164,23 @@ public sealed class RecipeImageSearchService(
             }
         }
 
-        var scored = eligible.Select(a => Score(a, query, textScores.TryGetValue(a.Id, out var t) ? t : null, requester)).ToList();
-        var ranked = scored.Where(x => x.Item.Score >= _options.MinimumConfidence)
+        ChemistryData? data = chemistry.TryGet(out var loaded, out _) ? loaded : null;
+        var scored = eligible.Select(a => Score(a, query, textScores.TryGetValue(a.Id, out var t) ? t : null, requester, data)).ToList();
+        var ordered = scored.Where(x => x.Item.Score >= _options.MinimumConfidence)
             .OrderByDescending(x => x.Item.Score)
             .ThenByDescending(x => x.VerifiedRecipe)
             .ThenByDescending(x => x.QualityPassed)
             .ThenByDescending(x => x.Item.ScoreBreakdown.ChemistryCoverage ?? 0)
             .ThenBy(x => x.Item.ImageId)
-            .Take(query.TopK)
-            .Select((x, i) => x.Item with { Rank = i + 1 })
+            .Select((x, i) => x with { Item = x.Item with { Rank = i + 1 } })
             .ToList();
+        var ranked = ordered.Take(query.TopK).Select(x => x.Item).ToList();
         if (ranked.Count == 0) warnings.Add(NoReliableMatch);
+        // Suggestions: the best image of each other recipe, so the list shows different glazes rather than more
+        // photographs of the closest one.
+        var closestGroup = ordered.Count > 0 ? ordered[0].GroupKey : (Guid?)null;
+        var similar = ordered.Where(x => x.GroupKey != closestGroup).GroupBy(x => x.GroupKey).Select(g => g.First().Item)
+            .Take(Math.Max(0, _options.SimilarCount)).ToList();
 
         var run = new SearchRun
         {
@@ -168,11 +191,12 @@ public sealed class RecipeImageSearchService(
             IdempotencyKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey,
             QuerySnapshotJson = JsonSerializer.Serialize(new
             {
-                query = new { query.Type, umf = JsonSerializer.Deserialize<JsonElement>(ChemistrySchema.CanonicalJson(query.Umf)), query.CalculationProfile, query.CalculationVersion, query.RecipeId, query.RecipeCode, query.CalculationResultId, firing = query.Firing, query.Strict, query.TopK, query.IncludeRecipeMetadata, oxideWeightPercent = query.OxideWeightPercentJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(query.OxideWeightPercentJson) },
+                similar,
+                query = new { query.Type, umf = JsonSerializer.Deserialize<JsonElement>(ChemistrySchema.CanonicalJson(query.Umf)), colourants = query.Colourants, query.CalculationProfile, query.CalculationVersion, query.RecipeId, query.RecipeCode, query.CalculationResultId, firing = query.Firing, query.Strict, query.TopK, query.IncludeRecipeMetadata, oxideWeightPercent = query.OxideWeightPercentJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(query.OxideWeightPercentJson) },
                 canonicalText = queryText,
-                versions = new { chemistrySchema = ChemistrySchema.Version, canonicalText = CanonicalTextBuilder.Version, embeddingModel = embeddings.Model, embeddingVersion = embeddings.Version, ranker = _options.RankerVersion, vectorProvider = vectorIndex.ProviderName },
+                versions = new { chemistrySchema = ChemistrySchema.Version, colourants = Colourants.Version, canonicalText = CanonicalTextBuilder.Version, embeddingModel = embeddings.Model, embeddingVersion = embeddings.Version, ranker = _options.RankerVersion, vectorProvider = vectorIndex.ProviderName },
                 ranker = new { _options.Weights, _options.MinimumConfidence, _options.HighConfidence, _options.MediumConfidence, _options.ConeTolerance, _options.ChemistryCosineShare, _options.MinimumChemistryCoverage, poolSize },
-                diagnostics = new { chemistryMatches = chemistryMatches?.Count, textMatches = textMatches?.Count, staleOrInaccessible, scored = scored.Count }
+                diagnostics = new { chemistryMatches = chemistryMatches?.Count, textMatches = textMatches?.Count, colourantMatches = colourantMatches?.Count, unstainedMatches = unstainedMatches?.Count, staleOrInaccessible, scored = scored.Count }
             }, Json),
             FiltersJson = JsonSerializer.Serialize(new { tileVariantKeys = query.TileVariants, clayBodies = query.ClayBodies, surface = query.Surface, opacity = query.Opacity, colourFamily = query.ColourFamily, strictFiring = query.Strict }, Json),
             CandidateCount = candidateIds.Count,
@@ -195,8 +219,10 @@ public sealed class RecipeImageSearchService(
 
         logger.LogInformation("Search {SearchId} ({Type}) candidates={Candidates} eligible={Eligible} returned={Returned} latencyMs={Latency}", run.Id, query.Type, candidateIds.Count, eligible.Count, ranked.Count, run.LatencyMs);
         var signed = await SignAsync(ranked, cancellationToken);
-        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(query.Type, "sha256:" + inputHash, query.CalculationProfile, query.RecipeCode),
-            new SearchRankerSummary(_options.RankerVersion, candidateIds.Count, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt);
+        var signedSimilar = await SignAsync(similar, cancellationToken);
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(query.Type, "sha256:" + inputHash, query.CalculationProfile, query.RecipeCode, query.Umf, query.Colourants),
+            new SearchRankerSummary(_options.RankerVersion, candidateIds.Count, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt,
+            signed.FirstOrDefault(), signedSimilar);
     }
 
     /// <summary>Returns a stored run with freshly signed URLs. Items whose image is no longer approved are withheld (re-authorised on every read).</summary>
@@ -217,6 +243,7 @@ public sealed class RecipeImageSearchService(
         var run = await db.SearchRuns.AsNoTracking().SingleOrDefaultAsync(x => x.Id == request.SearchId && x.RequesterUserId == requester.UserId, cancellationToken)
                   ?? throw new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID belongs to you.");
         var items = JsonSerializer.Deserialize<List<SearchResultItem>>(run.ResultsJson, Json) ?? [];
+        items.AddRange(SimilarFromSnapshot(run.QuerySnapshotJson));
         if (items.All(x => x.ImageId != request.ImageId))
             throw new ApiProblemException(422, "image_not_in_results", "Image not in results", "Feedback can only be given on an image returned by this search.");
 
@@ -267,6 +294,7 @@ public sealed class RecipeImageSearchService(
         IReadOnlyDictionary<string, decimal> umf = new Dictionary<string, decimal>();
         var chemistryWarnings = new List<string>();
         string? profile = null, version = null, recipeCode = null, oxideWeightPercentJson = null;
+        IReadOnlyList<Colourant>? colourants = null;
         Guid? recipeId = null, calculationResultId = null;
 
         if (type == "umf")
@@ -318,6 +346,8 @@ public sealed class RecipeImageSearchService(
             profile = GlazeChemistry.CalculationProfile;
             version = GlazeChemistry.CalculationVersion;
             oxideWeightPercentJson = JsonSerializer.Serialize(calculated.Chem.AnalysisPct);
+            colourants = Colourants.FromLines(calculated.Lines, data);
+            chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
         }
         else if (type == "recipe")
         {
@@ -331,9 +361,10 @@ public sealed class RecipeImageSearchService(
                 if (recipe is null || !await CanUseRecipeAsync(recipe, requester, cancellationToken))
                     throw new ApiProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not visible to you.");
                 var snapshot = await db.RecipeCalculationResults.AsNoTracking().Where(x => x.RecipeId == recipe.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
-                if (snapshot is null)
-                    throw new ApiProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
-                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot yet. Calculate it first with POST /api/v2/recipes/{recipe.Id:D}/calculate, or search with its UMF.");
+                // No stored snapshot yet: calculate from the recipe's own materials for this search (nothing is stored).
+                snapshot ??= TransientSnapshot(recipe)
+                    ?? throw new ApiProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
+                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot and no material rows to calculate from. Search with its materials or its UMF instead.");
                 using var document = JsonDocument.Parse(snapshot.UmfJson);
                 var validation = ChemistrySchema.ValidateUmf(document.RootElement);
                 if (!validation.IsValid)
@@ -344,7 +375,20 @@ public sealed class RecipeImageSearchService(
                 version = snapshot.CalculationVersion;
                 recipeId = recipe.Id;
                 recipeCode = recipe.Code;
-                calculationResultId = snapshot.Id;
+                calculationResultId = snapshot.Id == Guid.Empty ? null : snapshot.Id;
+                if (snapshot.Id == Guid.Empty) chemistryWarnings.Add("calculated_for_this_search");
+                if (chemistry.TryGet(out var recipeData, out _))
+                {
+                    var lines = Colourants.LinesFromSnapshot(snapshot);
+                    if (lines is null)
+                        try { lines = GlazeChemistry.CalculateRecipe(UmfCalculationService.RowsFromRecipe(recipe), recipeData)?.Lines; }
+                        catch (ApiProblemException) { lines = null; }
+                    if (lines is not null)
+                    {
+                        colourants = Colourants.FromLines(lines, recipeData);
+                        chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
+                    }
+                }
             }
         }
 
@@ -352,14 +396,34 @@ public sealed class RecipeImageSearchService(
         return new CanonicalQuery(type!, umf, profile, version, recipeId, recipeCode, calculationResultId,
             new FiringQuery(coneMin, coneMax, atmosphere), strict, variants,
             Normalise(request.Filters?.Surface), Normalise(request.Filters?.Opacity), Normalise(request.Filters?.ColourFamily),
-            clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson);
+            clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson, colourants);
     }
 
-    /// <summary>Who may search by a stored recipe: admins; the owner; anyone a capture code assigns it to; and anyone for imported corpus recipes.</summary>
-    public async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
+    /// <summary>
+    /// Recipes are system scoped: every active recipe can be searched by, and shown on results to, any signed-in
+    /// account, whoever created it. Kept as one method so a future rule has a single place to live.
+    /// </summary>
+    public Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken) => Task.FromResult(recipe.IsActive);
+
+    /// <summary>A snapshot calculated in memory from the recipe's rows, or null when they cannot be calculated.</summary>
+    private RecipeCalculationResult? TransientSnapshot(Recipe recipe)
     {
-        if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
-        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken);
+        if (!chemistry.TryGet(out var data, out _)) return null;
+        RecipeResult? result;
+        try
+        {
+            var rows = UmfCalculationService.RowsFromRecipe(recipe);
+            if (UmfCalculationService.Resolve(data, rows, chemistry.Curation).Any(r => r.Status != "resolved")) return null;
+            result = GlazeChemistry.CalculateRecipe(rows, data);
+        }
+        catch (ApiProblemException) { return null; } // no material rows, or mixed units
+        if (result is null || result.Chem.FluxSum <= GlazeChemistry.Zero) return null;
+        return new RecipeCalculationResult
+        {
+            Id = Guid.Empty, RecipeId = recipe.Id, CalculationProfile = GlazeChemistry.CalculationProfile, CalculationVersion = GlazeChemistry.CalculationVersion,
+            ChemistrySchemaVersion = ChemistrySchema.Version, UmfJson = JsonSerializer.Serialize(result.Chem.Umf),
+            InputJson = JsonSerializer.Serialize(new { lines = result.Lines }, Json)
+        };
     }
 
     // ---- Filters (plan §11.6) ----
@@ -404,9 +468,10 @@ public sealed class RecipeImageSearchService(
 
     // ---- Ranking (plan §11.5) ----
 
-    private sealed record Scored(SearchResultItem Item, bool VerifiedRecipe, bool QualityPassed);
+    /// <summary>GroupKey is the image's primary recipe (or the image itself), used only to pick one suggestion per recipe.</summary>
+    private sealed record Scored(SearchResultItem Item, bool VerifiedRecipe, bool QualityPassed, Guid GroupKey);
 
-    private Scored Score(ImageAsset asset, CanonicalQuery query, double? textSimilarity, SearchRequester requester)
+    private Scored Score(ImageAsset asset, CanonicalQuery query, double? textSimilarity, SearchRequester requester, ChemistryData? data)
     {
         var labels = ParseLabels(asset.LabelsJson);
         var limitations = new List<string>();
@@ -481,25 +546,42 @@ public sealed class RecipeImageSearchService(
         // without a confidence penalty because the query never offered that modality.
         double? imageSimilarity = null;
 
-        var score = HybridRanker.Combine(_options.Weights, chemistry?.Similarity, firing.Score, labelOrText, imageSimilarity);
+        // Colourants: the stains the UMF cannot see, compared by identity and amount.
+        double? colourant = null;
+        var tileColourants = data is null ? null : Colourants.ForAsset(asset, data);
+        if (query.Colourants is { } qc)
+        {
+            if (tileColourants is null) limitations.Add("This tile's materials are not recorded, so stains were not compared.");
+            else
+            {
+                colourant = Colourants.Similarity(qc, tileColourants);
+                if (qc.Count > 0 && colourant >= 0.8) matched.Add("colourants");
+                if (colourant < 1) limitations.Add($"Stains or other materials without an oxide analysis differ: you searched {Colourants.Describe(qc)}; this tile has {Colourants.Describe(tileColourants)}.");
+            }
+        }
+        else if (tileColourants is { Count: > 0 })
+            limitations.Add($"This tile adds {Colourants.Describe(tileColourants)}, which has no oxide analysis and so does not show in a UMF.");
+
+        var score = HybridRanker.Combine(_options.Weights, chemistry?.Similarity, firing.Score, labelOrText, imageSimilarity, colourant);
         var band = HybridRanker.Band(score, reductions, _options);
 
         var primary = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).FirstOrDefault();
         if (primary is { Verified: false }) limitations.Add("The recipe link has not been verified by a curator.");
         if (asset.QualityStatus == QualityStatus.NeedsReview) limitations.Add("Approved with image-quality notes: " + string.Join(", ", ParseList(asset.QualityReasonsJson)) + ".");
 
-        var mayShowRecipe = primary?.Recipe is { } r && query.IncludeRecipeMetadata && (requester.IsAdmin || r.OwnerUserId == requester.UserId || r.SourceType == RecipeSourceType.Imported);
+        // Recipes are system scoped: shown to any signed-in account that asks for them.
+        var mayShowRecipe = primary?.Recipe is not null && query.IncludeRecipeMetadata;
         var source = mayShowRecipe
             ? new SearchSourceSummary("approved_image", primary!.RecipeId, primary.Recipe!.Code, "recipe")
             : new SearchSourceSummary("approved_image", null, null, "image_only");
 
         var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
-            new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch)),
+            new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch), R(colourant)),
             matched.Distinct().ToList(),
             new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody),
             new SearchFiringSummary(asset.ConeMin, asset.ConeMax, asset.Atmosphere),
             source, limitations);
-        return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed);
+        return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed, primary?.RecipeId ?? asset.Id);
     }
 
     // ---- Persistence and URLs ----
@@ -515,11 +597,30 @@ public sealed class RecipeImageSearchService(
         var visible = items.Where(x => stillApproved.Contains(x.ImageId)).ToList();
         if (visible.Count < items.Count) warnings.Add("results_changed_since_search");
         var signed = await SignAsync(visible, cancellationToken);
+        var similarStored = SimilarFromSnapshot(run.QuerySnapshotJson);
+        var similarIds = similarStored.Select(x => x.ImageId).ToList();
+        var similarApproved = similarIds.Count == 0 ? [] : await db.ImageAssets.AsNoTracking()
+            .Where(x => similarIds.Contains(x.Id) && x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed)
+            .Select(x => x.Id).ToHashSetAsync(cancellationToken);
+        var signedSimilar = await SignAsync(similarStored.Where(x => similarApproved.Contains(x.ImageId)).ToList(), cancellationToken);
         using var snapshot = JsonDocument.Parse(run.QuerySnapshotJson);
         var q = snapshot.RootElement.GetProperty("query");
         string? Str(string name) => q.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
-        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(run.QueryType, "sha256:" + run.InputHash, Str("calculationProfile"), Str("recipeCode")),
-            new SearchRankerSummary(run.RankerVersion, run.CandidateCount, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt);
+        IReadOnlyDictionary<string, decimal>? umf = q.TryGetProperty("umf", out var u) && u.ValueKind == JsonValueKind.Object ? u.Deserialize<Dictionary<string, decimal>>(Json) : null;
+        IReadOnlyList<Colourant>? colourants = q.TryGetProperty("colourants", out var c) && c.ValueKind == JsonValueKind.Array ? c.Deserialize<List<Colourant>>(Json) : null;
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(run.QueryType, "sha256:" + run.InputHash, Str("calculationProfile"), Str("recipeCode"), umf, colourants),
+            new SearchRankerSummary(run.RankerVersion, run.CandidateCount, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt,
+            signed.FirstOrDefault(), signedSimilar);
+    }
+
+    private static List<SearchResultItem> SimilarFromSnapshot(string querySnapshotJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(querySnapshotJson);
+            return doc.RootElement.TryGetProperty("similar", out var s) && s.ValueKind == JsonValueKind.Array ? s.Deserialize<List<SearchResultItem>>(Json) ?? [] : [];
+        }
+        catch (JsonException) { return []; }
     }
 
     private async Task<List<SearchResultItem>> SignAsync(IReadOnlyList<SearchResultItem> items, CancellationToken cancellationToken)
@@ -570,6 +671,10 @@ public sealed class RecipeImageSearchService(
             q.TopK,
             q.IncludeRecipeMetadata
         });
+        // Stains join the hash only when known, so UMF-query hashes stay as before and two recipes that differ only
+        // in stain no longer share one.
+        if (q.Colourants is { } colourants)
+            canonical += "|colourants:" + string.Join(";", colourants.Select(c => $"{c.MaterialId}={c.PercentOfBase.ToString("R", System.Globalization.CultureInfo.InvariantCulture)}"));
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
     }
 

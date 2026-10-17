@@ -365,6 +365,8 @@ public sealed class IndexRecord
     public string VectorNamespace { get; set; } = string.Empty;
     public string VectorId { get; set; } = string.Empty;
     public string MetadataJson { get; set; } = "{}";
+    /// <summary>The vector store that confirmed this record ("InMemory", "Pinecone"). After a switch, records from another store are re-sent.</summary>
+    public string? VectorProvider { get; set; }
     public DateTimeOffset? IndexedAt { get; set; }
     public DateTimeOffset? SupersededAt { get; set; }
     public string? LastErrorCode { get; set; }

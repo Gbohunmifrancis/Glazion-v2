@@ -24,7 +24,7 @@ public static class IndexJobs
 /// provider confirms; a failed provider call leaves the prior good record untouched; a new embedding version is
 /// upserted first and the old version's vector deleted and marked superseded only after the new one is live.
 /// </summary>
-public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILogger<ImageIndexer> logger)
+public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILogger<ImageIndexer> logger, Chemistry.ChemistryDataProvider? chemistry = null)
 {
     private const string ChemistryModel = "none";
 
@@ -34,7 +34,9 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
             .SingleOrDefaultAsync(x => x.Id == imageId, cancellationToken);
         if (asset is null) return JobResult.Fail("asset_not_found");
 
-        var document = ImageIndexDocumentBuilder.Build(asset);
+        IReadOnlyList<Chemistry.Colourant>? colourants = null;
+        if (chemistry is not null && chemistry.TryGet(out var data, out _)) colourants = Chemistry.Colourants.ForAsset(asset, data);
+        var document = ImageIndexDocumentBuilder.Build(asset, colourants: colourants);
         var records = await db.IndexRecords.Where(x => x.EntityType == EntityTypes.Image && x.EntityId == imageId).ToListAsync(cancellationToken);
 
         try
@@ -156,9 +158,10 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
         return record;
     }
 
-    private static void Confirm(IndexRecord record, ImageAsset asset, ImageIndexDocument document, IReadOnlyDictionary<string, object> metadata, string? chemistryHash)
+    private void Confirm(IndexRecord record, ImageAsset asset, ImageIndexDocument document, IReadOnlyDictionary<string, object> metadata, string? chemistryHash)
     {
         var now = DateTimeOffset.UtcNow;
+        record.VectorProvider = vectorIndex.ProviderName;
         record.SourceVersion = asset.SourceVersion;
         record.Indexable = true;
         record.ApprovalStatus = asset.ApprovalStatus;
@@ -187,16 +190,16 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
     private static string Truncate(string value) => value.Length > 2000 ? value[..2000] : value;
 }
 
-public sealed class IndexImageUpsertHandler(IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILoggerFactory loggerFactory) : IJobHandler
+public sealed class IndexImageUpsertHandler(IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILoggerFactory loggerFactory, Chemistry.ChemistryDataProvider chemistry) : IJobHandler
 {
     public string JobType => JobTypes.IndexImageUpsert;
     public Task<JobResult> HandleAsync(ProcessingJob job, GlazionDbContext db, CancellationToken cancellationToken)
-        => new ImageIndexer(db, vectorIndex, embeddings, loggerFactory.CreateLogger<ImageIndexer>()).SyncAsync(job.EntityId, cancellationToken);
+        => new ImageIndexer(db, vectorIndex, embeddings, loggerFactory.CreateLogger<ImageIndexer>(), chemistry).SyncAsync(job.EntityId, cancellationToken);
 }
 
-public sealed class IndexImageRemoveHandler(IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILoggerFactory loggerFactory) : IJobHandler
+public sealed class IndexImageRemoveHandler(IVectorIndex vectorIndex, ITextEmbeddingProvider embeddings, ILoggerFactory loggerFactory, Chemistry.ChemistryDataProvider chemistry) : IJobHandler
 {
     public string JobType => JobTypes.IndexImageRemove;
     public Task<JobResult> HandleAsync(ProcessingJob job, GlazionDbContext db, CancellationToken cancellationToken)
-        => new ImageIndexer(db, vectorIndex, embeddings, loggerFactory.CreateLogger<ImageIndexer>()).SyncAsync(job.EntityId, cancellationToken);
+        => new ImageIndexer(db, vectorIndex, embeddings, loggerFactory.CreateLogger<ImageIndexer>(), chemistry).SyncAsync(job.EntityId, cancellationToken);
 }

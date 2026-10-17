@@ -21,18 +21,34 @@ GET  /api/v2/recipe-image/search/{searchId}  owner or admin; results re-authoris
 POST /api/v2/recipe-image/feedback           { searchId, imageId, feedback: relevant | not_relevant, note? }
 ```
 
-Behind the feature flag `Features:RecipeImageRetrieval` (plan Phase 4 step 7). It is **off** in
-`appsettings.json` and on in Development. Admins can always search, so the corpus can be
-evaluated before the flag is enabled for participants; everyone else gets
-`403 feature_disabled`.
+Search is **system scoped**: every signed-in, active account gets the same search over the whole
+approved corpus, whatever its role. `Features:RecipeImageRetrieval` (default **on**) is a switch for
+everyone at once; with it off, every account, admins included, gets `403 feature_disabled`.
+A saved search run is the one thing tied to a person: it is read back by whoever ran it (or an admin).
 
 ## 2. Query types
 
 | `query.type` | Input | Behaviour |
 |--------------|-------|-----------|
 | `umf` | `umf` object, optional `calculationProfile`, `calculationVersion`, `oxideWeightPercent` | Validated against `oxide-vector-v1` (unknown oxide, negative or non-numeric value, zero flux → 400). `oxideWeightPercent` is stored in the run snapshot but not ranked. |
-| `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Uses the recipe's newest calculation snapshot. Visible to admins, the owner, anyone a capture code assigns it to, and anyone for imported corpus recipes; otherwise `404 recipe_not_found`. No snapshot → `422 recipe_chemistry_unavailable`. |
-| `raw_recipe` | `materials: [{rawName, amount, unit}]` | Calculated with the ported client calculator ([umf-calculator.md](../umf-calculator.md)). Every row must resolve to a material in the list, otherwise `422 materials_unresolved` lists each row's status and suggestions; rows are never dropped silently (R2I-02, UMF-02). Mixed units are rejected. |
+| `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Any active recipe, whoever created it (recipes are system scoped). Uses its newest calculation snapshot; with none, its chemistry is calculated from its own material rows for this search, nothing is stored, and `warnings` carries `calculated_for_this_search`. No snapshot and no usable rows → `422 recipe_chemistry_unavailable`. Unknown or inactive → `404 recipe_not_found`. |
+| `raw_recipe` | `materials: [{rawName, amount, unit}]` (or `materialId` from the materials dropdown) | **The main way to search: the materials of a recipe.** Calculated with the ported client calculator ([umf-calculator.md](../umf-calculator.md)) into a UMF, and its stains read off separately (§2.1). Every row must resolve to a material in the list, otherwise `422 materials_unresolved` lists each row's status and suggestions; rows are never dropped silently (R2I-02, UMF-02). Mixed units are rejected. |
+
+### 2.1 Stains and other materials without an oxide analysis
+
+A stain such as Mason 6001 has no oxide analysis in the materials list, so it adds nothing to a UMF: base +
+2.5% Alpine Rose, base + 10% Alpine Rose and the plain base have exactly the same UMF. In the production
+corpus that is 318 variations of `P01-B1` on one chemistry vector. The UMF alone cannot pick the right tile.
+
+So every query and every tile also carries its **colourant mix**: each material with no analysis and its
+amount per 100 parts of the analysed materials (base 100 + 2.5 stain → 2.5), read from the calculator's lines
+(`Colourants`, `colourants-v1`). It is compared as a weighted Jaccard (Σ min / Σ max per material): the same
+stain at the same amount scores 1, 2.5% against 5% scores 0.5, another stain or none scores 0, and two
+glazes with no such material score 1. It is its own ranker dimension (§4).
+
+845 of the 2,830 shipped materials have no analysis. 333 of them are stains; the rest are data gaps (for
+example Marblewhite Whiting). Each such material in a query adds a warning
+`no_oxide_analysis:<name>`, because the UMF the search shows leaves it out.
 
 A lab-coded variation becomes searchable by its code once `POST /api/v2/recipes/by-code/{code}/calculate`
 has stored its snapshot; before that, searching by its code returns `recipe_chemistry_unavailable`.
@@ -48,6 +64,9 @@ preferences. `topK` defaults to 12, maximum 50.
 2  hard filters                       → approvalStatus = approved AND indexable = true
                                         [+ tileVariant IN …] [+ strict: cone ranges overlap, atmosphere =]
 3  chemistry KNN   ┐ in parallel      → images-chemistry-oxide-vector-v1, topK = clamp(max(50, 8·topK), …, 400)
+3b same-stain KNN  │                  → the same chemistry query, only tiles whose `colourants` hold every one of the query's
+3c unstained KNN   │                    (3b) or tiles with `stained = false` (3c); without them, hundreds of tiles on one
+   │               │                    UMF would leave the right stain, or the base itself, out of the pool
 4  text KNN        ┘                  → images-text-{embeddingVersion}, same pool, query canonical text embedded
 6  union candidate IDs
 7  load authoritative PostgreSQL rows → approval and quality re-checked; pinned UMF snapshot; labels; recipe links
@@ -56,7 +75,19 @@ preferences. `topK` defaults to 12, maximum 50.
    fill missing text scores           → candidates found only by chemistry KNN get their stored text vector fetched
 9  hybrid rank                        → §4
 10 top K, signed URLs, persist run    → display/thumbnail URLs signed per item, lab code as download filename
+11 closest match + similar            → closestMatch = items[0]; similar = the best image of each other recipe
+                                        (Retrieval:SimilarCount, default 8), so suggestions are different glazes
 ```
+
+The response adds, without changing `items`:
+
+| Field | Meaning |
+|-------|---------|
+| `query.umf` | The UMF the search used: calculated from the materials for `raw_recipe`, the snapshot's for `recipe`. |
+| `query.colourants` | `[{ materialId, name, percentOfBase }]`; null for a `umf` query (unknown). |
+| `closestMatch` | The best image (same object as `items[0]`). |
+| `similar` | Other recipes, one image each, best first; may include recipes beyond `topK`. Feedback is accepted on them. |
+| `scoreBreakdown.colourantSimilarity` | §2.1; null when either side's stains are unknown. |
 
 Image KNN (step 5) runs only for image queries, which this release does not accept.
 
@@ -64,12 +95,15 @@ If one modality's vector query fails, search continues on the other and adds
 `chemistry_search_unavailable` or `text_search_unavailable` to `warnings`. If both fail the
 response is `503 vector_index_unavailable`.
 
-## 4. Ranker `hybrid-ranker-1.0.0`
+## 4. Ranker `hybrid-ranker-1.1.0`
 
 ```
 finalScore = Σ wᵢ·sᵢ / Σ wᵢ   over available dimensions
-             w = chemistry 0.55, firing 0.20, labelOrText 0.15, image 0.10   (Retrieval:Weights)
+             w = chemistry 0.55, firing 0.20, labelOrText 0.15, image 0.10, colourant 0.30   (Retrieval:Weights)
 ```
+
+1.1.0 adds the colourant dimension (§2.1). It is dropped for a `umf` query, whose stains are unknown, and for
+a tile whose materials are not recorded (a supplied-UMF import); those results say so in `limitations`.
 
 Unavailable dimensions are dropped and the rest renormalised (PRD §5.6). Weights, thresholds,
 and every version are written into the run snapshot.
@@ -159,9 +193,9 @@ unrecorded cone or atmosphere, an unverified recipe link, approval with quality 
 ### 4.6 Recipe metadata visibility
 
 `includeRecipeMetadata: true` returns `source.recipeId` and `source.recipeCode` with
-`metadataVisibility: "recipe"` only when the requester is an admin, owns the recipe, or the
-recipe is an imported corpus recipe. Otherwise the source is `image_only`. PRD §17 lists this
-visibility as an open decision; this is the conservative default.
+`metadataVisibility: "recipe"` for every result that has a recipe, to any signed-in account: recipes are
+system scoped (decided 2026-10-17, closing PRD §17's open question). Without it, or for a tile with no
+recipe, the source is `image_only`.
 
 ## 5. Persistence
 
@@ -183,9 +217,21 @@ It is evaluation data and never changes weights or labels (R2I-08).
 
 The in-memory vector index lives in the API process and starts empty, while `IndexRecords`
 persist. On startup with that provider the API re-queues index sync for every approved image,
-so local search matches the manifest. Pinecone never needs this.
+so local search matches the manifest.
+
+With Pinecone (production, [deploy/pinecone.md](../deploy/pinecone.md)) vectors survive restarts. Each
+`IndexRecords` row records which store confirmed it (`VectorProvider`); on startup the API re-sends only the
+approved images that have no live record from the configured store. After the switch from the in-memory
+index that is every image once; on later starts it is none. `GET /admin/index/status` counts as indexed only
+what the current store confirmed, so the backlog shows the re-send draining.
 
 ## 7. Verified
+
+Colourants (2026-10-17): unit tests cover the mix arithmetic, the similarity, list filters, and a search in
+which 60 tiles of another stain share the query's exact UMF; the 2.5% tile still ranks first, 5% of the same
+stain is the first suggestion, then the other stain and the plain base, and a saved search returns the same.
+End to end on PostgreSQL 16 with the in-memory index, then again after switching to Pinecone stand-ins
+(22- and 256-dimension indexes): all 63 images were re-sent at startup and the search gave the same results.
 
 Unit tests cover the firing table, chemistry comparison, renormalisation, bands, hard filters,
 stale and rejected vector exclusion, `no_reliable_match`, idempotency, re-authorisation on read,

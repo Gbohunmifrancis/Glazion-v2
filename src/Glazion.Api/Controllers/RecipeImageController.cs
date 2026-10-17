@@ -42,9 +42,9 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
 
     private SearchRequester Requester() => new(User.GetUserId(), User.IsAdmin());
 
-    private bool Disabled() => !features.Value.RecipeImageRetrieval && !User.IsAdmin();
+    private bool Disabled() => !features.Value.RecipeImageRetrieval;
 
-    private ObjectResult FeatureDisabled() => ToProblem(new ApiProblemException(403, "feature_disabled", "Recipe-to-image search is not enabled", "Recipe-to-image search is not enabled for this account yet."));
+    private ObjectResult FeatureDisabled() => ToProblem(new ApiProblemException(403, "feature_disabled", "Recipe-to-image search is not enabled", "Recipe-to-image search is switched off at the moment."));
 
     private ObjectResult ToProblem(ApiProblemException ex) => ApiProblems.ToResult(HttpContext, ex);
 }

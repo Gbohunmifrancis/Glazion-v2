@@ -59,6 +59,15 @@ is `null` when no structured recipe is attached, which is what the admin app's "
 | `downloadUrl` lifetime | 10 minutes (`R2:PresignedReadMinutes`). Lists left open show broken thumbnails after that; refetch on focus. |
 | Upload search filters | `GET /admin/uploads` filters by `status` and `ownerUserId` as the types define. Admin users and recipes also accept additive `search`, `status` and `activeOnly` filters the apps do not send yet. |
 
+## 4a. Search by materials (2026-10-17)
+
+The main app's search sends the recipe's materials: `query: { type: "raw_recipe", materials: [{ rawName | materialId, amount, unit }] }`.
+Additive response fields: `query.umf` (the calculated UMF, to show the breakdown), `query.colourants`
+(`[{ materialId, name, percentOfBase }]`: stains and other materials without an oxide analysis),
+`closestMatch` (= `items[0]`) and `similar` (one image per other recipe, best first, to show as "similar
+glazes"), and `scoreBreakdown.colourantSimilarity`. A warning `no_oxide_analysis:<name>` names each material
+the UMF leaves out. Details: [`recipe-to-image/04-search.md`](recipe-to-image/04-search.md) §2.1 and §3.
+
 ## 4. Additions from the 2026-10-10 meeting (2026-10-13)
 
 All additive; existing calls behave as before. Background: [`meetings/2026-10-10-recipe-variations.md`](meetings/2026-10-10-recipe-variations.md).

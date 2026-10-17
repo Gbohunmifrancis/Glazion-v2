@@ -147,7 +147,7 @@ try
         if (builder.Configuration.GetValue<bool>("Database:ApplyMigrationsOnStartup")) await db.Database.MigrateAsync();
         await BootstrapAdminAsync(db, scope.ServiceProvider.GetRequiredService<IPasswordService>(), builder.Configuration);
         await LoadMaterialOverridesAsync(scope.ServiceProvider.GetRequiredService<MaterialCatalog>());
-        await RehydrateInMemoryIndexAsync(db, scope.ServiceProvider.GetRequiredService<IVectorIndex>(), builder.Configuration);
+        await RehydrateInMemoryIndexAsync(db, scope.ServiceProvider.GetRequiredService<IVectorIndex>(), scope.ServiceProvider.GetRequiredService<ITextEmbeddingProvider>(), builder.Configuration);
     }
 
     await app.RunAsync();
@@ -159,10 +159,40 @@ catch (Exception ex)
 finally { await Log.CloseAndFlushAsync(); }
 
 // The in-memory vector index lives in this process only and starts empty, while IndexRecords persist. Re-queue sync
-// for every approved image so local search matches the manifest. A durable provider (Pinecone) never needs this.
-static async Task RehydrateInMemoryIndexAsync(GlazionDbContext db, IVectorIndex index, IConfiguration configuration)
+// for every approved image so local search matches the manifest. A durable provider (Pinecone) only needs the images
+// it has not confirmed itself (the first start after switching to it).
+static async Task RehydrateInMemoryIndexAsync(GlazionDbContext db, IVectorIndex index, ITextEmbeddingProvider embeddings, IConfiguration configuration)
 {
-    if (index is not InMemoryVectorIndex || !configuration.GetValue("Worker:Enabled", true)) return;
+    if (!configuration.GetValue("Worker:Enabled", true)) return;
+    if (index is not InMemoryVectorIndex)
+    {
+        // A durable store keeps its vectors across restarts, but after a switch (InMemory → Pinecone, or a new index)
+        // it holds none of the images the manifest calls indexed. Re-send every approved image that has no live
+        // record confirmed by this store; on later starts this finds nothing.
+        var provider = index.ProviderName;
+        if (index is PineconeVectorIndex pinecone)
+        {
+            try
+            {
+                var problems = await pinecone.CheckDimensionsAsync(ChemistrySchema.OxideOrder.Count, embeddings.Dimension, CancellationToken.None);
+                foreach (var problem in problems) Log.Error("Pinecone: {Problem} Nothing was sent; fix the setting and redeploy.", problem);
+                if (problems.Count > 0) return;
+            }
+            catch (VectorIndexException ex) { Log.Warning(ex, "Pinecone could not be checked at startup; index jobs will retry until it answers"); }
+        }
+        var pending = await db.ImageAssets
+            .Where(x => x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed)
+            .Where(x => !db.IndexRecords.Any(r => r.EntityType == EntityTypes.Image && r.EntityId == x.Id && r.Indexable && r.SupersededAt == null && r.IndexedAt != null && r.VectorProvider == provider))
+            .Select(x => x.Id).ToListAsync();
+        foreach (var chunk in pending.Chunk(500))
+        {
+            foreach (var id in chunk) await IndexJobs.EnqueueUpsertAsync(db, id, CancellationToken.None);
+            await db.SaveChangesAsync();
+            db.ChangeTracker.Clear();
+        }
+        if (pending.Count > 0) Log.Information("{Provider} vector index: queued {Count} approved images not yet stored there", provider, pending.Count);
+        return;
+    }
     var ids = await db.ImageAssets.Where(x => x.ApprovalStatus == ApprovalStatus.Approved && x.QualityStatus != QualityStatus.Failed).Select(x => x.Id).ToListAsync();
     foreach (var id in ids) await IndexJobs.EnqueueUpsertAsync(db, id, CancellationToken.None);
     await db.SaveChangesAsync();

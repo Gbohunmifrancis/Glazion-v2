@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Glazion.Api.Infrastructure;
 using Microsoft.Extensions.Options;
 
 namespace Glazion.Api.Indexing;
@@ -25,6 +26,10 @@ public sealed class PineconeOptions
     /// Longest matching prefix wins; namespaces without a match use IndexHost.
     /// </summary>
     public Dictionary<string, string> NamespaceIndexHosts { get; set; } = new(StringComparer.Ordinal);
+    /// <summary>Host of the index for image chemistry vectors (dimension 22, cosine). Wins over the maps above for "images-chemistry-*".</summary>
+    public string ChemistryIndexHost { get; set; } = string.Empty;
+    /// <summary>Host of the index for image text vectors (dimension = Embeddings dimension, cosine). Wins for "images-text-*".</summary>
+    public string TextIndexHost { get; set; } = string.Empty;
     public string ApiVersion { get; set; } = "2025-01";
     public int UpsertBatchSize { get; set; } = 100;
     public int MaxRetries { get; set; } = 4;
@@ -48,8 +53,9 @@ public sealed class PineconeVectorIndex : IVectorIndex
         _http = http;
         _options = options.Value.Pinecone;
         _logger = logger;
-        if (string.IsNullOrWhiteSpace(_options.IndexHost) || string.IsNullOrWhiteSpace(_options.ApiKey))
-            throw new InvalidOperationException("Pinecone is not configured. Set VectorIndex__Pinecone__IndexHost and VectorIndex__Pinecone__ApiKey.");
+        var hasHosts = !string.IsNullOrWhiteSpace(_options.IndexHost) || (!string.IsNullOrWhiteSpace(_options.ChemistryIndexHost) && !string.IsNullOrWhiteSpace(_options.TextIndexHost));
+        if (!hasHosts || string.IsNullOrWhiteSpace(_options.ApiKey))
+            throw new InvalidOperationException("Pinecone is not configured. Set VectorIndex__Pinecone__ApiKey and VectorIndex__Pinecone__ChemistryIndexHost + TextIndexHost (or IndexHost).");
         _http.DefaultRequestHeaders.Remove("Api-Key");
         _http.DefaultRequestHeaders.Add("Api-Key", _options.ApiKey);
         _http.DefaultRequestHeaders.Remove("X-Pinecone-API-Version");
@@ -110,7 +116,8 @@ public sealed class PineconeVectorIndex : IVectorIndex
 
     public async Task<VectorIndexStats> DescribeAsync(CancellationToken cancellationToken)
     {
-        var hosts = new[] { _options.IndexHost }.Concat(_options.NamespaceIndexHosts.Values).Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var hosts = new[] { _options.IndexHost, _options.ChemistryIndexHost, _options.TextIndexHost }.Concat(_options.NamespaceIndexHosts.Values)
+            .Where(h => !string.IsNullOrWhiteSpace(h)).Select(Normalize).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         var counts = new Dictionary<string, long>(StringComparer.Ordinal);
         var dimensions = new HashSet<int>();
         long total = 0;
@@ -124,14 +131,39 @@ public sealed class PineconeVectorIndex : IVectorIndex
         return new VectorIndexStats(dimensions.Count == 1 ? dimensions.First() : 0, total, counts);
     }
 
+    /// <summary>
+    /// Compares each image index's dimension with what this API writes (22 chemistry numbers; the embedding model's
+    /// size for text). A mismatch would make every upsert fail, so startup reports it instead of queuing work.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> CheckDimensionsAsync(int chemistryDimension, int textDimension, CancellationToken cancellationToken)
+    {
+        var problems = new List<string>();
+        foreach (var (label, ns, expected) in new[] { ("chemistry", VectorNamespaces.ImageChemistry(ChemistrySchema.Version), chemistryDimension), ("text", VectorNamespaces.ImageText("check"), textDimension) })
+        {
+            var host = HostFor(ns);
+            var stats = await SendAsync<StatsResponse>(HttpMethod.Post, host, "describe_index_stats", new { }, cancellationToken);
+            if (stats is not null && stats.Dimension != expected)
+                problems.Add($"The {label} index at {host} has dimension {stats.Dimension}; this API writes {expected}. Point VectorIndex__Pinecone__{(label == "chemistry" ? "ChemistryIndexHost" : "TextIndexHost")} at an index of dimension {expected}.");
+        }
+        return problems;
+    }
+
     /// <summary>Resolves the index host for a namespace by longest configured prefix. Public for tests.</summary>
     public string HostFor(string @namespace)
     {
+        if (@namespace.StartsWith("images-chemistry-", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(_options.ChemistryIndexHost)) return Normalize(_options.ChemistryIndexHost);
+        if (@namespace.StartsWith("images-text-", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(_options.TextIndexHost)) return Normalize(_options.TextIndexHost);
         var match = _options.NamespaceIndexHosts.Where(x => @namespace.StartsWith(x.Key, StringComparison.Ordinal)).OrderByDescending(x => x.Key.Length).Select(x => x.Value).FirstOrDefault();
         return Normalize(match ?? _options.IndexHost);
     }
 
-    private static string Normalize(string host) => host.TrimEnd('/') + "/";
+    /// <summary>Accepts the host as Pinecone shows it ("glazeai-2-abc.svc….pinecone.io") or as a URL.</summary>
+    private static string Normalize(string host)
+    {
+        var h = host.Trim().TrimEnd('/');
+        if (!h.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !h.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) h = "https://" + h;
+        return h + "/";
+    }
 
     /// <summary>Translates the neutral filter into Pinecone's operator syntax. Public for contract tests.</summary>
     public static Dictionary<string, object> TranslateFilter(VectorFilter filter) => filter switch

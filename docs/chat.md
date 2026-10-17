@@ -29,7 +29,7 @@ All need an Active account. A conversation is visible only to the user who start
    |---|---|---|
    | `calculate_umf` | the UMF calculator | — |
    | `search_recipe_images` | recipe-to-image search (honours `Features:RecipeImageRetrieval`) | `searchId`, `image` sources |
-   | `get_recipe` | recipes the user may use | a `recipe` source |
+   | `get_recipe` | any active recipe (recipes are system scoped) | a `recipe` source |
    | `get_upload_status` | the user's own uploads | — |
    | `get_material` | the materials list | a `material` source |
 
@@ -43,7 +43,9 @@ A knowledge-base failure does not fail the send; the answer is then marked `low`
 
 ## Configuration
 
-Chat is off until configured. Railway service variables:
+Chat is off until configured. Knowledge can come from several Pinecone namespaces and indexes
+(`Chat__Knowledge__Namespaces`, `Chat__Knowledge__Sources__N__*`); see [deploy/pinecone.md](deploy/pinecone.md).
+Railway service variables:
 
 ```
 Chat__Provider=OpenAI
