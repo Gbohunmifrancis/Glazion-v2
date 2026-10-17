@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
@@ -30,6 +31,9 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         - Use the tools for anything numerical or account-specific: calculate_umf for chemistry, search_recipe_images to find
           photos of fired tiles, get_recipe for stored recipes, get_upload_status for the user's own uploads, get_material for
           a material's analysis. Never guess a UMF or invent a recipe, tile or upload.
+        - The app shows the tile photos from search_recipe_images beside your answer. Refer to a tile as "Tile #<rank>" with
+          its recipe code, and describe only the firing, surface and colour the tool returned. Never write image links,
+          image markdown or URLs for tiles, photos or uploads.
         - If you are not sure, say so plainly and suggest a test tile or what to check next.
         - Never state that a glaze is food safe; only a lab leach test on the fired ware can show that.
 
@@ -151,6 +155,7 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
                 ? new ApiProblemException(503, "chat_unavailable", "Chat is not available", "The assistant is not set up yet. Please try again later.")
                 : new ApiProblemException(502, "chat_model_unavailable", "The assistant did not answer", "The assistant could not answer just now. Please send your message again.");
         }
+        answer = StripInventedLinks(answer);
         if (string.IsNullOrWhiteSpace(answer)) answer = "I couldn't put together an answer to that. Could you rephrase it or add more detail, such as the recipe and cone?";
 
         var sources = matches.Take(3).Select(m => new ChatSourceDto(m.Id, "knowledge", m.Title, Trim(m.Text, 280)))
@@ -213,6 +218,30 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
     {
         var clean = title?.Trim();
         return string.IsNullOrEmpty(clean) ? null : clean.Length > 200 ? clean[..200] : clean;
+    }
+
+    private static readonly Regex MarkdownImage = new(@"!\[[^\]\n]*\]\([^)\n]*\)", RegexOptions.Compiled);
+    private static readonly Regex MarkdownLink = new(@"\[([^\]\n]+)\]\(([^)\s]+)\)", RegexOptions.Compiled);
+
+    /// <summary>
+    /// Photos reach the apps through <c>sources</c> and the search ID, never through the answer text, so markdown images
+    /// are removed and links to placeholder hosts (example.com and the like) keep only their text. Real links stay.
+    /// </summary>
+    public static string? StripInventedLinks(string? answer)
+    {
+        if (string.IsNullOrEmpty(answer)) return answer;
+        var text = MarkdownImage.Replace(answer, "");
+        text = MarkdownLink.Replace(text, m => IsPlaceholder(m.Groups[2].Value) ? m.Groups[1].Value : m.Value);
+        text = Regex.Replace(text, @"[ \t]+\n", "\n");
+        return Regex.Replace(text, @"\n{3,}", "\n\n").Trim();
+    }
+
+    private static bool IsPlaceholder(string url)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return true; // a relative or made-up target cannot open in the apps
+        var host = uri.Host.ToLowerInvariant();
+        return host is "example.com" or "example.org" or "example.net" or "localhost" || host.EndsWith(".example", StringComparison.Ordinal)
+            || host.EndsWith(".example.com", StringComparison.Ordinal) || host.Contains("placeholder", StringComparison.Ordinal);
     }
 
     private static string Trim(string text, int max) => text.Length <= max ? text : text[..(max - 1)] + "…";

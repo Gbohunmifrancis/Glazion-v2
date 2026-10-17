@@ -34,6 +34,11 @@ All need an Active account. A conversation is visible only to the user who start
    | `get_material` | the materials list | a `material` source |
 
    Up to `MaxToolRounds` rounds; the last request offers no tools, so the model must answer.
+
+   Tile photos reach the apps only through the `image` sources and the `searchId` (open the search for display URLs).
+   The answer text names tiles as "Tile #rank · recipe code". The model is told never to write image links, and any
+   markdown image or link to a placeholder host (example.com, `*.example`, relative targets) is removed before the
+   answer is stored. Real links stay.
 3. `confidence`: `high` when a tool returned data or the best knowledge match scores at least `HighScore`; `medium`
    with weaker knowledge; `low` when nothing grounded the answer, so the UI can say so (CHAT-06).
 

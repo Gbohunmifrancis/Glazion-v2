@@ -130,7 +130,8 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
                 i.Rank, i.ImageId, score = Math.Round(i.Score, 3), confidence = i.ConfidenceBand, recipeCode = i.Source.RecipeCode,
                 firing = Firing(i.Firing), i.Tile.Surface, i.Tile.Opacity, i.Tile.ColourFamily, i.MatchedFields, i.Limitations
             }),
-            warnings = response.Warnings
+            warnings = response.Warnings,
+            note = "The app shows these tile photos beside your answer. Refer to them as Tile #rank with the recipe code; do not write image links or URLs."
         }, items.Count == 0 ? $"Searched tiles for {what}; nothing matched closely enough" : $"Found {items.Count} tile photo{(items.Count == 1 ? "" : "s")} matching {what}", sources, response.SearchId);
     }
 
