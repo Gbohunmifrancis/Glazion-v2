@@ -339,9 +339,16 @@ public sealed class RecipeImageSearchServiceTests
         var ex = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, bare.Id, null, null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None));
         Assert.Equal(("recipe_chemistry_unavailable", 422), (ex.Code, ex.Status));
 
-        var someoneElses = new Recipe { Id = Guid.CreateVersion7(), Name = "private", OwnerUserId = Guid.NewGuid(), Code = "A04-B1-001" };
+        // Recipes are system scoped: another participant's recipe is searchable by anyone signed in, and one that has
+        // materials but no stored snapshot is calculated for the search (nothing is stored).
+        var someoneElses = new Recipe { Id = Guid.CreateVersion7(), Name = "another participant's", OwnerUserId = Guid.NewGuid(), Code = "A04-B1-001",
+            RecipeJson = """{"full":[{"rawName":"Custer Feldspar","amount":40,"unit":"%"},{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Vapenec Whiting","amount":20,"unit":"%"},{"rawName":"Kaolin","amount":10,"unit":"%"}]}""" };
         f.Db.Recipes.Add(someoneElses); await f.Db.SaveChangesAsync();
-        Assert.Equal("recipe_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, null, "A04-B1-001", null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None))).Code);
+        var theirs = await service.SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("recipe", null, null, null, null, null, "A04-B1-001", null, null), null, null, 12, false), f.AsUser, null, CancellationToken.None);
+        Assert.Equal("A04-B1-001", theirs.Query.RecipeCode);
+        Assert.True(theirs.Query.Umf!["SiO2"] > 0);
+        Assert.Contains("calculated_for_this_search", theirs.Warnings);
+        Assert.Empty(f.Db.RecipeCalculationResults.Where(x => x.RecipeId == someoneElses.Id));
     }
 
     [Fact]

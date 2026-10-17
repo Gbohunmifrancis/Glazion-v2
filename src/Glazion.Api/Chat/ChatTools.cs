@@ -100,8 +100,8 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
 
     private async Task<ToolOutcome> SearchImagesAsync(JsonObject args, SearchRequester requester, CancellationToken cancellationToken)
     {
-        if (!features.Value.RecipeImageRetrieval && !requester.IsAdmin)
-            return Failed("search_recipe_images", "Tile search is not enabled for this account yet.");
+        if (!features.Value.RecipeImageRetrieval)
+            return Failed("search_recipe_images", "Tile search is switched off at the moment.");
         var recipeId = Guid.TryParse(Text(args, "recipeId"), out var id) ? id : (Guid?)null;
         var recipeCode = Text(args, "recipeCode");
         var materials = (args["materials"] as JsonArray ?? [])

@@ -29,7 +29,7 @@ All need an Active account. A conversation is visible only to the user who start
    |---|---|---|
    | `calculate_umf` | the UMF calculator | — |
    | `search_recipe_images` | recipe-to-image search (honours `Features:RecipeImageRetrieval`) | `searchId`, `image` sources |
-   | `get_recipe` | recipes the user may use | a `recipe` source |
+   | `get_recipe` | any active recipe (recipes are system scoped) | a `recipe` source |
    | `get_upload_status` | the user's own uploads | — |
    | `get_material` | the materials list | a `material` source |
 

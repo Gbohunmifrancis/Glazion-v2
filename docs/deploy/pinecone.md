@@ -1,82 +1,196 @@
-# Pinecone: permanent image index and chat knowledge
+# Setting up Pinecone
 
-Production runs the image vector index **in memory** (`VectorIndex__Provider` unset). It works, but the
-API rebuilds all ~11,000 images every time the Railway service restarts or deploys, and search is incomplete
-until that finishes. Pinecone keeps the vectors permanently.
+Production runs the image vector index **in memory**. It works, but every restart or deploy of the Railway
+service rebuilds all ~11,000 images, and search is incomplete until that finishes. Pinecone keeps the vectors
+permanently. This guide moves the image index there and connects chat to the knowledge in Pinecone.
 
-Pinecone project: **GlazeAI** in Gbohunmi's Org (us-east-1). Its index `glazeai-2` (28,856 records, one
-namespace) is the chat knowledge base. It is left alone: chat reads it, and the image vectors do not go
-into it.
+Pinecone project: **GlazeAI** (organisation "Gbohunmi's Org", region aws us-east-1). It already has the
+index `glazeai-2` (28,856 records, one namespace): the chat knowledge base. **Do not reuse or delete it.**
+The images get two new indexes next to it.
 
-## Why two new indexes
+## What gets created
 
-A Pinecone index has one fixed dimension.
+A Pinecone index has one fixed vector size ("dimension"), so the two kinds of image vector need one index each.
 
-| Index | Holds | Dimension | Metric |
-|-------|-------|-----------|--------|
-| `glazion-image-chemistry` | one chemistry vector per image (`oxide-vector-v1`, 22 oxides) | 22 | cosine |
-| `glazion-image-text` | one text vector per image | 1536 with OpenAI `text-embedding-3-small` (recommended), 256 with the built-in hashing embedder | cosine |
+| Index name | Holds | Dimension | Metric | Type |
+|------------|-------|-----------|--------|------|
+| `glazion-image-chemistry` | one chemistry vector per image (22 oxide values) | **22** | cosine | dense, serverless, aws us-east-1 |
+| `glazion-image-text` | one text vector per image | **1536** (OpenAI `text-embedding-3-small`, recommended) or **256** (built-in hashing embedder) | cosine | dense, serverless, aws us-east-1 |
 
-Metadata stored with each vector is limited to filterable facts (approval, tile variant, cone, atmosphere,
-clay body, recipe code, stain material ids). It holds no names, emails or photos.
+Each vector carries only filterable facts: approval, tile variant, cone, atmosphere, clay body, recipe id
+and code, and stain material ids. It carries no names, emails, photos or passwords.
 
-## Steps
+Cost: storage for ~11,000 small vectors is well inside Pinecone's free allowance. Embedding ~11,000 short
+image descriptions once with OpenAI costs a few cents; each search embeds one short query.
 
-1. **Create the indexes.** Run this once with the project's API key. It reuses indexes that already
-   exist, and stops if an index has the wrong dimension:
+## Before you start
 
-   ```bash
-   PINECONE_API_KEY=... python scripts/admin/create_pinecone_indexes.py
-   # if text embeddings stay on the built-in hashing embedder:
-   PINECONE_API_KEY=... python scripts/admin/create_pinecone_indexes.py --text-dimension 256
-   ```
+You need:
 
-   It prints each index's host. You can also create the indexes in the Pinecone console
-   (Database → Indexes → Create; serverless, aws us-east-1) and copy each **Host** from its page.
+- Owner or editor access to the GlazeAI project in the Pinecone console (app.pinecone.io).
+- Access to the Railway project, specifically the **API service's Variables** tab.
+- An OpenAI API key, if you take the recommended 1536 option. The chat key works.
+- Python 3 on any computer, if you use the script in step 3. It needs no packages.
 
-2. **Set the Railway variables** on the API service. Store the keys as secrets:
+## Step 1: Merge and deploy this code first
+
+Pinecone support with separate chemistry and text indexes (`ChemistryIndexHost`, `TextIndexHost`), the
+automatic re-send, and the safety check are on branch `ccr-cd6e6c09-xegoz5`, not yet on `main`. Merge it
+and let Railway deploy `main` **before** setting any Pinecone variable. Production keeps the in-memory
+index until step 5, so this deploy changes nothing about where vectors live.
+
+The current `main` doesn't know the two host settings. Setting `VectorIndex__Provider=Pinecone` while
+it is deployed would leave the API without a usable index host.
+
+## Step 2: Create a Pinecone API key
+
+1. Open app.pinecone.io and select organisation **Gbohunmi's Org**, project **GlazeAI**. The breadcrumb at
+   the top shows `Gbohunmi's Org / GlazeAI`.
+2. In the left menu, under **Manage**, open **API keys**.
+3. Create a key. Name it something like `glazion-api-railway`. If a permission choice is offered, it needs
+   read and write on the project's indexes.
+4. Copy the key when it is shown and keep it somewhere safe for step 5. Pinecone may not show it again.
+   Don't paste it into GitHub, chat or a document.
+
+One key can serve both the image index and chat knowledge, because both indexes are in the same project.
+
+## Step 3: Create the two indexes
+
+Choose **one** of the two ways.
+
+### Option A: the script (fastest, nothing to mistype)
+
+On any computer with Python 3 and this repository:
+
+```bash
+export PINECONE_API_KEY='<the key from step 2>'
+python scripts/admin/create_pinecone_indexes.py
+# only if you will keep the built-in hashing embedder instead of OpenAI:
+#   python scripts/admin/create_pinecone_indexes.py --text-dimension 256
+```
+
+The script:
+
+- creates `glazion-image-chemistry` (22) and `glazion-image-text` (1536 or 256), dense, cosine, serverless on
+  aws us-east-1, with **deletion protection on**;
+- waits until both are ready;
+- prints the exact Railway variables for step 5, hosts included.
+
+It is safe to run again. An index that already exists with the right dimension is reused. One with the wrong
+dimension stops the script with a message, and nothing is changed.
+
+### Option B: the Pinecone console
+
+1. Left menu **Database → Indexes**, then **Create index**.
+2. **Name:** `glazion-image-chemistry`.
+3. Configuration: choose to set the dimension yourself. Don't pick an embedding-model preset, because the
+   chemistry vector is not text.
+   - **Vector type:** Dense
+   - **Dimension:** `22`
+   - **Metric:** `cosine`
+4. Capacity: **Serverless**, cloud **AWS**, region **us-east-1** (the same as `glazeai-2`).
+5. Create, then open the index. Its page shows **Host** next to Region, like `glazeai-2-vegi1sw.svc.aped-4627-b74a.pinecone.io`
+   on the `glazeai-2` page. Copy it with the copy button.
+6. On its **Configuration** tab, switch **Deletion protection** on.
+7. Repeat for `glazion-image-text` with **Dimension `1536`** (or `256` if you keep the hashing embedder),
+   metric `cosine`, the same cloud and region. Copy its Host and switch deletion protection on.
+
+If the console mentions a limit on the number of indexes for your plan, check the plan. The project already
+has two indexes, and these two make four.
+
+## Step 4: Decide on text embeddings
+
+| Choice | Text index dimension | Railway variables | Effect |
+|--------|----------------------|-------------------|--------|
+| **OpenAI (recommended)** | 1536 | `Embeddings__Provider=OpenAI`, `Embeddings__OpenAI__ApiKey` | Text matching understands meaning ("pink matte" finds "rose satin") |
+| Built-in hashing | 256 | none (default) | Matches shared words only; no OpenAI calls |
+
+The chemistry and stain matching that decide most of the ranking are the same either way. The text index's
+dimension must match the choice. The API checks this at startup (step 6).
+
+## Step 5: Set the Railway variables
+
+1. Open the Railway project, then the **API service**, then the **Variables** tab.
+2. Add these, one by one or through **Raw Editor**:
 
    ```
    VectorIndex__Provider=Pinecone
-   VectorIndex__Pinecone__ApiKey=<Pinecone API key>
-   VectorIndex__Pinecone__ChemistryIndexHost=<host of glazion-image-chemistry>
-   VectorIndex__Pinecone__TextIndexHost=<host of glazion-image-text>
-   # recommended: semantic text matching instead of the hashing embedder (text index must be 1536)
+   VectorIndex__Pinecone__ApiKey=<Pinecone API key from step 2>
+   VectorIndex__Pinecone__ChemistryIndexHost=<Host of glazion-image-chemistry>
+   VectorIndex__Pinecone__TextIndexHost=<Host of glazion-image-text>
    Embeddings__Provider=OpenAI
-   Embeddings__OpenAI__ApiKey=<OpenAI API key; can be the chat key>
+   Embeddings__OpenAI__ApiKey=<OpenAI API key>
    ```
 
-   A host can be pasted as Pinecone shows it (`glazion-image-text-xxxx.svc.aped-4627-b74a.pinecone.io`) or
-   with `https://`.
+   - The two variable names have **double underscores**.
+   - A host can be pasted as Pinecone shows it (`glazion-image-text-xxxx.svc.aped-4627-b74a.pinecone.io`)
+     or with `https://` in front.
+   - Leave out the two `Embeddings__…` lines if you chose hashing (256) in step 4.
+   - Railway variables are encrypted. To also hide the two keys from people who can open the Variables
+     tab, use Railway's "seal" option on them.
 
-3. **Redeploy.** On start the API logs
-   `Pinecone vector index: queued N approved images not yet stored there` and sends every approved image.
-   `GET /api/v2/admin/index/status` shows `backlog` going to 0 and `providerVectorCount` per namespace rising.
-   With OpenAI embeddings the first pass embeds every image's text once: about 11,000 short texts, a few
-   cents. Search keeps working during the re-send but only finds images already sent.
+3. Railway asks to deploy the change. Deploy it, and it restarts the API.
 
-4. **Check.** `python scripts/e2e/smoke_prod.py` (read only) and one search from the admin account. After
-   that, restarts do not re-send anything.
+## Step 6: Watch the first start
 
-Rollback: remove `VectorIndex__Provider` (back to in memory) and redeploy. Nothing is deleted from Pinecone.
+In the service's **Deploy Logs**, within a minute of the start, you should see one of these:
+
+- `Pinecone vector index: queued 10920 approved images not yet stored there`. This is correct. The API is
+  now sending every approved image to Pinecone in the background. For ~11,000 images expect it to take a
+  while, likely tens of minutes; the backlog in step 7 shows progress.
+- `Pinecone: The text index at … has dimension 1536; this API writes 256 …` (or similar). This means the
+  index dimension and the embedding choice disagree. The API sends nothing. Fix the variable, or recreate the
+  text index with the right dimension, then redeploy.
+- `Pinecone could not be checked at startup`. The API key or a host is wrong, or Pinecone is unreachable.
+  Index jobs keep retrying. Check the key and the hosts.
+
+Search keeps working while the images are sent, but only finds images already in Pinecone.
+
+## Step 7: Confirm it worked
+
+1. As admin, call `GET /api/v2/admin/index/status`, or run `python scripts/e2e/smoke_prod.py`, which is read only:
+   - `vectorProvider` is `Pinecone`;
+   - `backlog` falls to `0`, and `indexedImages` equals `approvedImages`;
+   - under `namespaces`, `providerVectorCount` matches `indexed`;
+   - `providerError` is `null`.
+2. In the Pinecone console, the two new indexes show record counts close to 11,000. `glazeai-2` is unchanged.
+3. Run one search by materials and check that the closest match and suggestions look right.
+4. Redeploy once more. The log must **not** show the "queued … images" line again, because nothing needs
+   re-sending. Restarts are now instant for search.
+
+## Undo
+
+Delete `VectorIndex__Provider`, or set it to `InMemory`, and redeploy. The API goes back to the in-memory
+index and rebuilds it at start, as before. Nothing in Pinecone is deleted, so switching back later re-sends
+only what changed in between.
 
 ## Chat knowledge from Pinecone
 
-Chat reads knowledge through `Chat__Knowledge__*`. More knowledge can be added without code changes:
+Chat answers from the knowledge in `glazeai-2`. To connect it, and later add more knowledge without code
+changes, set on the same Railway service:
 
 ```
+Chat__Provider=OpenAI
+Chat__OpenAI__ApiKey=<OpenAI API key>
 Chat__Knowledge__Provider=Pinecone
 Chat__Knowledge__PineconeApiKey=<Pinecone API key>
-Chat__Knowledge__PineconeIndexHost=<host of glazeai-2>
-Chat__Knowledge__Namespace=                       # the namespace glazeai-2 uses today (empty = default)
-Chat__Knowledge__Namespaces=glazes,firing          # more namespaces in the same index, comma-separated
-Chat__Knowledge__Sources__0__IndexHost=<host of another knowledge index>
-Chat__Knowledge__Sources__0__Namespace=<its namespace>
-Chat__Knowledge__Sources__0__EmbeddingModel=<only if it was built with a different model>
+Chat__Knowledge__PineconeIndexHost=<Host of glazeai-2>
+Chat__Knowledge__Namespace=                    # the namespace glazeai-2 uses (Namespaces tab; empty = the default namespace)
 Chat__Knowledge__EmbeddingModel=text-embedding-3-small
 ```
 
-Every source is searched for each question and the best matches overall are kept (`Chat__Knowledge__TopK`,
-default 5, above `MinScore` 0.35). A source that fails is skipped. New knowledge must be embedded with the
-model configured for its source, and stored with the title and body in a metadata field chat reads (`title`
-or `question`; `answer`, `content`, `text`, `body` or `description`). See [chat.md](../chat.md).
+- **Check the embedding model first.** It must be the model the 28,856 knowledge vectors were built with.
+  `text-embedding-ada-002` and `text-embedding-3-small` both make 1536 numbers but don't match each other.
+  On the `glazeai-2` page, check the model shown in its configuration. If none is shown, ask whoever built
+  it. A wrong model gives poor matches but no error.
+- **More knowledge in the same index:** put it in new namespaces and list them, comma-separated, with
+  `Chat__Knowledge__Namespaces=glazes,firing,materials`.
+- **Knowledge in another index:** `Chat__Knowledge__Sources__0__IndexHost=<host>`,
+  `Chat__Knowledge__Sources__0__Namespace=<namespace>`, and `Chat__Knowledge__Sources__0__EmbeddingModel=<model>`
+  if it differs. Use `__1__` for the next one, and so on.
+- Every source is searched for each question and the best 5 matches overall are used (`Chat__Knowledge__TopK`;
+  matches below `MinScore` 0.35 are ignored). A source that fails is skipped.
+- New knowledge entries need their text in a metadata field chat reads: title in `title` or `question`, body
+  in `answer`, `content`, `text`, `body` or `description`.
+
+Then set `SAMPLE_DATA.chat = false` in the apps (`packages/api-client/src/main.ts`). More detail: [chat.md](../chat.md).

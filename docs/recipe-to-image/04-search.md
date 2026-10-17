@@ -21,17 +21,17 @@ GET  /api/v2/recipe-image/search/{searchId}  owner or admin; results re-authoris
 POST /api/v2/recipe-image/feedback           { searchId, imageId, feedback: relevant | not_relevant, note? }
 ```
 
-Behind the feature flag `Features:RecipeImageRetrieval` (plan Phase 4 step 7). It is **off** in
-`appsettings.json` and on in Development. Admins can always search, so the corpus can be
-evaluated before the flag is enabled for participants; everyone else gets
-`403 feature_disabled`.
+Search is **system scoped**: every signed-in, active account gets the same search over the whole
+approved corpus, whatever its role. `Features:RecipeImageRetrieval` (default **on**) is a switch for
+everyone at once; with it off, every account, admins included, gets `403 feature_disabled`.
+A saved search run is the one thing tied to a person: it is read back by whoever ran it (or an admin).
 
 ## 2. Query types
 
 | `query.type` | Input | Behaviour |
 |--------------|-------|-----------|
 | `umf` | `umf` object, optional `calculationProfile`, `calculationVersion`, `oxideWeightPercent` | Validated against `oxide-vector-v1` (unknown oxide, negative or non-numeric value, zero flux → 400). `oxideWeightPercent` is stored in the run snapshot but not ranked. |
-| `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Uses the recipe's newest calculation snapshot. Visible to admins, the owner, anyone a capture code assigns it to, and anyone for imported corpus recipes; otherwise `404 recipe_not_found`. No snapshot → `422 recipe_chemistry_unavailable`. |
+| `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Any active recipe, whoever created it (recipes are system scoped). Uses its newest calculation snapshot; with none, its chemistry is calculated from its own material rows for this search, nothing is stored, and `warnings` carries `calculated_for_this_search`. No snapshot and no usable rows → `422 recipe_chemistry_unavailable`. Unknown or inactive → `404 recipe_not_found`. |
 | `raw_recipe` | `materials: [{rawName, amount, unit}]` (or `materialId` from the materials dropdown) | **The main way to search: the materials of a recipe.** Calculated with the ported client calculator ([umf-calculator.md](../umf-calculator.md)) into a UMF, and its stains read off separately (§2.1). Every row must resolve to a material in the list, otherwise `422 materials_unresolved` lists each row's status and suggestions; rows are never dropped silently (R2I-02, UMF-02). Mixed units are rejected. |
 
 ### 2.1 Stains and other materials without an oxide analysis
@@ -193,9 +193,9 @@ unrecorded cone or atmosphere, an unverified recipe link, approval with quality 
 ### 4.6 Recipe metadata visibility
 
 `includeRecipeMetadata: true` returns `source.recipeId` and `source.recipeCode` with
-`metadataVisibility: "recipe"` only when the requester is an admin, owns the recipe, or the
-recipe is an imported corpus recipe. Otherwise the source is `image_only`. PRD §17 lists this
-visibility as an open decision; this is the conservative default.
+`metadataVisibility: "recipe"` for every result that has a recipe, to any signed-in account: recipes are
+system scoped (decided 2026-10-17, closing PRD §17's open question). Without it, or for a tile with no
+recipe, the source is `image_only`.
 
 ## 5. Persistence
 

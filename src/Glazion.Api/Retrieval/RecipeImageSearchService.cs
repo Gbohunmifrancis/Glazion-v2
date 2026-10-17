@@ -361,9 +361,10 @@ public sealed class RecipeImageSearchService(
                 if (recipe is null || !await CanUseRecipeAsync(recipe, requester, cancellationToken))
                     throw new ApiProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not visible to you.");
                 var snapshot = await db.RecipeCalculationResults.AsNoTracking().Where(x => x.RecipeId == recipe.Id).OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
-                if (snapshot is null)
-                    throw new ApiProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
-                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot yet. Calculate it first with POST /api/v2/recipes/{recipe.Id:D}/calculate, or search with its UMF.");
+                // No stored snapshot yet: calculate from the recipe's own materials for this search (nothing is stored).
+                snapshot ??= TransientSnapshot(recipe)
+                    ?? throw new ApiProblemException(422, "recipe_chemistry_unavailable", "Recipe has no chemistry",
+                        $"Recipe {recipe.Code ?? recipe.Id.ToString("D")} has no calculation snapshot and no material rows to calculate from. Search with its materials or its UMF instead.");
                 using var document = JsonDocument.Parse(snapshot.UmfJson);
                 var validation = ChemistrySchema.ValidateUmf(document.RootElement);
                 if (!validation.IsValid)
@@ -374,7 +375,8 @@ public sealed class RecipeImageSearchService(
                 version = snapshot.CalculationVersion;
                 recipeId = recipe.Id;
                 recipeCode = recipe.Code;
-                calculationResultId = snapshot.Id;
+                calculationResultId = snapshot.Id == Guid.Empty ? null : snapshot.Id;
+                if (snapshot.Id == Guid.Empty) chemistryWarnings.Add("calculated_for_this_search");
                 if (chemistry.TryGet(out var recipeData, out _))
                 {
                     var lines = Colourants.LinesFromSnapshot(snapshot);
@@ -397,11 +399,31 @@ public sealed class RecipeImageSearchService(
             clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson, colourants);
     }
 
-    /// <summary>Who may search by a stored recipe: admins; the owner; anyone a capture code assigns it to; and anyone for imported corpus recipes.</summary>
-    public async Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken)
+    /// <summary>
+    /// Recipes are system scoped: every active recipe can be searched by, and shown on results to, any signed-in
+    /// account, whoever created it. Kept as one method so a future rule has a single place to live.
+    /// </summary>
+    public Task<bool> CanUseRecipeAsync(Recipe recipe, SearchRequester requester, CancellationToken cancellationToken) => Task.FromResult(recipe.IsActive);
+
+    /// <summary>A snapshot calculated in memory from the recipe's rows, or null when they cannot be calculated.</summary>
+    private RecipeCalculationResult? TransientSnapshot(Recipe recipe)
     {
-        if (requester.IsAdmin || recipe.OwnerUserId == requester.UserId || recipe.SourceType == RecipeSourceType.Imported) return true;
-        return await db.CodeRecipes.AnyAsync(x => x.RecipeId == recipe.Id && x.CaptureCode.AssignedUserId == requester.UserId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null, cancellationToken);
+        if (!chemistry.TryGet(out var data, out _)) return null;
+        RecipeResult? result;
+        try
+        {
+            var rows = UmfCalculationService.RowsFromRecipe(recipe);
+            if (UmfCalculationService.Resolve(data, rows, chemistry.Curation).Any(r => r.Status != "resolved")) return null;
+            result = GlazeChemistry.CalculateRecipe(rows, data);
+        }
+        catch (ApiProblemException) { return null; } // no material rows, or mixed units
+        if (result is null || result.Chem.FluxSum <= GlazeChemistry.Zero) return null;
+        return new RecipeCalculationResult
+        {
+            Id = Guid.Empty, RecipeId = recipe.Id, CalculationProfile = GlazeChemistry.CalculationProfile, CalculationVersion = GlazeChemistry.CalculationVersion,
+            ChemistrySchemaVersion = ChemistrySchema.Version, UmfJson = JsonSerializer.Serialize(result.Chem.Umf),
+            InputJson = JsonSerializer.Serialize(new { lines = result.Lines }, Json)
+        };
     }
 
     // ---- Filters (plan §11.6) ----
@@ -547,7 +569,8 @@ public sealed class RecipeImageSearchService(
         if (primary is { Verified: false }) limitations.Add("The recipe link has not been verified by a curator.");
         if (asset.QualityStatus == QualityStatus.NeedsReview) limitations.Add("Approved with image-quality notes: " + string.Join(", ", ParseList(asset.QualityReasonsJson)) + ".");
 
-        var mayShowRecipe = primary?.Recipe is { } r && query.IncludeRecipeMetadata && (requester.IsAdmin || r.OwnerUserId == requester.UserId || r.SourceType == RecipeSourceType.Imported);
+        // Recipes are system scoped: shown to any signed-in account that asks for them.
+        var mayShowRecipe = primary?.Recipe is not null && query.IncludeRecipeMetadata;
         var source = mayShowRecipe
             ? new SearchSourceSummary("approved_image", primary!.RecipeId, primary.Recipe!.Code, "recipe")
             : new SearchSourceSummary("approved_image", null, null, "image_only");

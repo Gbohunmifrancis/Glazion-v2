@@ -5,8 +5,11 @@ namespace Glazion.Api.Retrieval;
 
 public sealed class FeatureOptions
 {
-    /// <summary>R2I feature flag (plan Phase 0/4). Admins can always search so the corpus can be evaluated before release.</summary>
-    public bool RecipeImageRetrieval { get; set; }
+    /// <summary>
+    /// R2I switch (plan Phase 0/4). System scoped: on or off for every signed-in account alike, admins included.
+    /// On by default; set Features__RecipeImageRetrieval=false to pause search for everyone.
+    /// </summary>
+    public bool RecipeImageRetrieval { get; set; } = true;
 }
 
 public sealed class RetrievalOptions
