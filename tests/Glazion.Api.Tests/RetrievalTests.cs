@@ -167,6 +167,7 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Contains("cone", first.MatchedFields); Assert.Contains("atmosphere", first.MatchedFields); Assert.Contains("silica", first.MatchedFields); Assert.Contains("surface", first.MatchedFields);
         Assert.Contains("Exact firing schedule was not recorded.", first.Limitations);
         Assert.Equal("image_only", first.Source.MetadataVisibility);
+        Assert.Null(first.Source.RecipeName);
         Assert.NotNull(first.DisplayUrl);
         Assert.True(response.Items.All(i => i.ImageId != matte.Id) || response.Items.Single(i => i.ImageId == matte.Id).Score < first.Score);
         Assert.StartsWith("sha256:", response.Query.InputHash);
@@ -305,6 +306,28 @@ public sealed class RecipeImageSearchServiceTests
     }
 
     [Fact]
+    public async Task Results_name_their_recipe_and_older_saved_runs_get_the_name_on_read()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var image = await f.AddImageAsync(BlueUmf, recipeCode: "A03-B1-001");
+        var recipe = await f.Db.Recipes.SingleAsync(x => x.Code == "A03-B1-001");
+        recipe.Name = "Absence ∆10 · Lab 1 · Without Colorants"; await f.Db.SaveChangesAsync();
+        var service = f.Service();
+        var run = await service.SearchAsync(UmfQuery(BlueUmf) with { IncludeRecipeMetadata = true }, f.AsUser, null, CancellationToken.None);
+        Assert.Equal("Absence ∆10 · Lab 1 · Without Colorants", run.Items[0].Source.RecipeName);
+
+        // A run saved before results carried the name: read back, it takes the recipe's current name.
+        var stored = await f.Db.SearchRuns.SingleAsync(x => x.Id == run.SearchId);
+        var items = System.Text.Json.Nodes.JsonNode.Parse(stored.ResultsJson)!.AsArray();
+        foreach (var item in items) item!["source"]!.AsObject().Remove("recipeName");
+        stored.ResultsJson = items.ToJsonString();
+        recipe.Name = "Absence ∆10 · Lab 1 · Renamed";
+        await f.Db.SaveChangesAsync();
+        var again = await service.GetAsync(run.SearchId, f.AsUser, CancellationToken.None);
+        Assert.Equal("Absence ∆10 · Lab 1 · Renamed", again!.Items[0].Source.RecipeName);
+    }
+
+    [Fact]
     public async Task Feedback_is_stored_once_per_result_and_only_for_returned_images()
     {
         await using var f = new Fixture(); await f.InitAsync();
@@ -333,6 +356,7 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Equal("A03-B1-001", byCode.Query.RecipeCode);
         Assert.Equal("recipe", byCode.Items[0].Source.MetadataVisibility);                                 // imported corpus recipe is visible
         Assert.Equal("A03-B1-001", byCode.Items[0].Source.RecipeCode);
+        Assert.Equal("r", byCode.Items[0].Source.RecipeName);                                                // the fixture's recipe name
 
         var bare = new Recipe { Id = Guid.CreateVersion7(), Name = "coded, no UMF yet", OwnerUserId = f.User.Id, Code = "A03-B1-002" };
         f.Db.Recipes.Add(bare); await f.Db.SaveChangesAsync();

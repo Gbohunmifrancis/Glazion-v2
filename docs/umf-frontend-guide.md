@@ -187,7 +187,7 @@ Response:
       "matchedFields": ["silica", "alumina", "fluxBalance", "cone"],
       "tile": { "variant": "…", "surface": "glossy", "opacity": "transparent", "colourFamily": "green", "clayBody": "porcelain" },
       "firing": { "coneMin": 6, "coneMax": 6, "atmosphere": "oxidation" },
-      "source": { "recordType": "…", "recipeId": "…", "recipeCode": "A03-B2-009", "metadataVisibility": "…" },
+      "source": { "recordType": "…", "recipeId": "…", "recipeCode": "A03-B2-009", "recipeName": "B2 + 2% copper", "metadataVisibility": "…" },
       "limitations": ["Exact firing schedule was not recorded."]
     }
   ],

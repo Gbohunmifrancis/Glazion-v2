@@ -572,7 +572,7 @@ public sealed class RecipeImageSearchService(
         // Recipes are system scoped: shown to any signed-in account that asks for them.
         var mayShowRecipe = primary?.Recipe is not null && query.IncludeRecipeMetadata;
         var source = mayShowRecipe
-            ? new SearchSourceSummary("approved_image", primary!.RecipeId, primary.Recipe!.Code, "recipe")
+            ? new SearchSourceSummary("approved_image", primary!.RecipeId, primary.Recipe!.Code, "recipe", NameOrNull(primary.Recipe.Name))
             : new SearchSourceSummary("approved_image", null, null, "image_only");
 
         var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
@@ -639,12 +639,18 @@ public sealed class RecipeImageSearchService(
             var ext = ObjectKeyPolicy.ExtensionFor(asset.DeclaredContentType);
             var display = await storage.CreateGetUrlAsync(asset.DisplayKey ?? asset.OriginalKey, $"{code}.{(asset.DisplayKey is null ? ext : "webp")}", cancellationToken);
             var thumbnail = await storage.CreateGetUrlAsync(asset.ThumbnailKey ?? asset.OriginalKey, $"{code}-thumb.{(asset.ThumbnailKey is null ? ext : "webp")}", cancellationToken);
-            result.Add(item with { DisplayUrl = display, ThumbnailUrl = thumbnail });
+            // Runs saved before results carried the recipe name get it from the recipe as it is now.
+            var source = item.Source is { MetadataVisibility: "recipe", RecipeName: null, RecipeId: { } recipeId }
+                ? item.Source with { RecipeName = NameOrNull(asset.Recipes.FirstOrDefault(x => x.RecipeId == recipeId)?.Recipe?.Name) }
+                : item.Source;
+            result.Add(item with { DisplayUrl = display, ThumbnailUrl = thumbnail, Source = source });
         }
         return result;
     }
 
     // ---- Helpers ----
+
+    private static string? NameOrNull(string? name) => string.IsNullOrWhiteSpace(name) ? null : name.Trim();
 
     private async Task<IReadOnlyList<VectorMatch>?> QuerySafeAsync(VectorQuery query, CancellationToken cancellationToken)
     {
