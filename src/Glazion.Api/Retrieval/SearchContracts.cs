@@ -69,8 +69,9 @@ public sealed record SearchScoreBreakdown(
 
 public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily, string? ClayBody = null);
 public sealed record SearchFiringSummary(decimal? ConeMin, decimal? ConeMax, string? Atmosphere);
-/// <summary>MetadataVisibility is "image_only" unless the requester may see the linked recipe and asked for it.</summary>
-public sealed record SearchSourceSummary(string RecordType, Guid? RecipeId, string? RecipeCode, string MetadataVisibility);
+/// <summary>MetadataVisibility is "image_only" unless the requester may see the linked recipe and asked for it.
+/// RecipeName is the recipe's name, so a result can be told apart without a lab code; null with "image_only" or a blank name.</summary>
+public sealed record SearchSourceSummary(string RecordType, Guid? RecipeId, string? RecipeCode, string MetadataVisibility, string? RecipeName = null);
 
 public sealed record SearchFeedbackResponse(Guid Id, Guid SearchId, Guid ImageId, string Feedback, string? Note, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt);
 

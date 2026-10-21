@@ -10,6 +10,12 @@ public sealed class DerivativeOptions
     public int ThumbnailMaxEdge { get; set; } = 400;
     public int DisplayQuality { get; set; } = 82;
     public int ThumbnailQuality { get; set; } = 75;
+    /// <summary>
+    /// Originals whose long edge is at most this get lossless derivatives. Such a photo has no detail to spare (most of
+    /// the imported corpus is 113 px), and lossless it is still only tens of kilobytes; lossy at the qualities above,
+    /// a 14 KB PNG became a blurred 1.4 KB WebP. Larger originals keep lossy derivatives.
+    /// </summary>
+    public int LosslessMaxEdge { get; set; } = 400;
     /// <summary>Originals larger than this are not decoded (derivatives skipped, reason <c>derivatives_skipped_too_large</c>).</summary>
     public long MaxDecodeBytes { get; set; } = 64L * 1024 * 1024;
     /// <summary>Long edge of the grey image the metrics are computed on, so scores do not depend on camera resolution.</summary>
@@ -70,7 +76,8 @@ public static class ImageProcessor
         var uprightWidth = swap ? stored.Height : stored.Width;
         var uprightHeight = swap ? stored.Width : stored.Height;
         var metrics = Measure(metricsImage, uprightWidth, uprightHeight, origin.ToString());
-        return new ProcessedImage(Encode(display, options.DisplayQuality), Encode(thumbnail, options.ThumbnailQuality), metrics, ReasonsFor(metrics, options));
+        var lossless = uprightLong <= options.LosslessMaxEdge;
+        return new ProcessedImage(Encode(display, options.DisplayQuality, lossless), Encode(thumbnail, options.ThumbnailQuality, lossless), metrics, ReasonsFor(metrics, options));
     }
 
     public static IReadOnlyList<string> ReasonsFor(ImageQualityMetrics m, DerivativeOptions o)
@@ -119,10 +126,12 @@ public static class ImageProcessor
         return source.Resize(info, new SKSamplingOptions(SKCubicResampler.Mitchell)) ?? throw new ImageDecodeException("The image could not be resized.");
     }
 
-    private static byte[] Encode(SKBitmap bitmap, int quality)
+    /// <summary>WebP, lossy at <paramref name="quality"/>, or lossless (where quality sets only the encoder's effort).</summary>
+    private static byte[] Encode(SKBitmap bitmap, int quality, bool lossless)
     {
-        using var image = SKImage.FromBitmap(bitmap);
-        using var encoded = image.Encode(SKEncodedImageFormat.Webp, quality) ?? throw new ImageDecodeException("WebP encoding failed.");
+        using var pixmap = bitmap.PeekPixels();
+        var options = new SKWebpEncoderOptions(lossless ? SKWebpEncoderCompression.Lossless : SKWebpEncoderCompression.Lossy, quality);
+        using var encoded = pixmap.Encode(options) ?? throw new ImageDecodeException("WebP encoding failed.");
         return encoded.ToArray();
     }
 

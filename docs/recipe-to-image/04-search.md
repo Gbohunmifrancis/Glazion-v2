@@ -192,10 +192,14 @@ unrecorded cone or atmosphere, an unverified recipe link, approval with quality 
 
 ### 4.6 Recipe metadata visibility
 
-`includeRecipeMetadata: true` returns `source.recipeId` and `source.recipeCode` with
+`includeRecipeMetadata: true` returns `source.recipeId`, `source.recipeCode` and `source.recipeName` with
 `metadataVisibility: "recipe"` for every result that has a recipe, to any signed-in account: recipes are
 system scoped (decided 2026-10-17, closing PRD §17's open question). Without it, or for a tile with no
 recipe, the source is `image_only`.
+
+`recipeName` lets a result be named when its recipe has no lab code, as with most of the imported corpus
+("Absence ∆10 · Lab 1 · Without Colorants"); it is null for a blank name. A saved run read back with
+`GET /search/{id}` takes the name from the recipe as it is now, so runs saved before the field existed have it too.
 
 ## 5. Persistence
 
