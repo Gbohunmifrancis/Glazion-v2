@@ -284,6 +284,7 @@ decode at the smallest native scale ≥ 2048 px (JPEG decodes at 1/2, 1/4, 1/8) 
 apply the EXIF orientation                                                    → derivatives are upright
 display.webp    long edge ≤ 2048, quality 82   ┐ PutObject to fixed keys (a retry overwrites);
 thumbnail.webp  long edge ≤ 400,  quality 75   ┘ EXIF/GPS metadata is not carried over
+original long edge ≤ 400 (LosslessMaxEdge)     → both derivatives lossless WebP, every pixel kept
 metrics on a 1024 px grey copy, so scores do not depend on camera resolution:
   sharpness       variance of the 4-neighbour Laplacian   < 40           → blurry       → NeedsReview
   exposure        mean luma < 45, or > 50 % pixels ≤ 8                   → underexposed → NeedsReview
@@ -299,7 +300,12 @@ meanLuma, darkFraction, clippedFraction, upright width/height, EXIF orientation)
 can be re-tuned against real data without re-reading the corpus.
 
 `image.derivatives.create` re-creates derivatives and metrics for images validated before this
-policy, or after a size change (`POST /api/v2/admin/images/derivatives/backfill`). It never
+policy, or after a size change (`POST /api/v2/admin/images/derivatives/backfill`).
+
+Small originals are kept lossless because lossy WebP at quality 82 took the imported corpus's 113 px PNGs (about
+14 KB) down to 1–3 KB and visibly blurred them. Derivatives made before this rule are rebuilt with
+`POST /api/v2/admin/images/derivatives/backfill` and body `{ "regenerate": true }`; it re-reads each original, so
+nothing is lost by having encoded it lossy before. It never
 changes an approval; an image still awaiting review whose pixels raise a reason moves from
 Passed to NeedsReview. A missing original fails the job at once (`missing_object`).
 

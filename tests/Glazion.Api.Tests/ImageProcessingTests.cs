@@ -38,6 +38,9 @@ public sealed class ImageProcessingTests
 
     private static bool IsWebP(byte[] b) => b.Length > 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P';
 
+    /// <summary>A lossless WebP has a VP8L chunk; a lossy one VP8 (either may follow a VP8X header).</summary>
+    private static bool IsLossless(byte[] webp) => System.Text.Encoding.ASCII.GetString(webp, 0, Math.Min(webp.Length, 64)).Contains("VP8L");
+
     private static SKSizeI SizeOf(byte[] encoded) { using var codec = SKCodec.Create(SKData.CreateCopy(encoded)); return new SKSizeI(codec.Info.Width, codec.Info.Height); }
 
     [Fact]
@@ -49,6 +52,23 @@ public sealed class ImageProcessingTests
         Assert.Equal(new SKSizeI(2048, 1365), SizeOf(result.Display));
         Assert.Equal(new SKSizeI(400, 267), SizeOf(result.Thumbnail));
         Assert.Equal((3000, 2000), (result.Metrics.Width, result.Metrics.Height));
+    }
+
+    [Fact]
+    public void Small_originals_keep_every_pixel_and_large_ones_stay_lossy()
+    {
+        // The size of the imported corpus: a 113 px PNG. Lossy re-encoding blurred what little detail it had.
+        using var bitmap = new SKBitmap(113, 113);
+        bitmap.Pixels = Enumerable.Range(0, 113 * 113).Select(i => new SKColor((byte)(i * 7), (byte)(i / 113 * 2), (byte)(i % 113 * 2))).ToArray();
+        using var png = SKImage.FromBitmap(bitmap).Encode(SKEncodedImageFormat.Png, 100);
+        var small = ImageProcessor.Process(png.ToArray(), Options);
+        Assert.True(IsLossless(small.Display) && IsLossless(small.Thumbnail));
+        using var decoded = SKBitmap.Decode(small.Display);
+        Assert.Equal(bitmap.Pixels, decoded.Pixels);
+
+        var large = ImageProcessor.Process(SharpTile(3000, 2000), Options);
+        Assert.False(IsLossless(large.Display));
+        Assert.False(IsLossless(large.Thumbnail));                                                           // a 400 px thumbnail of a big photo stays small
     }
 
     [Fact]
