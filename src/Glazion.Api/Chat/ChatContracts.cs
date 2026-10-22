@@ -18,6 +18,8 @@ public sealed record ChatMessageDto(Guid Id, string Role, string Content, DateTi
 
 public sealed record CreateConversationRequest(string? Title);
 public sealed record RenameConversationRequest(string? Title);
-public sealed record SendMessageRequest(string? Content);
+/// <summary>tile: a result of one of the user's own searches that the message is about. The model is told its recipe and labels; the conversation shows only the content.</summary>
+public sealed record SendMessageRequest(string? Content, ChatTileRef? Tile = null);
+public sealed record ChatTileRef(Guid SearchId, Guid ImageId);
 public sealed record SendMessageResponse(ChatMessageDto UserMessage, ChatMessageDto AssistantMessage, ConversationSummaryDto Conversation);
 public sealed record ChatFeedbackRequest(Guid MessageId, string? Feedback, string? Note);

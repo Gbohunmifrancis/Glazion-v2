@@ -73,7 +73,7 @@ public sealed class ChatServiceTests
                 new ChemistryDataProvider(TestChemistry.Data()), NullLogger<RecipeImageSearchService>.Instance);
             var umf = new UmfCalculationService(Db, new ChemistryDataProvider(TestChemistry.Data()), NullLogger<UmfCalculationService>.Instance);
             return new ChatService(Db, new Factory(model), knowledge ?? new NoKnowledgeSource(), new ChatTools(Db, umf, search, Options.Create(Features)),
-                Options.Create(options ?? new ChatOptions()), NullLogger<ChatService>.Instance);
+                search, Options.Create(options ?? new ChatOptions()), NullLogger<ChatService>.Instance);
         }
 
         public async Task<ImageAsset> AddIndexedTileAsync(string recipeCode)
@@ -126,8 +126,8 @@ public sealed class ChatServiceTests
         var chat = f.Service(model, new Knowledge(Crazing));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var first = await chat.SendAsync(f.AsPotter, conversation.Id, "  Why does my cone 6 glaze craze on porcelain?  ", CancellationToken.None);
-        var second = await chat.SendAsync(f.AsPotter, conversation.Id, "Anything else?", CancellationToken.None);
+        var first = await chat.SendAsync(f.AsPotter, conversation.Id, "  Why does my cone 6 glaze craze on porcelain?  ", null, CancellationToken.None);
+        var second = await chat.SendAsync(f.AsPotter, conversation.Id, "Anything else?", null, CancellationToken.None);
 
         Assert.Equal("user", first.UserMessage.Role);
         Assert.Equal("Why does my cone 6 glaze craze on porcelain?", first.UserMessage.Content);
@@ -157,7 +157,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(new ScriptedModel(Text("I'm not sure; a test tile would tell you.")));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Is this glaze food safe?", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Is this glaze food safe?", null, CancellationToken.None);
 
         Assert.Equal("low", reply.AssistantMessage.Confidence);
         Assert.Empty(reply.AssistantMessage.Sources!);
@@ -173,7 +173,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(model);
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "What is the UMF of my recipe?", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "What is the UMF of my recipe?", null, CancellationToken.None);
 
         var call = Assert.Single(reply.AssistantMessage.ToolCalls!);
         Assert.Equal("calculate_umf", call.Name);
@@ -195,7 +195,7 @@ public sealed class ChatServiceTests
             Text("Here is a close match fired at cone 6 in oxidation.")));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", null, CancellationToken.None);
 
         var call = Assert.Single(reply.AssistantMessage.ToolCalls!);
         Assert.Equal("search_recipe_images", call.Name);
@@ -218,12 +218,62 @@ public sealed class ChatServiceTests
         var chat = f.Service(model);
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", null, CancellationToken.None);
 
         Assert.Equal("Tile #1 · P01-B1-005 is the closest.\n\nSee the photo or [Digitalfire](https://digitalfire.com/glossary/crazing).", reply.AssistantMessage.Content);
         Assert.Equal((tile.Id.ToString(), "image"), (reply.AssistantMessage.Sources![0].Id, reply.AssistantMessage.Sources[0].Kind));
         Assert.Contains("Never write image links", model.Requests[0].Turns[0].Content);
         Assert.Contains("do not write image links", model.Requests[1].Turns.Last(t => t.Role == "tool").Content);
+    }
+
+    [Fact]
+    public async Task A_tile_asked_about_from_a_search_reaches_the_model_with_its_recipe_but_the_conversation_shows_only_the_question()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var tile = await f.AddIndexedTileAsync("P01-B1-007");
+        var recipeId = (await f.Db.RecipeImages.SingleAsync(x => x.ImageId == tile.Id)).RecipeId.ToString("D");
+        var model = new ScriptedModel(
+            Tool("search_recipe_images", new { umf = JsonDocument.Parse(BlueUmf).RootElement }), Text("Tile #1 is the closest."),
+            Text("It's a blue celadon."), Text("Cone 6 in oxidation."));
+        var chat = f.Service(model);
+        var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
+        var searchId = (await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", null, CancellationToken.None)).AssistantMessage.ToolCalls![0].SearchId!.Value;
+
+        var asked = await chat.SendAsync(f.AsPotter, conversation.Id, "Tell me about this tile", new ChatTileRef(searchId, tile.Id), CancellationToken.None);
+        await chat.SendAsync(f.AsPotter, conversation.Id, "What cone was it?", null, CancellationToken.None);
+
+        // The tile goes to the model just before the question: labels, firing, and the recipe with its id for get_recipe
+        var turns = model.Requests[2].Turns;
+        Assert.Equal(("user", "Tell me about this tile"), (turns[^1].Role, turns[^1].Content));
+        Assert.Equal("system", turns[^2].Role);
+        Assert.Contains("glossy, blue, cone 6, oxidation", turns[^2].Content);
+        Assert.Contains($"P01-B1-007 Blue celadon with recipeId {recipeId}", turns[^2].Content);
+        // A follow-up still knows which tile it was
+        Assert.Contains(model.Requests[3].Turns, t => t.Role == "system" && t.Content!.Contains(recipeId));
+        // The user sees only what they wrote
+        Assert.Equal("Tell me about this tile", asked.UserMessage.Content);
+        var stored = await chat.GetAsync(f.Potter.Id, conversation.Id, CancellationToken.None);
+        Assert.DoesNotContain(stored.Messages, m => m.Content.Contains(recipeId));
+    }
+
+    [Fact]
+    public async Task Only_a_tile_from_the_users_own_search_can_be_asked_about()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var tile = await f.AddIndexedTileAsync("P01-B1-008");
+        var chat = f.Service(new ScriptedModel(Tool("search_recipe_images", new { umf = JsonDocument.Parse(BlueUmf).RootElement }), Text("Tile #1 is the closest.")) { Fallback = () => Text("Done.") });
+        var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
+        var searchId = (await chat.SendAsync(f.AsPotter, conversation.Id, "Show me tiles like this UMF", null, CancellationToken.None)).AssistantMessage.ToolCalls![0].SearchId!.Value;
+        var theirs = await chat.CreateAsync(f.Other.Id, null, CancellationToken.None);
+
+        var notTheirSearch = await Assert.ThrowsAsync<ApiProblemException>(() =>
+            chat.SendAsync(new SearchRequester(f.Other.Id, false), theirs.Id, "Tell me about this tile", new ChatTileRef(searchId, tile.Id), CancellationToken.None));
+        var notInTheSearch = await Assert.ThrowsAsync<ApiProblemException>(() =>
+            chat.SendAsync(f.AsPotter, conversation.Id, "Tell me about this tile", new ChatTileRef(searchId, Guid.NewGuid()), CancellationToken.None));
+
+        Assert.Equal((404, "search_not_found"), (notTheirSearch.Status, notTheirSearch.Code));
+        Assert.Equal((422, "image_not_in_results"), (notInTheSearch.Status, notInTheSearch.Code));
+        Assert.Equal(2, await f.Db.ChatMessages.CountAsync());
     }
 
     [Theory]
@@ -242,7 +292,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(new ScriptedModel(Tool("search_recipe_images", new { recipeCode = "P01-B1-001" }), Text("Search isn't available yet.")));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Find tiles for P01-B1-001", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Find tiles for P01-B1-001", null, CancellationToken.None);
 
         var call = Assert.Single(reply.AssistantMessage.ToolCalls!);
         Assert.Null(call.SearchId);
@@ -262,7 +312,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(model);
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show my shino and my uploads", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Show my shino and my uploads", null, CancellationToken.None);
 
         Assert.Equal(["Looked up recipe Secret shino", "Checked upload mine.jpg: Approved"], reply.AssistantMessage.ToolCalls!.Select(c => c.Summary));
         var uploadsResult = model.Requests[1].Turns.Single(t => t.ToolCallId == "c2").Content!;
@@ -278,7 +328,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(model, options: new ChatOptions { MaxToolRounds = 2 });
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Tell me about silica", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Tell me about silica", null, CancellationToken.None);
 
         Assert.Equal(3, model.Requests.Count);
         Assert.Empty(model.Requests[2].Tools);
@@ -292,10 +342,10 @@ public sealed class ChatServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var chat = f.Service(new ScriptedModel(Text("Hello!")));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Hi", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Hi", null, CancellationToken.None);
 
         Assert.Equal(404, (await Assert.ThrowsAsync<ApiProblemException>(() => chat.GetAsync(f.Other.Id, conversation.Id, CancellationToken.None))).Status);
-        Assert.Equal(404, (await Assert.ThrowsAsync<ApiProblemException>(() => chat.SendAsync(new SearchRequester(f.Other.Id, false), conversation.Id, "Hi", CancellationToken.None))).Status);
+        Assert.Equal(404, (await Assert.ThrowsAsync<ApiProblemException>(() => chat.SendAsync(new SearchRequester(f.Other.Id, false), conversation.Id, "Hi", null, CancellationToken.None))).Status);
         Assert.Equal(404, (await Assert.ThrowsAsync<ApiProblemException>(() => chat.RecordFeedbackAsync(f.Other.Id, new ChatFeedbackRequest(reply.AssistantMessage.Id, "helpful", null), CancellationToken.None))).Status);
 
         var renamed = await chat.RenameAsync(f.Potter.Id, conversation.Id, "  Glaze questions  ", CancellationToken.None);
@@ -315,7 +365,7 @@ public sealed class ChatServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var chat = f.Service(new ScriptedModel(Text("Raise silica.")));
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Crazing?", CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "Crazing?", null, CancellationToken.None);
 
         await chat.RecordFeedbackAsync(f.Potter.Id, new ChatFeedbackRequest(reply.AssistantMessage.Id, "helpful", null), CancellationToken.None);
         await chat.RecordFeedbackAsync(f.Potter.Id, new ChatFeedbackRequest(reply.AssistantMessage.Id, "not_helpful", "Too short"), CancellationToken.None);
@@ -332,8 +382,8 @@ public sealed class ChatServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var conversation = await f.Service(new ScriptedModel()).CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var unavailable = await Assert.ThrowsAsync<ApiProblemException>(() => f.Service(null).SendAsync(f.AsPotter, conversation.Id, "Hello", CancellationToken.None));
-        var empty = await Assert.ThrowsAsync<ApiProblemException>(() => f.Service(new ScriptedModel()).SendAsync(f.AsPotter, conversation.Id, "   ", CancellationToken.None));
+        var unavailable = await Assert.ThrowsAsync<ApiProblemException>(() => f.Service(null).SendAsync(f.AsPotter, conversation.Id, "Hello", null, CancellationToken.None));
+        var empty = await Assert.ThrowsAsync<ApiProblemException>(() => f.Service(new ScriptedModel()).SendAsync(f.AsPotter, conversation.Id, "   ", null, CancellationToken.None));
 
         Assert.Equal((503, "chat_unavailable"), (unavailable.Status, unavailable.Code));
         Assert.Equal(400, empty.Status);
