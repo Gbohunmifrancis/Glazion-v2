@@ -462,6 +462,8 @@ public sealed class ChatMessage
     public string? Confidence { get; set; }
     /// <summary>Model that wrote an assistant message, for audits and evaluations.</summary>
     public string? Model { get; set; }
+    /// <summary>What the model was told with a user message and the conversation never shows: the tile it was asked from.</summary>
+    public string? Context { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
 

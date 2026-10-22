@@ -10,13 +10,19 @@ The main app's assistant (PRD CHAT-01..06), served in the shapes of `@glazion/ty
 | list | `GET /api/v2/conversations?cursor=&pageSize=` | `PagedResult<ConversationSummary>`, most recently used first |
 | create | `POST /api/v2/conversations` (`{}` or `{ "title" }`) | 201 `Conversation` with `messages: []` |
 | open | `GET /api/v2/conversations/{id}` | `Conversation` with its messages, oldest first |
-| send | `POST /api/v2/conversations/{id}/messages` `{ "content" }` | `{ userMessage, assistantMessage, conversation }` |
+| send | `POST /api/v2/conversations/{id}/messages` `{ "content", "tile"? }` | `{ userMessage, assistantMessage, conversation }` |
 | rename | `PATCH /api/v2/conversations/{id}` `{ "title" }` | `ConversationSummary` |
 | delete | `DELETE /api/v2/conversations/{id}` | 204; messages and feedback go with it |
 | feedback | `POST /api/v2/chat/feedback` `{ messageId, feedback: "helpful" \| "not_helpful", note? }` | 204; one per user and answer, later feedback replaces it |
 
 All need an Active account. A conversation is visible only to the user who started it: anyone else gets 404
 `conversation_not_found`. A new conversation is titled from its first question (up to 60 characters).
+
+`tile` (`{ searchId, imageId }`) says the message is about a result of one of the user's own searches, as the apps'
+"Ask Glazion about this tile" sends it. The model gets the tile's labels, firing and recipe, with the recipe id for
+`get_recipe`, as a system message just before the question. It is stored with the question (`ChatMessages.Context`)
+so follow-ups keep it, and never returned: the conversation shows only `content`. A search that isn't the user's is
+404 `search_not_found`; an image the search didn't return is 422 `image_not_in_results`.
 
 ## How an answer is made
 

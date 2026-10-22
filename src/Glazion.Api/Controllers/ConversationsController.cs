@@ -31,7 +31,7 @@ public sealed class ConversationsController(ChatService chat) : ControllerBase
     /// <summary>Asks the assistant. Returns the stored question, the answer (with sources, tool calls and confidence) and the conversation, which may have been titled from its first message.</summary>
     [HttpPost("conversations/{conversationId:guid}/messages")]
     public async Task<ActionResult<SendMessageResponse>> Send(Guid conversationId, SendMessageRequest request, CancellationToken cancellationToken) =>
-        Ok(await chat.SendAsync(new SearchRequester(User.GetUserId(), User.IsAdmin()), conversationId, request.Content, cancellationToken));
+        Ok(await chat.SendAsync(new SearchRequester(User.GetUserId(), User.IsAdmin()), conversationId, request.Content, request.Tile, cancellationToken));
 
     [HttpPatch("conversations/{conversationId:guid}")]
     public async Task<ActionResult<ConversationSummaryDto>> Rename(Guid conversationId, RenameConversationRequest request, CancellationToken cancellationToken) =>

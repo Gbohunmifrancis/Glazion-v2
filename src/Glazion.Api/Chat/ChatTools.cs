@@ -212,7 +212,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return []; }
     }
 
-    private static string Firing(SearchFiringSummary f)
+    internal static string Firing(SearchFiringSummary f)
     {
         var cone = f.ConeMin is null ? "cone unknown" : f.ConeMin == f.ConeMax || f.ConeMax is null ? $"cone {f.ConeMin:0.#}" : $"cone {f.ConeMin:0.#}–{f.ConeMax:0.#}";
         return f.Atmosphere is null ? cone : $"{cone}, {f.Atmosphere}";

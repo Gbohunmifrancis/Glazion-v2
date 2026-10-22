@@ -16,7 +16,7 @@ namespace Glazion.Api.Chat;
 /// question and the answer are stored together only when the model replied, so a failed send can simply be retried.
 /// </summary>
 public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, IKnowledgeSource knowledge, ChatTools tools,
-    IOptions<ChatOptions> options, ILogger<ChatService> logger)
+    RecipeImageSearchService search, IOptions<ChatOptions> options, ILogger<ChatService> logger)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly ChatOptions _options = options.Value;
@@ -103,13 +103,15 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
 
     // ---- answering ----
 
-    public async Task<SendMessageResponse> SendAsync(SearchRequester requester, Guid conversationId, string? content, CancellationToken cancellationToken)
+    public async Task<SendMessageResponse> SendAsync(SearchRequester requester, Guid conversationId, string? content, ChatTileRef? tile, CancellationToken cancellationToken)
     {
         var question = content?.Trim() ?? string.Empty;
         if (question.Length == 0) throw ApiProblems.Validation("content", "Write a message first.");
         if (question.Length > _options.MaxMessageLength) throw ApiProblems.Validation("content", $"Messages can be up to {_options.MaxMessageLength} characters.");
         var model = models.Create();
         var conversation = await Owned(requester.UserId, conversationId).SingleOrDefaultAsync(cancellationToken) ?? throw NotFound();
+        // Asked from a tile: the model is told which one (its recipe id included), the conversation shows only the question.
+        var context = tile is null ? null : TileContext(await TileAsync(requester, tile, cancellationToken));
 
         var history = await db.ChatMessages.AsNoTracking().Where(x => x.ConversationId == conversationId)
             .OrderByDescending(x => x.CreatedAt).ThenByDescending(x => x.Id).Take(Math.Max(0, _options.HistoryMessages)).ToListAsync(cancellationToken);
@@ -118,7 +120,12 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         var matches = await knowledge.SearchAsync(question, cancellationToken);
         var turns = new List<ChatTurn> { new("system", SystemPrompt) };
         if (matches.Count > 0) turns.Add(new("system", KnowledgeBlock(matches)));
-        turns.AddRange(history.Select(m => new ChatTurn(m.Role, m.Content)));
+        foreach (var m in history)
+        {
+            if (m.Context is not null) turns.Add(new("system", m.Context));
+            turns.Add(new(m.Role, m.Content));
+        }
+        if (context is not null) turns.Add(new("system", context));
         turns.Add(new("user", question));
 
         var toolCalls = new List<ChatToolCallDto>();
@@ -163,7 +170,7 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         var confidence = Confidence(matches, anyToolSucceeded);
 
         var now = DateTimeOffset.UtcNow;
-        var userMessage = new ChatMessage { Id = Guid.CreateVersion7(), ConversationId = conversationId, Role = "user", Content = question, CreatedAt = now };
+        var userMessage = new ChatMessage { Id = Guid.CreateVersion7(), ConversationId = conversationId, Role = "user", Content = question, Context = context, CreatedAt = now };
         var assistantMessage = new ChatMessage
         {
             Id = Guid.CreateVersion7(), ConversationId = conversationId, Role = "assistant", Content = answer,
@@ -175,6 +182,29 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         conversation.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
         return new SendMessageResponse(Message(userMessage), Message(assistantMessage), Summary(conversation));
+    }
+
+    /// <summary>The result a tile question is about, from one of the requester's own searches.</summary>
+    private async Task<SearchResultItem> TileAsync(SearchRequester requester, ChatTileRef tile, CancellationToken cancellationToken)
+    {
+        var run = await search.GetAsync(tile.SearchId, requester, cancellationToken)
+                  ?? throw new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID belongs to you.");
+        return run.Items.Concat(run.Similar ?? []).FirstOrDefault(x => x.ImageId == tile.ImageId)
+               ?? throw new ApiProblemException(422, "image_not_in_results", "Image not in results", "Only a tile this search returned can be asked about.");
+    }
+
+    /// <summary>What the model is told about a tile asked about from a search: its labels, firing and recipe, with the id for get_recipe.</summary>
+    private static string TileContext(SearchResultItem item)
+    {
+        var looks = string.Join(", ", new[] { item.Tile.ClayBody, item.Tile.Surface, item.Tile.Opacity, item.Tile.ColourFamily }.Where(x => !string.IsNullOrWhiteSpace(x)));
+        var text = new StringBuilder($"The user's following message is about a fired test tile from their tile search ({(looks.Length == 0 ? "" : looks + ", ")}{ChatTools.Firing(item.Firing)}; {item.ConfidenceBand} match, {item.Score:0.00}). ");
+        if (item.Source.RecipeId is { } recipeId)
+        {
+            var name = string.Join(" ", new[] { item.Source.RecipeCode, item.Source.RecipeName }.Where(x => !string.IsNullOrWhiteSpace(x)));
+            text.Append($"Its glaze is the stored recipe {(name.Length == 0 ? "" : name + " ")}with recipeId {recipeId:D}: look it up with get_recipe before answering. Never write the recipe id in your answer.");
+        }
+        else text.Append("Its recipe is not shown to this user, so answer from the tile's firing and labels.");
+        return text.ToString();
     }
 
     /// <summary>high: a close knowledge match, or a tool returned real data; medium: some knowledge; low: nothing to ground on (CHAT-06).</summary>
