@@ -19,6 +19,12 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 [JsonConverter(typeof(JsonStringEnumConverter<JobStatus>))] public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
 [JsonConverter(typeof(JsonStringEnumConverter<RecipeImageRelationship>))] public enum RecipeImageRelationship { TestTile, Reference, Variant }
 [JsonConverter(typeof(JsonStringEnumConverter<IndexModality>))] public enum IndexModality { Chemistry, Text, Visual }
+/// <summary>
+/// Where a tile task is (docs/tile-tasks.md). Only Cancelled and the participant's "done" are stored; InReview and Approved
+/// are read from the task's latest photo, and a rejected or failed photo puts the task back to Done (take it again).
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled }
 
 public sealed class AppUser
 {
@@ -180,6 +186,58 @@ public sealed class Upload
     public DateTimeOffset? CompletedAt { get; set; }
     public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
     public ImageAsset? ImageAsset { get; set; }
+    /// <summary>The tile task this photo was taken for, when it was taken from one (or matched one: same recipe, clay body and participant).</summary>
+    public Guid? TileTaskId { get; set; }
+    public TileTask? TileTask { get; set; }
+}
+
+/// <summary>
+/// One test tile to make: a recipe on one clay body, given to one participant, usually with a due date
+/// (docs/tile-tasks.md). The participant says when the tile is made and photographs it; what happens to the photo
+/// (in review, approved, rejected) is read from the upload, never copied here, so the task cannot drift from review.
+/// A recipe has at most one live (not cancelled) task per clay body.
+/// </summary>
+public sealed class TileTask
+{
+    public Guid Id { get; set; }
+    public Guid RecipeId { get; set; }
+    public Recipe Recipe { get; set; } = null!;
+    /// <summary>porcelain, stoneware or red_body (Ingestion:AllowedClayBodies).</summary>
+    public string ClayBody { get; set; } = string.Empty;
+    /// <summary>The participant making the tile now. Reassigning changes it; the recipe's own code never changes.</summary>
+    public Guid AssignedUserId { get; set; }
+    public AppUser AssignedUser { get; set; } = null!;
+    /// <summary>When the current participant got the task. Photos sent before then belong to an earlier assignment.</summary>
+    public DateTimeOffset AssignedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateOnly? DueOn { get; set; }
+    /// <summary>The admin's instructions for the participant.</summary>
+    public string? Note { get; set; }
+    /// <summary>When the current participant said the tile is made (or first photographed it). Cleared on reassignment.</summary>
+    public DateTimeOffset? DoneAt { get; set; }
+    public DateTimeOffset? CancelledAt { get; set; }
+    public Guid CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Changes on every write; clients send it back as version so a stale screen cannot overwrite a newer change.</summary>
+    public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
+    public ICollection<Upload> Uploads { get; set; } = new List<Upload>();
+    public ICollection<TileTaskEvent> Events { get; set; } = new List<TileTaskEvent>();
+}
+
+/// <summary>A task's history: who assigned, reassigned, marked done or cancelled it, and when.</summary>
+public sealed class TileTaskEvent
+{
+    public Guid Id { get; set; }
+    public Guid TileTaskId { get; set; }
+    public TileTask TileTask { get; set; } = null!;
+    public TileTaskEventKind Kind { get; set; }
+    public Guid ActorUserId { get; set; }
+    /// <summary>Previous participant, on a reassignment.</summary>
+    public Guid? FromUserId { get; set; }
+    /// <summary>The participant it went to, on an assignment or reassignment.</summary>
+    public Guid? ToUserId { get; set; }
+    public string? Note { get; set; }
+    public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>

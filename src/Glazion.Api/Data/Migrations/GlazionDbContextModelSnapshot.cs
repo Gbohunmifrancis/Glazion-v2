@@ -1187,6 +1187,102 @@ namespace Glazion.Api.Data.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.TileTask", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("AssignedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("AssignedUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("CancelledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ClayBody")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<Guid>("ConcurrencyStamp")
+                        .IsConcurrencyToken()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset?>("DoneAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("DueOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("RecipeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DueOn");
+
+                    b.HasIndex("AssignedUserId", "DueOn");
+
+                    b.HasIndex("RecipeId", "ClayBody")
+                        .IsUnique()
+                        .HasFilter("\"CancelledAt\" IS NULL");
+
+                    b.ToTable("TileTasks", "glazion");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.TileTaskEvent", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTimeOffset>("At")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("FromUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)");
+
+                    b.Property<string>("Note")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<Guid>("TileTaskId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("ToUserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TileTaskId", "At");
+
+                    b.ToTable("TileTaskEvents", "glazion");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.Upload", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1260,6 +1356,9 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(24)
                         .HasColumnType("character varying(24)");
 
+                    b.Property<Guid?>("TileTaskId")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset?>("UploadedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1273,6 +1372,8 @@ namespace Glazion.Api.Data.Migrations
                     b.HasIndex("OwnerUserId", "CreatedAt");
 
                     b.HasIndex("Status", "CreatedAt");
+
+                    b.HasIndex("TileTaskId", "CreatedAt");
 
                     b.HasIndex("CaptureCodeId", "Status", "CreatedAt");
 
@@ -1526,6 +1627,36 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.TileTask", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.AppUser", "AssignedUser")
+                        .WithMany()
+                        .HasForeignKey("AssignedUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Glazion.Api.Domain.Recipe", "Recipe")
+                        .WithMany()
+                        .HasForeignKey("RecipeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("AssignedUser");
+
+                    b.Navigation("Recipe");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.TileTaskEvent", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.TileTask", "TileTask")
+                        .WithMany("Events")
+                        .HasForeignKey("TileTaskId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("TileTask");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.Upload", b =>
                 {
                     b.HasOne("Glazion.Api.Domain.CaptureCode", "CaptureCode")
@@ -1545,11 +1676,18 @@ namespace Glazion.Api.Data.Migrations
                         .HasForeignKey("RecipeId")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("Glazion.Api.Domain.TileTask", "TileTask")
+                        .WithMany("Uploads")
+                        .HasForeignKey("TileTaskId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("CaptureCode");
 
                     b.Navigation("OwnerUser");
 
                     b.Navigation("Recipe");
+
+                    b.Navigation("TileTask");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.UserSession", b =>
@@ -1611,6 +1749,13 @@ namespace Glazion.Api.Data.Migrations
                     b.Navigation("Codes");
 
                     b.Navigation("Images");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.TileTask", b =>
+                {
+                    b.Navigation("Events");
+
+                    b.Navigation("Uploads");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.Upload", b =>

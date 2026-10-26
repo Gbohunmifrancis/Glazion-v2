@@ -2,6 +2,7 @@ using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
+using Glazion.Api.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
@@ -17,7 +18,7 @@ namespace Glazion.Api.Controllers;
 [ApiController]
 [Route("api/v2/uploads")]
 [Authorize]
-public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<UploadsController> logger) : ControllerBase
+public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage storage, IImageIngestionService ingestion, LabCodeService labCodes, TileTaskService tasks, IOptions<UploadOptions> uploadOptions, IOptions<IngestionOptions> ingestionOptions, ILogger<UploadsController> logger) : ControllerBase
 {
     [HttpGet]
     public Task<PagedResult<UploadDto>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] UploadStatus? status, CancellationToken cancellationToken)
@@ -43,8 +44,6 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         ContractValidation.ValidateUpload(fileName, contentType, request.SizeBytes, options);
         if (!ingestionOptions.Value.TryNormalizeClayBody(request.ClayBody, out var clayBody))
             throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
-        if (clayBody is null && ingestionOptions.Value.RequireClayBodyAtCapture)
-            throw ApiProblems.Validation("clayBody", $"Choose the clay body the tile is made from: {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
 
         var userId = User.GetUserId();
         var code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)
@@ -60,8 +59,16 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             recipe = await labCodes.FindByCodeAsync(request.RecipeCode, cancellationToken);
             if (recipe is null || !recipe.IsActive) throw new ApiProblemException(400, "recipe_code_not_found", "Recipe code not found", $"Recipe code '{request.RecipeCode}' was not found.");
         }
-        if (recipe is not null && recipe.OwnerUserId != userId && !await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken))
-            throw new ApiProblemException(400, "recipe_not_permitted", "Recipe not permitted", $"{recipe.Code ?? recipe.Name} is not yours and is not assigned to this capture code.");
+
+        // A photo taken for a tile task takes the task's recipe and clay body (docs/tile-tasks.md).
+        var task = await tasks.ForUploadAsync(userId, request.TaskId, recipe, clayBody, DateTimeOffset.UtcNow, cancellationToken);
+        if (task is not null) { recipe ??= task.Recipe; clayBody ??= task.ClayBody; }
+        if (clayBody is null && ingestionOptions.Value.RequireClayBodyAtCapture)
+            throw ApiProblems.Validation("clayBody", $"Choose the clay body the tile is made from: {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
+        if (recipe is not null && task is null && recipe.OwnerUserId != userId
+            && !await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken)
+            && !await tasks.HasLiveTaskAsync(userId, recipe.Id, cancellationToken))
+            throw new ApiProblemException(400, "recipe_not_permitted", "Recipe not permitted", $"{recipe.Code ?? recipe.Name} is not yours, not assigned to this capture code and not one of your tasks.");
 
         var uploadId = Guid.CreateVersion7();
         var entity = new Upload
@@ -72,6 +79,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             RecipeId = recipe?.Id,
             Recipe = recipe,
             ClayBody = clayBody,
+            TileTaskId = task?.Id,
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = fileName,
             ContentType = contentType,
@@ -80,7 +88,11 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             Status = UploadStatus.AwaitingUpload
         };
         db.Uploads.Add(entity);
-        await db.SaveChangesAsync(cancellationToken);
+        try { await db.SaveChangesAsync(cancellationToken); }
+        catch (DbUpdateConcurrencyException) when (task is not null)
+        {
+            throw ApiProblems.Conflict("task_changed", "This task was changed just now (reassigned or updated). Refresh your tasks and try again.");
+        }
         return CreatedAtAction(nameof(Get), new { uploadId }, ToDto(entity, null));
     }
 
@@ -166,7 +178,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
 
     public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
-        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody);
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {
