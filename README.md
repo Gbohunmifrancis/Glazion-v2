@@ -8,6 +8,7 @@
 - Direct Cloudflare R2 uploads using short-lived presigned URLs.
 - PostgreSQL-backed upload state with concurrency-safe completion.
 - Admin upload review, approval, and rejection.
+- Tile tasks: recipes assigned to a participant per clay body with a due date, marked done, photographed, reassignable ([`docs/tile-tasks.md`](docs/tile-tasks.md)).
 - **Image ingestion pipeline** (recipe-to-image slice 1): canonical image identity, bulk import of the labelled corpus into R2, server-side validation worker, and recipe/UMF linkage. Design: [`docs/recipe-to-image/image-ingestion-pipeline.md`](docs/recipe-to-image/image-ingestion-pipeline.md).
 
 The implementation follows the attached document-service conventions where useful: .NET 10, one API host, PostgreSQL through EF Core/Npgsql, structured startup logging, health checks, migrations, clear configuration, and thin controllers. It deliberately avoids unrelated document-service overhead such as RabbitMQ, Redis authorization catalogs, multi-tenancy, and external audit packages for this first slice.
@@ -58,6 +59,7 @@ Everything is under `/api/v2` and follows the contract in the clients' `@glazion
 3. Admin creates recipes: `POST /api/v2/admin/recipes`
 4. Admin issues a capture code: `POST /api/v2/admin/capture-codes` (the plain code is returned once)
 5. Admin adds recipes to it: `POST /api/v2/admin/capture-codes/{codeId}/recipes`
+   Or gives a participant tile tasks: `POST /api/v2/admin/tasks` (recipes × clay bodies, due date), which they mark done and photograph from the Capture app; open tasks can be reassigned. See [`docs/tile-tasks.md`](docs/tile-tasks.md).
 6. User loads context: `GET /api/v2/me/capture-context`
 7. User creates upload: `POST /api/v2/uploads` (optionally declaring `recipeId` or a lab `recipeCode`)
 8. User gets R2 URL: `POST /api/v2/uploads/{uploadId}/presign`

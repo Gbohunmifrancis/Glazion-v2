@@ -8,6 +8,7 @@ using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
 using Glazion.Api.Infrastructure;
 using Glazion.Api.Retrieval;
+using Glazion.Api.Tasks;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
@@ -42,6 +43,7 @@ try
     builder.Services.AddScoped<AuthService>();
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
+    builder.Services.AddScoped<TileTaskService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();
     builder.Services.AddScoped<MaterialCatalog>();

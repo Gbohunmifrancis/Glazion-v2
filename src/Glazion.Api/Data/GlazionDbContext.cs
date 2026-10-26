@@ -25,6 +25,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<ChatMessage> ChatMessages => Set<ChatMessage>();
     public DbSet<ChatFeedback> ChatFeedback => Set<ChatFeedback>();
     public DbSet<MaterialOverride> MaterialOverrides => Set<MaterialOverride>();
+    public DbSet<TileTask> TileTasks => Set<TileTask>();
+    public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -127,6 +129,31 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasOne(x => x.OwnerUser).WithMany(x => x.Uploads).HasForeignKey(x => x.OwnerUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.CaptureCode).WithMany(x => x.Uploads).HasForeignKey(x => x.CaptureCodeId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.TileTask).WithMany(x => x.Uploads).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.HasIndex(x => new { x.TileTaskId, x.CreatedAt });
+        });
+
+        modelBuilder.Entity<TileTask>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.ClayBody).HasMaxLength(32).IsRequired();
+            entity.Property(x => x.Note).HasMaxLength(500);
+            entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            // One live task per tile: a recipe on a clay body is with one participant at a time.
+            entity.HasIndex(x => new { x.RecipeId, x.ClayBody }).IsUnique().HasFilter("\"CancelledAt\" IS NULL");
+            entity.HasIndex(x => new { x.AssignedUserId, x.DueOn });
+            entity.HasIndex(x => x.DueOn);
+            entity.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.AssignedUser).WithMany().HasForeignKey(x => x.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TileTaskEvent>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(24);
+            entity.Property(x => x.Note).HasMaxLength(500);
+            entity.HasIndex(x => new { x.TileTaskId, x.At });
+            entity.HasOne(x => x.TileTask).WithMany(x => x.Events).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<RecipeCalculationResult>(entity =>

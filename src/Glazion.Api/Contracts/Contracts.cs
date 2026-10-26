@@ -36,11 +36,15 @@ public sealed record CreateCodeRequest(Guid AssignedUserId, string? LabelPrefix,
 public sealed record AssignRecipesRequest(IReadOnlyCollection<Guid> RecipeIds);
 public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string? LabelPrefix, DateTimeOffset? ExpiresAt, IReadOnlyList<RecipeDto> Recipes);
 
-/// <summary>clayBody is additive: porcelain, stoneware or red_body (Ingestion:AllowedClayBodies).</summary>
-public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode, string? ClayBody = null);
+/// <summary>
+/// clayBody is additive: porcelain, stoneware or red_body (Ingestion:AllowedClayBodies). taskId: the tile task the photo is
+/// for; the task's recipe and clay body are used, and recipeId, recipeCode and clayBody may be left out (docs/tile-tasks.md).
+/// </summary>
+public sealed record CreateUploadRequest(Guid CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode, string? ClayBody = null,
+    Guid? TaskId = null);
 public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
     string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null, Guid? TaskId = null);
 public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
     long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
     Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl, string? ClayBody = null);
