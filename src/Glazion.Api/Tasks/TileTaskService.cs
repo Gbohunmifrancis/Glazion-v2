@@ -163,8 +163,9 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
                 skipped.Add(new SkippedTileDto(recipe.Id, recipe.Code, recipe.Name, clayBody, existing.Id, existing.AssignedUserId, existing.AssignedUser.Username));
                 continue;
             }
-            // A tick apart, so lists keep the order they were assigned in (by recipe, then clay body) instead of id order.
-            var at = now.AddTicks(created.Count);
+            // A microsecond apart (what Postgres keeps), so lists keep the order they were assigned in (by recipe, then
+            // clay body) instead of id order.
+            var at = now.AddMicroseconds(created.Count);
             var task = new TileTask
             {
                 Id = Guid.CreateVersion7(), RecipeId = recipe.Id, ClayBody = clayBody, AssignedUserId = participant.Id, AssignedAt = at,
