@@ -26,8 +26,12 @@ public static class ImageDerivatives
         var thumbnailKey = ObjectKeyPolicy.Thumbnail(asset.Id);
         await storage.PutAsync(displayKey, processed.Display, ContentType, cancellationToken);
         await storage.PutAsync(thumbnailKey, processed.Thumbnail, ContentType, cancellationToken);
-        asset.DisplayKey = displayKey;
-        asset.ThumbnailKey = thumbnailKey;
+        // An approved AI copy stays what is shown; the remade derivatives are there for when it is undone.
+        if (asset.DisplayCopyId is null)
+        {
+            asset.DisplayKey = displayKey;
+            asset.ThumbnailKey = thumbnailKey;
+        }
         asset.QualityMetricsJson = JsonSerializer.Serialize(processed.Metrics, Json);
         asset.DerivativesCreatedAt = DateTimeOffset.UtcNow;
         return processed.ReviewReasons;

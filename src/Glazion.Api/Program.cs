@@ -34,6 +34,9 @@ try
     builder.Services.Configure<FeatureOptions>(builder.Configuration.GetSection("Features"));
     builder.Services.Configure<ChemistryOptions>(builder.Configuration.GetSection("Chemistry"));
     builder.Services.Configure<ChatOptions>(builder.Configuration.GetSection("Chat"));
+    builder.Services.Configure<AiCopyOptions>(builder.Configuration.GetSection("AiCopies"));
+    // AI copies use the chat's OpenAI key unless they are given one of their own.
+    builder.Services.PostConfigure<AiCopyOptions>(o => { if (string.IsNullOrWhiteSpace(o.ApiKey)) o.ApiKey = builder.Configuration["Chat:OpenAI:ApiKey"] ?? string.Empty; });
     var connectionString = builder.Configuration.GetConnectionString("GlazionDb") ?? throw new InvalidOperationException("ConnectionStrings:GlazionDb is required.");
     builder.Services.AddDbContext<GlazionDbContext>(options => options.UseNpgsql(connectionString, npgsql => npgsql.MigrationsHistoryTable("__EFMigrationsHistory_Glazion")));
 
@@ -61,6 +64,9 @@ builder.Services.AddScoped<MatchCheckService>();
     builder.Services.AddScoped<IJobHandler, ImageDerivativesHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageUpsertHandler>();
     builder.Services.AddScoped<IJobHandler, IndexImageRemoveHandler>();
+    builder.Services.AddScoped<IJobHandler, AiCopyHandler>();
+    builder.Services.AddScoped<AiCopyService>();
+    builder.Services.AddHttpClient<IAiImageModel, OpenAiImageModel>();
     if (string.Equals(builder.Configuration["Embeddings:Provider"], "OpenAI", StringComparison.OrdinalIgnoreCase))
         builder.Services.AddHttpClient<ITextEmbeddingProvider, OpenAiCompatibleTextEmbeddingProvider>(client => client.Timeout = TimeSpan.FromSeconds(60));
     else

@@ -14,6 +14,8 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 [JsonConverter(typeof(JsonStringEnumConverter<QualityStatus>))] public enum QualityStatus { Pending, Passed, NeedsReview, Failed }
 [JsonConverter(typeof(JsonStringEnumConverter<ApprovalStatus>))] public enum ApprovalStatus { Pending, Approved, Rejected, Superseded }
 [JsonConverter(typeof(JsonStringEnumConverter<ChemistryStatus>))] public enum ChemistryStatus { Missing, Pending, Linked, Invalid }
+/// <summary>An AI copy of a library photo: Queued and Generating while it is made; Ready to review; Approved is the one shown instead of the photo.</summary>
+[JsonConverter(typeof(JsonStringEnumConverter<AiCopyStatus>))] public enum AiCopyStatus { Queued, Generating, Ready, Failed, Approved, Rejected }
 [JsonConverter(typeof(JsonStringEnumConverter<ImportBatchStatus>))] public enum ImportBatchStatus { Open, Closed }
 [JsonConverter(typeof(JsonStringEnumConverter<ImportRecordStatus>))] public enum ImportRecordStatus { Registered, Uploaded, Validated, NeedsReview, Failed }
 [JsonConverter(typeof(JsonStringEnumConverter<JobStatus>))] public enum JobStatus { Queued, Running, Succeeded, Failed, DeadLetter }
@@ -335,6 +337,43 @@ public sealed class ImageAsset
     public DateTimeOffset? ValidatedAt { get; set; }
     public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
     public ICollection<RecipeImage> Recipes { get; set; } = new List<RecipeImage>();
+    /// <summary>
+    /// The approved AI copy shown in place of this photo (DisplayKey and ThumbnailKey then point at the copy's files;
+    /// the original and its own derivatives stay where they are). Null: the photo itself is shown.
+    /// </summary>
+    public Guid? DisplayCopyId { get; set; }
+}
+
+/// <summary>
+/// A copy of a library photo made with an image model from the photo itself (docs/ai-copies.md): the same glaze,
+/// photographed afresh, so the corpus's photos can be shown without showing someone else's picture. An admin compares
+/// it with the original and approves it, or makes another.
+/// </summary>
+public sealed class AiImageCopy
+{
+    public Guid Id { get; set; }
+    public Guid ImageId { get; set; }
+    public ImageAsset Image { get; set; } = null!;
+    public AiCopyStatus Status { get; set; } = AiCopyStatus.Queued;
+    public string Model { get; set; } = string.Empty;
+    public string Quality { get; set; } = string.Empty;
+    /// <summary>The whole prompt sent, so a copy can be traced to exactly what was asked.</summary>
+    public string Prompt { get; set; } = string.Empty;
+    /// <summary>What the admin added for this copy, e.g. "less shine", "keep the speckles".</summary>
+    public string? Instruction { get; set; }
+    /// <summary>The copy at display size (WebP), and its thumbnail. Set once it is Ready.</summary>
+    public string? Key { get; set; }
+    public string? ThumbnailKey { get; set; }
+    public int? Width { get; set; }
+    public int? Height { get; set; }
+    /// <summary>The model's token usage, as it reported it (what the copy cost).</summary>
+    public string? UsageJson { get; set; }
+    public string? Error { get; set; }
+    public Guid CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? CompletedAt { get; set; }
+    public Guid? ReviewedBy { get; set; }
+    public DateTimeOffset? ReviewedAt { get; set; }
 }
 
 public sealed class ImportBatch

@@ -13,6 +13,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<CodeRecipe> CodeRecipes => Set<CodeRecipe>();
     public DbSet<Upload> Uploads => Set<Upload>();
     public DbSet<ImageAsset> ImageAssets => Set<ImageAsset>();
+    public DbSet<AiImageCopy> AiImageCopies => Set<AiImageCopy>();
     public DbSet<RecipeCalculationResult> RecipeCalculationResults => Set<RecipeCalculationResult>();
     public DbSet<RecipeImage> RecipeImages => Set<RecipeImage>();
     public DbSet<ImportBatch> ImportBatches => Set<ImportBatch>();
@@ -278,6 +279,22 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => new { x.EntityType, x.EntityId, x.EmbeddingVersion, x.VectorNamespace }).IsUnique();
             entity.HasIndex(x => new { x.VectorNamespace, x.VectorId }).IsUnique();
             entity.HasIndex(x => new { x.EntityType, x.Indexable, x.ApprovalStatus }).HasFilter("\"Indexable\" = TRUE");
+        });
+
+        modelBuilder.Entity<AiImageCopy>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(16);
+            entity.Property(x => x.Model).HasMaxLength(64).IsRequired();
+            entity.Property(x => x.Quality).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Instruction).HasMaxLength(500);
+            entity.Property(x => x.Key).HasMaxLength(512);
+            entity.Property(x => x.ThumbnailKey).HasMaxLength(512);
+            entity.Property(x => x.UsageJson).HasColumnType("jsonb");
+            entity.Property(x => x.Error).HasMaxLength(1000);
+            entity.HasIndex(x => new { x.ImageId, x.CreatedAt });
+            entity.HasIndex(x => new { x.Status, x.CreatedAt });
+            entity.HasOne(x => x.Image).WithMany().HasForeignKey(x => x.ImageId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<SearchRun>(entity =>

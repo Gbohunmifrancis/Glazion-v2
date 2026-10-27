@@ -39,6 +39,10 @@ public static partial class ObjectKeyPolicy
     public static string Display(Guid imageId, string tenantId = DefaultTenant) => $"{RootPrefix}/derivatives/{tenantId}/images/{imageId:D}/display.webp";
     public static string Thumbnail(Guid imageId, string tenantId = DefaultTenant) => $"{RootPrefix}/derivatives/{tenantId}/images/{imageId:D}/thumbnail.webp";
 
+    /// <summary>An AI copy of the image (docs/ai-copies.md), at display size and as a thumbnail. Kept beside the image's own derivatives.</summary>
+    public static string AiCopy(Guid imageId, Guid copyId, string tenantId = DefaultTenant) => $"{RootPrefix}/derivatives/{tenantId}/images/{imageId:D}/ai/{copyId:D}.webp";
+    public static string AiCopyThumbnail(Guid imageId, Guid copyId, string tenantId = DefaultTenant) => $"{RootPrefix}/derivatives/{tenantId}/images/{imageId:D}/ai/{copyId:D}-thumbnail.webp";
+
     /// <summary>Quarantine mirrors the original path so a quarantined object maps back to its row without a lookup table.</summary>
     public static string Quarantine(string originalKey)
     {
