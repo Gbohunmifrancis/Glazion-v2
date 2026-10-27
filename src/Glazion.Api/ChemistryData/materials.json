@@ -3536,7 +3536,7 @@
   {
     "name": "Chrome Oxide",
     "oxideAnalysis": {
-      "Cr2O3": 131.58
+      "Cr2O3": 100
     },
     "loi": 0
   },
@@ -4163,9 +4163,9 @@
   {
     "name": "Copper Oxide Red",
     "oxideAnalysis": {
-      "Cu2O": 100
+      "CuO": 111.18
     },
-    "loi": 0
+    "loi": -11.18
   },
   {
     "name": "Copper Sulfate",
@@ -8465,7 +8465,7 @@
       "ZnO": 3.7,
       "B2O3": 19.1,
       "Li2O": 1.4,
-      "MnO2": 15.9,
+      "MnO": 12.97,
       "Na2O": 2.8,
       "SiO2": 35.7,
       "Al2O3": 4.7
@@ -16415,7 +16415,7 @@
     "oxideAnalysis": {
       "K2O": 0.6,
       "Li2O": 7.1,
-      "MnO2": 0.06,
+      "MnO": 0.05,
       "Na2O": 0.3,
       "P2O5": 0.4,
       "SiO2": 66.2,
@@ -16540,7 +16540,7 @@
     "name": "Lead Chromate",
     "oxideAnalysis": {
       "PbO": 67.45,
-      "CrO3": 32.55
+      "Cr2O3": 24.74
     },
     "loi": 0
   },
@@ -16837,7 +16837,7 @@
     "oxideAnalysis": {
       "K2O": 0.31,
       "Li2O": 7.55,
-      "MnO2": 0.03,
+      "MnO": 0.02,
       "Na2O": 0.31,
       "P2O5": 9.32,
       "SiO2": 54.33,
@@ -17313,9 +17313,9 @@
   {
     "name": "Manganese Dioxide",
     "oxideAnalysis": {
-      "MnO2": 100
+      "MnO": 81.6
     },
-    "loi": 0
+    "loi": 18.4
   },
   {
     "name": "Manganese Granular",
@@ -18177,7 +18177,7 @@
     "oxideAnalysis": {
       "K2O": 0.6,
       "Li2O": 7,
-      "MnO2": 0.3,
+      "MnO": 0.24,
       "Na2O": 0.3,
       "P2O5": 8.5,
       "SiO2": 55.7,
@@ -24943,7 +24943,7 @@
     "oxideAnalysis": {
       "K2O": 0.6,
       "Li2O": 7.1,
-      "MnO2": 0.06,
+      "MnO": 0.05,
       "Na2O": 0.3,
       "P2O5": 0.4,
       "SiO2": 66.2,

@@ -156,6 +156,18 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         return result;
     }
 
+    /// <summary>
+    /// Stored recipe rows name materials the way potters write them, so a row whose name is not a material's but is one
+    /// of the catalog's aliases ("Shell Pink 6000", "RIO", "EPK") is pointed at that material by id. Rows that already
+    /// carry an id, or match a name exactly, are left as they are. The calculator itself only matches exact names.
+    /// </summary>
+    public static IReadOnlyList<RecipeRowInput> WithAliases(IReadOnlyList<RecipeRowInput> rows, ChemistryData data, MaterialCuration curation) =>
+        rows.Select(row =>
+            string.IsNullOrEmpty(row.MaterialId) && !string.IsNullOrWhiteSpace(row.Material) && GlazeChemistry.FindByName(data, row.Material) is null
+            && curation.AliasToId.TryGetValue(MaterialSearch.Normalize(row.Material), out var id) && data.MaterialsById.ContainsKey(id)
+                ? row with { MaterialId = id }
+                : row).ToList();
+
     /// <summary>Near names for an unresolved row. A known alias ("EPK", "Whiting") puts its material first.</summary>
     public static IReadOnlyList<string> Suggest(ChemistryData data, string? rawName, int max = 5, MaterialCuration? curation = null)
     {
@@ -183,7 +195,7 @@ public sealed class UmfCalculationService(GlazionDbContext db, ChemistryDataProv
         if (!actorIsAdmin && recipe.OwnerUserId != actorId)
             throw new ApiProblemException(404, "recipe_not_found", "Recipe not found", "The recipe does not exist or is not yours to calculate.");
         var data = RequireData();
-        var rows = RowsFromRecipe(recipe);
+        var rows = WithAliases(RowsFromRecipe(recipe), data, provider.Curation);
         var resolutions = Resolve(data, rows, provider.Curation);
         if (resolutions.Any(r => r.Status != "resolved"))
             throw new ApiProblemException(422, "materials_unresolved", "Materials could not be resolved",

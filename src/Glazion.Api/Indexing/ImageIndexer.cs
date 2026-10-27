@@ -35,7 +35,7 @@ public sealed class ImageIndexer(GlazionDbContext db, IVectorIndex vectorIndex, 
         if (asset is null) return JobResult.Fail("asset_not_found");
 
         IReadOnlyList<Chemistry.Colourant>? colourants = null;
-        if (chemistry is not null && chemistry.TryGet(out var data, out _)) colourants = Chemistry.Colourants.ForAsset(asset, data);
+        if (chemistry is not null && chemistry.TryGet(out var data, out _)) colourants = Chemistry.Colourants.ForAsset(asset, data, chemistry.Curation);
         var document = ImageIndexDocumentBuilder.Build(asset, colourants: colourants);
         var records = await db.IndexRecords.Where(x => x.EntityType == EntityTypes.Image && x.EntityId == imageId).ToListAsync(cancellationToken);
 

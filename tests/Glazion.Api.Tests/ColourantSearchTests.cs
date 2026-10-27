@@ -14,15 +14,24 @@ namespace Glazion.Api.Tests;
 
 public sealed class ColourantTests
 {
-    internal static ChemistryData Data() => new(TestChemistry.Oxides,
+    internal static ChemistryData Data() => new([.. TestChemistry.Oxides, new("CuO", 79.545), new("Cr2O3", 151.99), new("CoO", 74.93)],
     [
         TestChemistry.M("Custer Feldspar", new Dictionary<string, double> { ["SiO2"] = 68.5, ["Al2O3"] = 17, ["K2O"] = 10, ["Na2O"] = 3, ["CaO"] = 0.3 }),
         TestChemistry.M("Silica", new Dictionary<string, double> { ["SiO2"] = 100 }),
         TestChemistry.M("Whiting", new Dictionary<string, double> { ["CaO"] = 56 }, 44),
         TestChemistry.M("Kaolin", new Dictionary<string, double> { ["SiO2"] = 47.29, ["Al2O3"] = 40.21 }, 12.5),
         TestChemistry.M("Mason Stain 6000", new Dictionary<string, double>()),
-        TestChemistry.M("Mason Stain 6001", new Dictionary<string, double>())
+        TestChemistry.M("Mason Stain 6001", new Dictionary<string, double>()),
+        TestChemistry.M("Iron Oxide Red", new Dictionary<string, double> { ["Fe2O3"] = 100 }),
+        TestChemistry.M("Copper Carbonate", new Dictionary<string, double> { ["CuO"] = 71.9 }, 28.1),
+        TestChemistry.M("Chrome Oxide", new Dictionary<string, double> { ["Cr2O3"] = 100 }),
+        TestChemistry.M("Cobalt Carbonate", new Dictionary<string, double> { ["CoO"] = 63 }, 37),
+        // A data gap: a whiting whose analysis is missing. Not a colorant.
+        TestChemistry.M("Marblewhite Whiting", new Dictionary<string, double>())
     ], []);
+
+    /// <summary>The shipped catalog's alias for Mason 6000, as potters write it in recipes.</summary>
+    internal static readonly MaterialCuration Curation = new([], [new CuratedMaterial("Mason Stain 6000", "stain", ["Shell Pink 6000", "Shell Pink"])]);
 
     internal static readonly (string Name, double Amount)[] Base = [("Custer Feldspar", 40), ("Silica", 30), ("Whiting", 20), ("Kaolin", 10)];
 
@@ -35,11 +44,38 @@ public sealed class ColourantTests
         var data = Data();
         var result = GlazeChemistry.CalculateRecipe(Rows(("Mason Stain 6001", 2.5)), data)!;
 
-        var mix = Colourants.FromLines(result.Lines, data);
+        var mix = Colourants.FromLines(result.Lines, data, Curation);
 
         var stain = Assert.Single(mix);
         Assert.Equal(("mason-stain-6001", "Mason Stain 6001", 2.5), (stain.MaterialId, stain.Name, stain.PercentOfBase));
-        Assert.Empty(Colourants.FromLines(GlazeChemistry.CalculateRecipe(Rows(), data)!.Lines, data));
+        Assert.Empty(Colourants.FromLines(GlazeChemistry.CalculateRecipe(Rows(), data)!.Lines, data, Curation));
+    }
+
+    [Fact]
+    public void A_material_with_no_analysis_that_is_not_a_colorant_is_reported_but_not_compared_as_a_stain()
+    {
+        var data = Data();
+        var lines = GlazeChemistry.CalculateRecipe(Rows(("Marblewhite Whiting", 5), ("Mason Stain 6001", 2)), data)!.Lines;
+
+        Assert.Equal("mason-stain-6001", Assert.Single(Colourants.FromLines(lines, data, Curation)).MaterialId);
+        Assert.Equal(["Marblewhite Whiting", "Mason Stain 6001"], Colourants.WithoutAnalysis(lines, data).Order());
+    }
+
+    [Fact]
+    public void A_recipe_row_written_with_an_alias_counts_as_the_material_it_names()
+    {
+        var data = Data();
+        var rows = Rows(("Shell Pink 6000", 5));
+        // The calculator alone matches exact names only, so the stain would be skipped.
+        Assert.Empty(Colourants.FromLines(GlazeChemistry.CalculateRecipe(rows, data)!.Lines, data, Curation));
+
+        var aliased = UmfCalculationService.WithAliases(rows, data, Curation);
+
+        Assert.Equal("mason-stain-6000", aliased[^1].MaterialId);
+        var stain = Assert.Single(Colourants.FromLines(GlazeChemistry.CalculateRecipe(aliased, data)!.Lines, data, Curation));
+        Assert.Equal(("mason-stain-6000", 5.0), (stain.MaterialId, stain.PercentOfBase));
+        // Exact names and rows that already carry an id are left alone.
+        Assert.All(aliased.Take(4), r => Assert.Null(r.MaterialId));
     }
 
     [Fact]
@@ -69,29 +105,56 @@ public sealed class ColourantTests
 
         Assert.Equal([("iron-oxide-red", "metallic_oxide", 3.0), ("mason-stain-6001", "stain", 2.0)], colorants.Select(c => (c.MaterialId, c.Kind, c.PercentOfBase)));
         // Only the stain is hidden from the UMF, so only it is compared separately when ranking.
-        Assert.Equal("mason-stain-6001", Assert.Single(Colourants.FromLines(lines, data)).MaterialId);
+        Assert.Equal("mason-stain-6001", Assert.Single(Colourants.FromLines(lines, data, MaterialCuration.Empty)).MaterialId);
         Assert.Empty(Colourants.MaterialsFromLines(GlazeChemistry.CalculateRecipe(Rows(), data)!.Lines, data, MaterialCuration.Empty));
     }
 
-    [Theory]
-    [InlineData(2.5, 2.5, 1.0)]
-    [InlineData(2.5, 5.0, 0.5)]
-    [InlineData(5.0, 2.5, 0.5)]
-    public void The_same_stain_scores_by_how_close_the_amounts_are(double query, double tile, double expected)
+    private static ColorantProfile Oxides(params (string Oxide, double Umf)[] oxides) =>
+        new(oxides.ToDictionary(x => x.Oxide, x => x.Umf), []);
+
+    [Fact]
+    public void Colorants_compare_by_kind_and_amount_in_tints()
     {
-        var a = new[] { new Colourant("mason-stain-6001", "Mason Stain 6001", query) };
-        var b = new[] { new Colourant("mason-stain-6001", "Mason Stain 6001", tile) };
-        Assert.Equal(expected, Colourants.Similarity(a, b), 9);
+        var iron = Oxides(("Fe2O3", 0.027));                    // about 1.5% red iron oxide
+        Assert.Equal(1, ColorantMatch.Similarity(iron, iron), 9);
+        Assert.Equal(1, ColorantMatch.Similarity(Oxides(), Oxides()), 9);
+
+        // A copper green against an iron recipe: no colour in common.
+        var copper = Oxides(("CuO", 0.036));                    // about 2% copper oxide
+        Assert.Equal(1 / (1.25 + 1.75 + 1), ColorantMatch.Similarity(iron, copper), 9);   // 1.25 and 1.75 tints past the trace
+        // The same colorant at a nearby amount stays close; at double, much less so.
+        Assert.True(ColorantMatch.Similarity(iron, Oxides(("Fe2O3", 0.024))) > 0.9);
+        Assert.Equal(0.6, ColorantMatch.Similarity(iron, Oxides(("Fe2O3", 0.054))), 9);
+        // Iron and titanium at the level clays and feldspars carry count as none.
+        Assert.True(ColorantMatch.Similarity(Oxides(), Oxides(("Fe2O3", 0.003), ("TiO2", 0.01))) > 0.99);
+        // Cobalt is far stronger than iron: a tenth of the amount weighs the same.
+        Assert.Equal(ColorantMatch.Similarity(Oxides(), Oxides(("Fe2O3", 0.018))), ColorantMatch.Similarity(Oxides(), Oxides(("CoO", 0.004))), 9);
     }
 
     [Fact]
-    public void A_different_stain_or_none_scores_zero_and_two_plain_glazes_match()
+    public void Stains_join_the_comparison_only_when_both_sides_know_them()
     {
         var pink = new[] { new Colourant("mason-stain-6000", "Mason Stain 6000", 5) };
-        var rose = new[] { new Colourant("mason-stain-6001", "Mason Stain 6001", 5) };
-        Assert.Equal(0, Colourants.Similarity(pink, rose));
-        Assert.Equal(0, Colourants.Similarity(pink, []));
-        Assert.Equal(1, Colourants.Similarity([], []));
+        var stained = new ColorantProfile(new Dictionary<string, double>(), pink);
+        var plain = new ColorantProfile(new Dictionary<string, double>(), []);
+        var unknown = new ColorantProfile(new Dictionary<string, double>(), null);   // a UMF typed by hand
+
+        Assert.True(ColorantMatch.Similarity(plain, stained) < 0.2);
+        Assert.Equal(1, ColorantMatch.Similarity(unknown, stained), 9);
+        Assert.False(ColorantMatch.ComparesStains(unknown, stained));
+        Assert.Equal("5% Mason Stain 6000", ColorantMatch.Describe(stained, withStains: true));
+        Assert.Equal("no colorants", ColorantMatch.Describe(stained, withStains: false));
+    }
+
+    [Fact]
+    public void Colorant_oxides_are_read_from_the_umf_as_stored_with_ferrous_iron_counted_as_iron()
+    {
+        using var umf = JsonDocument.Parse("""{"CaO":0.7,"K2O":0.3,"SiO2":3.2,"Fe2O3":0.02,"FeO":0.02,"V2O5":0.01,"CoO":0.005}""");
+        var oxides = ColorantMatch.OxidesOf(umf.RootElement);
+        Assert.Equal(0.03, oxides["Fe2O3"], 9);
+        Assert.Equal((0.01, 0.005), (oxides["V2O5"], oxides["CoO"]));
+        Assert.False(oxides.ContainsKey("SiO2"));
+        Assert.Equal("iron (Fe2O3 0.03), cobalt (CoO 0.005) and vanadium (V2O5 0.01)", ColorantMatch.Describe(new ColorantProfile(oxides, null), withStains: false));
     }
 
     [Fact]
@@ -147,7 +210,7 @@ public sealed class ColourantSearchTests : IAsyncDisposable
     private readonly ChemistryDataProvider _chemistry;
     private readonly Guid _userId = Guid.NewGuid();
 
-    public ColourantSearchTests() => _chemistry = new ChemistryDataProvider(_data);
+    public ColourantSearchTests() => _chemistry = new ChemistryDataProvider(_data, ColourantTests.Curation);
 
     private RecipeImageSearchService Service() => new(_db, _index, _embeddings, new NoStorage(), Options.Create(new RetrievalOptions()), Options.Create(new IngestionOptions()), _chemistry, NullLogger<RecipeImageSearchService>.Instance);
 
@@ -229,8 +292,9 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.Contains(plainTile.Id, similar);
         Assert.Single(similar, id => _db.RecipeImages.Any(r => r.ImageId == id && r.RecipeId == shellPink.Id));
         Assert.DoesNotContain(target.Id, similar);
-        Assert.Equal(0.5, response.Similar![0].ScoreBreakdown.ColourantSimilarity);
-        Assert.Contains(response.Similar![0].Limitations, l => l.StartsWith("Stain colorants differ", StringComparison.Ordinal));
+        // 2.5% against 5% of the same stain: 2.25 and 4.75 tints past the trace, with one of slack.
+        Assert.Equal(3.25 / 5.75, response.Similar![0].ScoreBreakdown.ColourantSimilarity!.Value, 4);
+        Assert.Contains(response.Similar![0].Limitations, l => l == "Colorants differ: you searched 2.5% Mason Stain 6001; this tile has 5% Mason Stain 6001.");
         Assert.Contains("no_oxide_analysis:Mason Stain 6001", response.Warnings);
 
         // A saved search comes back with the same closest match, suggestions and chemistry.
@@ -241,6 +305,55 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.Equal("stain", again.Query.ColorantMaterials!.Single().Kind);
         // Feedback is accepted on a suggestion too.
         await Service().RecordFeedbackAsync(new SearchFeedbackRequest(response.SearchId, similar[0], "relevant", null), new SearchRequester(_userId, false), CancellationToken.None);
+    }
+
+    [Fact]
+    public async Task A_little_iron_ranks_iron_tiles_above_copper_and_chrome_greens_of_the_same_base()
+    {
+        // The 27 Oct meeting's screenshot: a recipe with a little iron and no stain, where green and teal tiles of the
+        // same base scored 84%. Their UMFs differ only in 0.02–0.05 of colorant beside about 3 of silica.
+        _db.Users.Add(new AppUser { Id = _userId, Username = "potter", Role = UserRole.User });
+        var iron = await TileAsync(await RecipeAsync("Base + 1.5% iron", ("Iron Oxide Red", 1.5)));
+        var moreIron = await TileAsync(await RecipeAsync("Base + 2% iron", ("Iron Oxide Red", 2)));
+        var copper = await TileAsync(await RecipeAsync("Base + 3% copper carbonate", ("Copper Carbonate", 3)));
+        var chrome = await TileAsync(await RecipeAsync("Base + 0.5% chrome", ("Chrome Oxide", 0.5)));
+        var plain = await TileAsync(await RecipeAsync("Base"));
+
+        var response = await Service().SearchAsync(Materials(("Iron Oxide Red", 1.5)), new SearchRequester(_userId, false), null, CancellationToken.None);
+
+        var ranked = response.Items.Select(x => x.ImageId).ToList();
+        Assert.Equal([iron.Id, moreIron.Id, plain.Id], ranked.Take(3));
+        Assert.Equal([copper.Id, chrome.Id], ranked.Skip(3).Order());
+        var green = response.Items.Single(x => x.ImageId == copper.Id);
+        Assert.True(green.ScoreBreakdown.ColourantSimilarity < 0.3, $"{green.ScoreBreakdown.ColourantSimilarity}");
+        Assert.NotEqual("high", green.ConfidenceBand);
+        Assert.Contains(green.Limitations, l => l.StartsWith("Colorants differ: you searched iron (Fe2O3 0.", StringComparison.Ordinal) && l.Contains("; this tile has copper (CuO 0.", StringComparison.Ordinal));
+        Assert.Contains("colourants", response.ClosestMatch!.MatchedFields);
+
+        // A UMF typed by hand has no stains to compare, but its metallic oxides count just the same.
+        var umf = JsonSerializer.Deserialize<JsonElement>((await _db.RecipeCalculationResults.SingleAsync(x => x.Id == iron.CalculationResultId)).UmfJson);
+        var byUmf = await Service().SearchAsync(new RecipeImageSearchRequest(new SearchQueryInput("umf", umf, null, "glazion-umf-v1", null, null, null, null, null), new SearchFiringInput(6, 6, "oxidation", false), null, 5, false),
+            new SearchRequester(_userId, false), null, CancellationToken.None);
+        Assert.Equal(iron.Id, byUmf.ClosestMatch!.ImageId);
+        Assert.True(byUmf.Items.Single(x => x.ImageId == copper.Id).ScoreBreakdown.ColourantSimilarity < 0.3);
+    }
+
+    [Fact]
+    public async Task A_tile_recipe_that_names_a_stain_by_its_alias_is_compared_as_that_stain()
+    {
+        _db.Users.Add(new AppUser { Id = _userId, Username = "potter", Role = UserRole.User });
+        // Imported recipe rows say "Shell Pink 6000"; the material is Mason Stain 6000. No snapshot lines, so the
+        // tile's stains come from its recipe rows.
+        var recipe = await RecipeAsync("Shell Pink 5%", ("Shell Pink 6000", 5));
+        var snapshot = await _db.RecipeCalculationResults.SingleAsync(x => x.RecipeId == recipe.Id);
+        snapshot.InputJson = "{}";
+        await _db.SaveChangesAsync();
+        var tile = await TileAsync(recipe);
+
+        var response = await Service().SearchAsync(Materials(("Mason Stain 6000", 5)), new SearchRequester(_userId, false), null, CancellationToken.None);
+
+        Assert.Equal(tile.Id, response.ClosestMatch!.ImageId);
+        Assert.Equal(1.0, response.ClosestMatch.ScoreBreakdown.ColourantSimilarity);
     }
 
     [Fact]

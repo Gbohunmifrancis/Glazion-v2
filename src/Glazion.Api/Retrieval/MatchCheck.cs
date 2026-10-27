@@ -185,7 +185,7 @@ public sealed class MatchCheckService(GlazionDbContext db, IR2ObjectStorage stor
                 asset.ImportRecord?.FileName ?? asset.Upload?.OriginalFileName, asset.ImportRecord?.ExternalRecordId, asset.ImportRecord?.Batch?.Name,
                 asset.OwnerUserId is { } owner ? people.GetValueOrDefault(owner) : null,
                 asset.ClayBody, asset.ConeMin, asset.ConeMax, asset.Atmosphere, asset.ApprovalStatus, recipes, traced,
-                data is null ? null : Colourants.ForAsset(asset, data));
+                data is null ? null : Colourants.ForAsset(asset, data, chemistry.Curation));
         }
         return result;
     }

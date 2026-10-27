@@ -57,11 +57,19 @@ public static class ChemistrySchema
             return new UmfValidationResult(false, umf, 0, errors, warnings);
         }
 
+        decimal ferrous = 0;
         foreach (var property in element.EnumerateObject())
         {
+            // FeO has no slot of its own. Its iron is counted as Fe2O3 (two FeO carry the iron of one Fe2O3), so black
+            // iron oxide, ilmenite and the like still count as iron rather than being left out.
+            if (property.Name.Trim() == "FeO" && property.Value.ValueKind == JsonValueKind.Number && property.Value.TryGetDecimal(out var feo) && feo >= 0)
+            {
+                ferrous += feo;
+                continue;
+            }
             if (!TryCanonicalOxide(property.Name, out var oxide))
             {
-                // An oxide the calculator knows (FeO, V2O5, CeO2, MoO3, …) but this vector schema has no slot for is
+                // An oxide the calculator knows (V2O5, CeO2, MoO3, …) but this vector schema has no slot for is
                 // dropped with an explicit warning; a symbol nobody knows is still an error.
                 if (Glazion.Api.Chemistry.GlazeChemistry.KnownOxideSymbols.Contains(property.Name.Trim())) warnings.Add($"oxide_outside_vector_schema:{property.Name.Trim()}");
                 else errors.Add($"unknown_oxide:{property.Name}");
@@ -72,6 +80,7 @@ public static class ChemistrySchema
             umf[oxide] = value;
         }
 
+        if (ferrous > 0) umf["Fe2O3"] = umf.GetValueOrDefault("Fe2O3") + ferrous / 2;
         if (umf.Count == 0 && errors.Count == 0) errors.Add("umf_empty");
         var fluxTotal = umf.Where(x => FluxOxides.Contains(x.Key)).Sum(x => x.Value);
         if (errors.Count == 0)

@@ -14,8 +14,8 @@ public sealed class FeatureOptions
 
 public sealed class RetrievalOptions
 {
-    /// <summary>1.1.0 adds the colourant dimension (stains the UMF cannot see).</summary>
-    public string RankerVersion { get; set; } = "hybrid-ranker-1.1.0";
+    /// <summary>1.1.0 adds the colourant dimension (stains the UMF cannot see); 1.2.0 makes it both kinds of colorant (ColorantMatch).</summary>
+    public string RankerVersion { get; set; } = "hybrid-ranker-1.2.0";
     public RankerWeights Weights { get; set; } = new();
     /// <summary>Results scoring below this are not returned; an empty result carries no_reliable_match (R2I-07).</summary>
     public double MinimumConfidence { get; set; } = 0.45;
@@ -43,8 +43,12 @@ public sealed class RankerWeights
     public double Firing { get; set; } = 0.20;
     public double LabelOrText { get; set; } = 0.15;
     public double Image { get; set; } = 0.10;
-    /// <summary>Stain identity and amount (Colourants.Similarity). Dropped when either side's stains are unknown, e.g. a UMF-only query.</summary>
-    public double Colourant { get; set; } = 0.30;
+    /// <summary>
+    /// Colorants, both kinds (ColorantMatch): metallic oxides from the UMF, and stains by material and amount when both
+    /// sides know them. The colour is what a person sees first, so it weighs close to the chemistry of the whole glaze.
+    /// Dropped only when the tile has no chemistry.
+    /// </summary>
+    public double Colourant { get; set; } = 0.45;
 }
 
 public enum ConeMatch { NotRequested, Exact, Compatible, Unknown, Conflict }
