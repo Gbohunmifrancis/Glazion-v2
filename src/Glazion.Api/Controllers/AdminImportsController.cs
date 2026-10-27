@@ -268,8 +268,38 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 [ApiController]
 [Route("api/v2/admin/images")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals, IOptions<IngestionOptions> ingestionOptions, MatchCheckService matchCheck) : ControllerBase
+public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals, IOptions<IngestionOptions> ingestionOptions, MatchCheckService matchCheck,
+    AiCopyService aiCopies) : ControllerBase
 {
+    // ---- AI copies (docs/ai-copies.md) ----
+
+    /// <summary>The image's AI copies, newest first.</summary>
+    [HttpGet("{imageId:guid}/ai-copies")]
+    public async Task<ActionResult<IReadOnlyList<AiCopyDto>>> AiCopies(Guid imageId, CancellationToken cancellationToken) => Ok(await aiCopies.ListAsync(imageId, cancellationToken));
+
+    /// <summary>Starts a copy (202); it is made in the background in a minute or so. instruction: anything to add for this copy; quality: low … max.</summary>
+    [HttpPost("{imageId:guid}/ai-copies")]
+    public async Task<ActionResult<AiCopyDto>> MakeAiCopy(Guid imageId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] MakeAiCopyRequest? request,
+        CancellationToken cancellationToken) => Accepted(await aiCopies.MakeAsync(imageId, request ?? new MakeAiCopyRequest(null, null), User.GetUserId(), cancellationToken));
+
+    /// <summary>Shows the copy in place of the photo everywhere. The original is kept.</summary>
+    [HttpPost("{imageId:guid}/ai-copies/{copyId:guid}/approve")]
+    public async Task<ActionResult<AiCopyDto>> ApproveAiCopy(Guid imageId, Guid copyId, CancellationToken cancellationToken) =>
+        Ok(await aiCopies.ApproveAsync(imageId, copyId, User.GetUserId(), cancellationToken));
+
+    /// <summary>Discards the copy; if it was the one shown, the photo is shown again.</summary>
+    [HttpPost("{imageId:guid}/ai-copies/{copyId:guid}/reject")]
+    public async Task<ActionResult<AiCopyDto>> RejectAiCopy(Guid imageId, Guid copyId, CancellationToken cancellationToken) =>
+        Ok(await aiCopies.RejectAsync(imageId, copyId, User.GetUserId(), cancellationToken));
+
+    /// <summary>Shows the photo itself again; the copy is kept and can be approved later.</summary>
+    [HttpPost("{imageId:guid}/ai-copies/revert")]
+    public async Task<IActionResult> RevertAiCopy(Guid imageId, CancellationToken cancellationToken)
+    {
+        await aiCopies.RevertAsync(imageId, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>Where the image came from and the recipe and UMF it carries (Match check), to confirm its chemistry link.</summary>
     [HttpGet("{imageId:guid}/trace")]
     public async Task<ActionResult<ImageTrace>> Trace(Guid imageId, CancellationToken cancellationToken) =>
@@ -382,6 +412,7 @@ public static class ImageAssetMapper
             asset.SourceVersion, asset.CreatedAt, asset.ValidatedAt, url,
             url is not null && asset.DisplayKey is not null ? await storage.CreateGetUrlAsync(asset.DisplayKey, cancellationToken) : null,
             url is not null && asset.ThumbnailKey is not null ? await storage.CreateGetUrlAsync(asset.ThumbnailKey, cancellationToken) : null,
-            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt, asset.ClayBody);
+            asset.QualityMetricsJson is null ? null : System.Text.Json.JsonDocument.Parse(asset.QualityMetricsJson).RootElement.Clone(), asset.DerivativesCreatedAt, asset.ClayBody,
+            asset.DisplayCopyId);
     }
 }

@@ -10,6 +10,7 @@
 - Admin upload review, approval, and rejection.
 - Tile tasks: recipes assigned to a participant per clay body with a due date, marked done, photographed, reassignable ([`docs/tile-tasks.md`](docs/tile-tasks.md)).
 - Match check: every search beside each tile it suggested, with the tile's file, recipe and UMF, for admins to verify matches ([`docs/match-check.md`](docs/match-check.md)).
+- AI copies: library photos remade once by an image model as new photographs of the same glaze, approved by an admin before they replace the photo anywhere ([`docs/ai-copies.md`](docs/ai-copies.md)).
 - **Image ingestion pipeline** (recipe-to-image slice 1): canonical image identity, bulk import of the labelled corpus into R2, server-side validation worker, and recipe/UMF linkage. Design: [`docs/recipe-to-image/image-ingestion-pipeline.md`](docs/recipe-to-image/image-ingestion-pipeline.md).
 
 The implementation follows the attached document-service conventions where useful: .NET 10, one API host, PostgreSQL through EF Core/Npgsql, structured startup logging, health checks, migrations, clear configuration, and thin controllers. It deliberately avoids unrelated document-service overhead such as RabbitMQ, Redis authorization catalogs, multi-tenancy, and external audit packages for this first slice.
