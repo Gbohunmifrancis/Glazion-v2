@@ -7,8 +7,8 @@
     { "key": "flux", "label": "Fluxes & melters" },
     { "key": "frit", "label": "Frits" },
     { "key": "opacifier", "label": "Opacifiers" },
-    { "key": "colorant", "label": "Colourants" },
-    { "key": "stain", "label": "Stains" },
+    { "key": "colorant", "label": "Colorants: metallic oxides" },
+    { "key": "stain", "label": "Colorants: stains" },
     { "key": "ash", "label": "Ashes" },
     { "key": "additive", "label": "Additives (no chemistry)" },
     { "key": "other", "label": "Other" }

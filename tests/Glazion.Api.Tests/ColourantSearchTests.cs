@@ -219,6 +219,70 @@ public sealed class ColourantSearchTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Match_check_shows_what_was_typed_beside_each_match_and_where_the_tile_came_from()
+    {
+        _db.Users.Add(new AppUser { Id = _userId, Username = "potter", DisplayName = "Pat Potter", Role = UserRole.User });
+        var rose25 = await RecipeAsync("Alpine Rose 2.5%", ("Mason Stain 6001", 2.5));
+        var target = await TileAsync(rose25);
+        var plain = await RecipeAsync("Base");
+        var plainTile = await TileAsync(plain);
+        var search = await Service().SearchAsync(Materials(("Mason Stain 6001", 2.5)), new SearchRequester(_userId, false), null, CancellationToken.None);
+        await Service().RecordFeedbackAsync(new SearchFeedbackRequest(search.SearchId, plainTile.Id, "not_relevant", "No pink at all"), new SearchRequester(_userId, false), CancellationToken.None);
+        var matchCheck = new MatchCheckService(_db, new NoStorage(), _chemistry);
+
+        var detail = (await matchCheck.GetAsync(search.SearchId, CancellationToken.None))!;
+
+        // The rows as typed, each with its kind, so a stain or metallic oxide stands out.
+        Assert.True(detail.Query.MaterialsAsTyped);
+        Assert.Equal(["Custer Feldspar", "Silica", "Whiting", "Kaolin", "Mason Stain 6001"], detail.Query.Materials!.Select(m => m.Name));
+        Assert.Equal((2.5m, "%", "stain"), (detail.Query.Materials![4].Amount, detail.Query.Materials[4].Unit, detail.Query.Materials[4].Kind));
+        Assert.Equal("Pat Potter", detail.Requester!.DisplayName);
+
+        // The closest match, traced to its recipe and the chemistry it was compared on.
+        var closest = detail.Results[0];
+        Assert.Equal(("closest", target.Id), (closest.Shown, closest.Image!.ImageId));
+        var recipe = Assert.Single(closest.Image.Recipes);
+        Assert.Equal("Alpine Rose 2.5%", recipe.Name);
+        Assert.Contains(recipe.Materials, m => m.Name == "Mason Stain 6001" && m.Amount == 2.5m && m.Kind == "stain");
+        Assert.True(closest.Image.Chemistry!.ComparedAtSearch);
+        Assert.Equal(2.5, Assert.Single(closest.Image.Colourants!).PercentOfBase);
+        // Same base, so every oxide agrees.
+        Assert.Contains(closest.Comparison, c => c.Oxide == "SiO2" && c.Group == "glass" && c.Difference == 0);
+        Assert.All(closest.Comparison, c => Assert.Equal(0, c.Difference));
+
+        // The plain tile was suggested too, with the person's feedback on it.
+        var other = Assert.Single(detail.Results, r => r.Image?.ImageId == plainTile.Id);
+        Assert.Equal(("not_relevant", "No pink at all"), (other.Feedback, other.FeedbackNote));
+
+        // The list: newest first, with what was typed and the top tile; the not-relevant filter keeps it.
+        var list = await matchCheck.ListAsync(null, null, false, null, null, null, CancellationToken.None);
+        var row = Assert.Single(list.Items);
+        Assert.Equal((search.SearchId, "raw_recipe", target.Id, 1), (row.Id, row.QueryType, row.Top!.ImageId, row.NotRelevant));
+        Assert.Contains("Mason Stain 6001", row.Materials);
+        Assert.Single((await matchCheck.ListAsync(null, null, true, "pat", null, null, CancellationToken.None)).Items);
+        Assert.Empty((await matchCheck.ListAsync(null, "umf", false, null, null, null, CancellationToken.None)).Items);
+
+        // From the photo library (no search), the tile's current chemistry.
+        var trace = (await matchCheck.TraceAsync([target.Id], null, CancellationToken.None))[target.Id];
+        Assert.Null(trace.Chemistry!.ComparedAtSearch);
+        Assert.Equal(ImageSourceType.Import, trace.Source);
+    }
+
+    [Fact]
+    public void Match_check_compares_oxides_in_schema_order_and_groups_colourants()
+    {
+        var rows = MatchCheckService.Compare(
+            new Dictionary<string, decimal> { ["SiO2"] = 3m, ["CaO"] = 0.6m, ["K2O"] = 0.4m, ["Fe2O3"] = 0.02m },
+            new Dictionary<string, decimal> { ["SiO2"] = 3.2m, ["CaO"] = 0.6m, ["K2O"] = 0.4m, ["CoO"] = 0.05m });
+
+        Assert.Equal(["K2O", "CaO", "SiO2", "Fe2O3", "CoO"], rows.Select(r => r.Oxide));
+        Assert.Equal(("colourant", 0.05m, 0m, 0.05m), (rows[4].Group, rows[4].Tile, rows[4].Searched, rows[4].Difference));
+        Assert.Equal(-0.02m, rows[3].Difference);
+        Assert.Equal(0.2m, rows[2].Difference);
+        Assert.All(MatchCheckService.Compare(new Dictionary<string, decimal> { ["SiO2"] = 3m }, null), r => Assert.Null(r.Difference));
+    }
+
+    [Fact]
     public async Task Index_documents_carry_the_tiles_stains_for_filtering()
     {
         var rose = await RecipeAsync("Alpine Rose 2.5%", ("Mason Stain 6001", 2.5));

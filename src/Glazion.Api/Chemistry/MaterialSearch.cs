@@ -64,7 +64,7 @@ public static partial class MaterialSearch
     public static readonly IReadOnlyList<MaterialCategory> DefaultCategories =
     [
         new("silica", "Silica"), new("clay", "Clays & kaolins"), new("feldspar", "Feldspars & lithium minerals"), new("flux", "Fluxes & melters"),
-        new("frit", "Frits"), new("opacifier", "Opacifiers"), new("colorant", "Colourants"), new("stain", "Stains"), new("ash", "Ashes"),
+        new("frit", "Frits"), new("opacifier", "Opacifiers"), new("colorant", "Colorants: metallic oxides"), new("stain", "Colorants: stains"), new("ash", "Ashes"),
         new("additive", "Additives (no chemistry)"), new("other", "Other")
     ];
 
@@ -80,7 +80,7 @@ public static partial class MaterialSearch
         {
             if (!ReferenceEquals(data.MaterialsById[m.Id], m)) continue;               // one entry per id
             curation.ById.TryGetValue(m.Id, out var curated);
-            var category = curated?.Category ?? Categorize(m);
+            var category = CategoryOf(m, curation);
             var common = curated is not null;
             if (query.Category is { } wanted && !string.Equals(category, wanted, StringComparison.Ordinal)) continue;
             if (query.CommonOnly && !common) continue;
@@ -155,6 +155,10 @@ public static partial class MaterialSearch
 
     private static readonly string[] ColorantOxides = ["Fe2O3", "FeO", "CoO", "CuO", "Cr2O3", "MnO", "MnO2", "NiO", "V2O5", "Cu2O"];
     private static readonly string[] OpacifierOxides = ["ZrO2", "ZrO", "SnO2", "TiO2"];
+
+    /// <summary>The catalog's category when it lists the material, else <see cref="Categorize"/>.</summary>
+    public static string CategoryOf(ChemMaterial m, MaterialCuration curation) =>
+        curation.ById.TryGetValue(m.Id, out var curated) ? curated.Category : Categorize(m);
 
     /// <summary>Category from the name, then from the dominant oxide, for materials the catalog does not list.</summary>
     public static string Categorize(ChemMaterial m)

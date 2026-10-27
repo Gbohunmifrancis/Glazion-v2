@@ -3,6 +3,7 @@ using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
+using Glazion.Api.Tasks;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -119,18 +120,52 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
 
     // ---- Recipes ----
 
+    /// <summary>
+    /// Newest first, each with its base's name and its live tile tasks (who has it, how far it has got). search matches
+    /// the recipe's name or code and its base glaze's name ("bamboo" lists every Bamboo variation). baseCode: one base's
+    /// variations. assignedUserId: recipes with a live task for that person. assigned=false: recipes nobody has yet.
+    /// taskStage: recipes with a task at that stage; overdue=true: with a task past its due date.
+    /// </summary>
     [HttpGet("recipes")]
-    public Task<PagedResult<RecipeDto>> Recipes([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] bool? activeOnly, [FromQuery] string? search, CancellationToken cancellationToken)
+    public Task<PagedResult<RecipeDto>> Recipes([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] bool? activeOnly, [FromQuery] string? search,
+        [FromQuery] string? baseCode, [FromQuery] Guid? assignedUserId, [FromQuery] bool? assigned, [FromQuery] TileTaskStage? taskStage, [FromQuery] bool? overdue,
+        [FromServices] TileTaskService tasks, CancellationToken cancellationToken)
     {
         var query = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).AsQueryable();
         if (activeOnly == true) query = query.Where(x => x.IsActive);
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToLower();
-            query = query.Where(x => x.Name.ToLower().Contains(term) || (x.Code != null && x.Code.ToLower().Contains(term)));
+            query = query.Where(x => x.Name.ToLower().Contains(term) || (x.Code != null && x.Code.ToLower().Contains(term))
+                || (x.BaseGlaze != null && x.BaseGlaze.Name.ToLower().Contains(term)));
         }
-        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize,
-            rows => Task.FromResult<IReadOnlyList<RecipeDto>>(rows.Select(Views.Recipe).ToList()), cancellationToken);
+        if (!string.IsNullOrWhiteSpace(baseCode))
+        {
+            var code = baseCode.Trim().ToUpperInvariant();
+            query = query.Where(x => x.BaseGlaze != null && x.BaseGlaze.Code == code);
+        }
+        var live = db.TileTasks.Where(t => t.CancelledAt == null);
+        if (assignedUserId is { } userId) query = query.Where(x => live.Any(t => t.RecipeId == x.Id && t.AssignedUserId == userId));
+        if (assigned is { } a) query = a ? query.Where(x => live.Any(t => t.RecipeId == x.Id)) : query.Where(x => !live.Any(t => t.RecipeId == x.Id));
+        if (taskStage is { } stage)
+        {
+            var atStage = TileTaskService.WhereStage(TileTaskService.Rows(db.TileTasks), stage).Select(r => r.Task.RecipeId);
+            query = query.Where(x => atStage.Contains(x.Id));
+        }
+        if (overdue == true)
+        {
+            var late = TileTaskService.WhereOverdue(TileTaskService.Rows(db.TileTasks), TileTaskService.Today).Select(r => r.Task.RecipeId);
+            query = query.Where(x => late.Contains(x.Id));
+        }
+        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async rows =>
+        {
+            // The page's live tasks in one go (three queries), not per recipe.
+            var ids = rows.Select(x => x.Id).ToList();
+            var taskRows = await TileTaskService.Ordered(TileTaskService.Rows(db.TileTasks.AsNoTracking().Where(t => ids.Contains(t.RecipeId) && t.CancelledAt == null)))
+                .ToListAsync(cancellationToken);
+            var byRecipe = (await tasks.MapAsync(taskRows, false, cancellationToken)).ToLookup(t => t.RecipeId);
+            return (IReadOnlyList<RecipeDto>)rows.Select(x => Views.Recipe(x) with { BaseName = x.BaseGlaze?.Name, Tasks = byRecipe[x.Id].ToList() }).ToList();
+        }, cancellationToken);
     }
 
     [HttpPost("recipes")]
@@ -270,6 +305,43 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             await db.SaveChangesAsync(cancellationToken);
         }
         return StatusCode(201, recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList());
+    }
+
+    /// <summary>
+    /// Register a base (or pick one), number its variations and assign them, in one transaction: if any part is refused
+    /// (a duplicate name, a full base, an unknown participant), nothing is saved and the form can be sent again.
+    /// </summary>
+    [HttpPost("base-glazes/with-variations")]
+    public async Task<ActionResult<RegisterBaseWithVariationsResponse>> RegisterBaseWithVariations(RegisterBaseWithVariationsRequest request, [FromServices] TileTaskService tasks,
+        CancellationToken cancellationToken)
+    {
+        if ((request.Base is null) == string.IsNullOrWhiteSpace(request.BaseCode))
+            throw ApiProblems.Validation("base", "Send either a new base to register or the code of an existing base, not both.");
+        var variations = request.Variations ?? [];
+        if (request.Assign is not null && variations.Count == 0) throw ApiProblems.Validation("assign", "Add at least one variation to assign.");
+
+        // The in-memory test store has no transactions; everything else runs in one.
+        await using var transaction = db.Database.IsRelational() ? await db.Database.BeginTransactionAsync(cancellationToken) : null;
+        BaseGlaze baseGlaze;
+        if (request.Base is { } b)
+        {
+            AppUser? owner = null;
+            if (b.UserId is { } id) owner = await db.Users.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
+            else if (!string.IsNullOrWhiteSpace(b.ParticipantCode)) owner = await db.Users.SingleOrDefaultAsync(x => x.ParticipantCode == LabCode.NormalizeParticipant(b.ParticipantCode), cancellationToken);
+            if (owner is null) throw new ApiProblemException(400, "participant_not_found", "Participant not found", "Provide the participantCode (e.g. A03) or userId of an existing participant.");
+            baseGlaze = await labCodes.RegisterBaseAsync(owner, b.Name, b.Description, b.Formulation ?? [], b.DerivedFromBaseCode, b.ChangeNote, User.GetUserId(), cancellationToken);
+        }
+        else baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == request.BaseCode!.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {request.BaseCode} does not exist.");
+
+        var recipes = variations.Count == 0 ? [] : await labCodes.RegisterVariationsAsync(baseGlaze, ToInputs(new RegisterVariationsRequest(variations, null)), baseGlaze.OwnerUserId, cancellationToken);
+        AssignTileTasksResponse? assigned = null;
+        if (request.Assign is { } assign)
+            assigned = await tasks.AssignAsync(new AssignTileTasksRequest(recipes.Select(r => r.Id).ToList(), assign.ClayBodies, assign.AssignedUserId, assign.DueOn, assign.Note), User.GetUserId(), cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        return StatusCode(201, new RegisterBaseWithVariationsResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: false, cancellationToken),
+            recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList(), assigned));
     }
 
     internal static IReadOnlyList<VariationInput> ToInputs(RegisterVariationsRequest request) =>

@@ -44,6 +44,7 @@ try
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<TileTaskService>();
+builder.Services.AddScoped<MatchCheckService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();
     builder.Services.AddScoped<MaterialCatalog>();
