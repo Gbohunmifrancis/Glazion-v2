@@ -43,7 +43,11 @@ public sealed class RecipeImageSearchService(
         IReadOnlyList<string> TileVariants, IReadOnlyList<string> Surface, IReadOnlyList<string> Opacity, IReadOnlyList<string> ColourFamily,
         IReadOnlyList<string> ClayBodies, int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson,
         IReadOnlyList<Colourant>? Colourants, string? Name = null, IReadOnlyList<SearchedMaterial>? Materials = null,
-        IReadOnlyList<ColorantMaterial>? ColorantMaterials = null);
+        IReadOnlyList<ColorantMaterial>? ColorantMaterials = null, IReadOnlyDictionary<string, double>? ColorantOxides = null)
+    {
+        /// <summary>Both kinds of colorant: metallic oxides from the UMF as sent (FeO and V2O5 included), stains when known.</summary>
+        public ColorantProfile ColorantProfile => new(ColorantOxides ?? new Dictionary<string, double>(), Colourants);
+    }
 
     public async Task<RecipeImageSearchResponse> SearchAsync(RecipeImageSearchRequest request, SearchRequester requester, string? idempotencyKey, CancellationToken cancellationToken)
     {
@@ -166,7 +170,8 @@ public sealed class RecipeImageSearchService(
         }
 
         ChemistryData? data = chemistry.TryGet(out var loaded, out _) ? loaded : null;
-        var scored = eligible.Select(a => Score(a, query, textScores.TryGetValue(a.Id, out var t) ? t : null, requester, data)).ToList();
+        var curation = chemistry.Curation;
+        var scored = eligible.Select(a => Score(a, query, textScores.TryGetValue(a.Id, out var t) ? t : null, requester, data, curation)).ToList();
         var ordered = scored.Where(x => x.Item.Score >= _options.MinimumConfidence)
             .OrderByDescending(x => x.Item.Score)
             .ThenByDescending(x => x.VerifiedRecipe)
@@ -305,6 +310,7 @@ public sealed class RecipeImageSearchService(
         IReadOnlyList<Colourant>? colourants = null;
         IReadOnlyList<SearchedMaterial>? typed = null;
         IReadOnlyList<ColorantMaterial>? colorantMaterials = null;
+        IReadOnlyDictionary<string, double>? colorantOxides = null;
         Guid? recipeId = null, calculationResultId = null;
 
         if (type == "umf")
@@ -314,7 +320,7 @@ public sealed class RecipeImageSearchService(
             {
                 var validation = ChemistrySchema.ValidateUmf(umfElement);
                 if (!validation.IsValid) errors["query.umf"] = validation.Errors.ToArray();
-                else { umf = validation.Umf; chemistryWarnings.AddRange(validation.Warnings); }
+                else { umf = validation.Umf; chemistryWarnings.AddRange(validation.Warnings); colorantOxides = ColorantMatch.OxidesOf(umfElement); }
             }
             profile = Trim(request.Query.CalculationProfile, 64);
             // The web and mobile apps send "flux-to-1" (their unityMode name) for the calculator that the backend runs
@@ -336,7 +342,7 @@ public sealed class RecipeImageSearchService(
 
             if (!chemistry.TryGet(out var data, out var dataError))
                 throw new ApiProblemException(503, "chemistry_data_unavailable", "UMF calculator unavailable", dataError ?? "Chemistry data is not loaded.");
-            var rows = materials.Select(m => new RecipeRowInput(m.RawName, m.Amount is { } a ? JsonSerializer.SerializeToElement(a) : null, string.IsNullOrWhiteSpace(m.MaterialId) ? null : m.MaterialId.Trim())).ToList();
+            var rows = UmfCalculationService.WithAliases(materials.Select(m => new RecipeRowInput(m.RawName, m.Amount is { } a ? JsonSerializer.SerializeToElement(a) : null, string.IsNullOrWhiteSpace(m.MaterialId) ? null : m.MaterialId.Trim())).ToList(), data, chemistry.Curation);
             var resolutions = UmfCalculationService.Resolve(data, rows, chemistry.Curation);
             if (resolutions.Any(r => r.Status != "resolved"))
                 throw new ApiProblemException(422, "materials_unresolved", "Materials could not be resolved",
@@ -351,14 +357,15 @@ public sealed class RecipeImageSearchService(
             if (!validation.IsValid)
                 throw new ApiProblemException(422, "recipe_chemistry_invalid", "Calculated chemistry is invalid", "The calculated UMF does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
             umf = validation.Umf;
+            colorantOxides = ColorantMatch.OxidesOf(umfDoc.RootElement);
             chemistryWarnings.AddRange(calculated.Chem.Warnings);
             chemistryWarnings.AddRange(validation.Warnings);
             profile = GlazeChemistry.CalculationProfile;
             version = GlazeChemistry.CalculationVersion;
             oxideWeightPercentJson = JsonSerializer.Serialize(calculated.Chem.AnalysisPct);
-            colourants = Colourants.FromLines(calculated.Lines, data);
+            colourants = Colourants.FromLines(calculated.Lines, data, chemistry.Curation);
             colorantMaterials = Colourants.MaterialsFromLines(calculated.Lines, data, chemistry.Curation);
-            chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
+            chemistryWarnings.AddRange(Colourants.WithoutAnalysis(calculated.Lines, data).Select(Colourants.NoAnalysisWarning));
             typed = materials.Select((m, i) => new SearchedMaterial(Trim(m.RawName, 200), resolutions[i].MaterialId, resolutions[i].MaterialName, m.Amount, Trim(m.Unit, 16))).ToList();
         }
         else if (type == "recipe")
@@ -382,6 +389,7 @@ public sealed class RecipeImageSearchService(
                 if (!validation.IsValid)
                     throw new ApiProblemException(422, "recipe_chemistry_invalid", "Recipe chemistry is invalid", "The recipe's stored calculation snapshot does not satisfy the oxide schema.", new Dictionary<string, object?> { ["errors"] = validation.Errors });
                 umf = validation.Umf;
+                colorantOxides = ColorantMatch.OxidesOf(document.RootElement);
                 chemistryWarnings.AddRange(validation.Warnings);
                 profile = snapshot.CalculationProfile;
                 version = snapshot.CalculationVersion;
@@ -393,13 +401,13 @@ public sealed class RecipeImageSearchService(
                 {
                     var lines = Colourants.LinesFromSnapshot(snapshot);
                     if (lines is null)
-                        try { lines = GlazeChemistry.CalculateRecipe(UmfCalculationService.RowsFromRecipe(recipe), recipeData)?.Lines; }
+                        try { lines = GlazeChemistry.CalculateRecipe(UmfCalculationService.WithAliases(UmfCalculationService.RowsFromRecipe(recipe), recipeData, chemistry.Curation), recipeData)?.Lines; }
                         catch (ApiProblemException) { lines = null; }
                     if (lines is not null)
                     {
-                        colourants = Colourants.FromLines(lines, recipeData);
+                        colourants = Colourants.FromLines(lines, recipeData, chemistry.Curation);
                         colorantMaterials = Colourants.MaterialsFromLines(lines, recipeData, chemistry.Curation);
-                        chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
+                        chemistryWarnings.AddRange(Colourants.WithoutAnalysis(lines, recipeData).Select(Colourants.NoAnalysisWarning));
                     }
                 }
             }
@@ -410,7 +418,7 @@ public sealed class RecipeImageSearchService(
             new FiringQuery(coneMin, coneMax, atmosphere), strict, variants,
             Normalise(request.Filters?.Surface), Normalise(request.Filters?.Opacity), Normalise(request.Filters?.ColourFamily),
             clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson, colourants,
-            Trim(request.Query?.Name, 200), typed, colorantMaterials);
+            Trim(request.Query?.Name, 200), typed, colorantMaterials, colorantOxides);
     }
 
     /// <summary>
@@ -426,7 +434,7 @@ public sealed class RecipeImageSearchService(
         RecipeResult? result;
         try
         {
-            var rows = UmfCalculationService.RowsFromRecipe(recipe);
+            var rows = UmfCalculationService.WithAliases(UmfCalculationService.RowsFromRecipe(recipe), data, chemistry.Curation);
             if (UmfCalculationService.Resolve(data, rows, chemistry.Curation).Any(r => r.Status != "resolved")) return null;
             result = GlazeChemistry.CalculateRecipe(rows, data);
         }
@@ -485,7 +493,7 @@ public sealed class RecipeImageSearchService(
     /// <summary>GroupKey is the image's primary recipe (or the image itself), used only to pick one suggestion per recipe.</summary>
     private sealed record Scored(SearchResultItem Item, bool VerifiedRecipe, bool QualityPassed, Guid GroupKey);
 
-    private Scored Score(ImageAsset asset, CanonicalQuery query, double? textSimilarity, SearchRequester requester, ChemistryData? data)
+    private Scored Score(ImageAsset asset, CanonicalQuery query, double? textSimilarity, SearchRequester requester, ChemistryData? data, MaterialCuration curation)
     {
         var labels = ParseLabels(asset.LabelsJson);
         var limitations = new List<string>();
@@ -560,21 +568,25 @@ public sealed class RecipeImageSearchService(
         // without a confidence penalty because the query never offered that modality.
         double? imageSimilarity = null;
 
-        // Colourants: the stains the UMF cannot see, compared by identity and amount.
+        // Colorants, both kinds: metallic oxides from the two UMFs, and stains (which the UMF cannot see) by material
+        // and amount when both sides know them. Left out only when the tile has no chemistry at all.
         double? colourant = null;
-        var tileColourants = data is null ? null : Colourants.ForAsset(asset, data);
-        if (query.Colourants is { } qc)
+        var tileColourants = data is null ? null : Colourants.ForAsset(asset, data, curation);
+        if (candidateUmf is not null)
         {
-            if (tileColourants is null) limitations.Add("This tile's materials are not recorded, so stains were not compared.");
-            else
-            {
-                colourant = Colourants.Similarity(qc, tileColourants);
-                if (qc.Count > 0 && colourant >= 0.8) matched.Add("colourants");
-                if (colourant < 1) limitations.Add($"Stain colorants differ: you searched {Colourants.Describe(qc)}; this tile has {Colourants.Describe(tileColourants)}.");
-            }
+            var searched = query.ColorantProfile;
+            var tile = new ColorantProfile(ColorantMatch.OxidesOf(asset.CalculationResult!.UmfJson), tileColourants);
+            var withStains = ColorantMatch.ComparesStains(searched, tile);
+            colourant = ColorantMatch.Similarity(searched, tile);
+            if (ColorantMatch.HasAny(searched) && colourant >= 0.8) matched.Add("colourants");
+            if (colourant < 0.8) limitations.Add($"Colorants differ: you searched {ColorantMatch.Describe(searched, withStains)}; this tile has {ColorantMatch.Describe(tile, withStains)}.");
+            // A clearly different colour is not a close match, however close the base glaze is.
+            if (colourant < 0.5) reductions++;
         }
-        else if (tileColourants is { Count: > 0 })
-            limitations.Add($"This tile adds {Colourants.Describe(tileColourants)}, a stain or other material with no oxide analysis, so it does not show in a UMF.");
+        if (query.Colourants is { Count: > 0 } && tileColourants is null)
+            limitations.Add("This tile's materials are not recorded, so stains were not compared.");
+        else if (query.Colourants is null && tileColourants is { Count: > 0 })
+            limitations.Add($"This tile adds {Colourants.Describe(tileColourants)}, a stain, which does not show in a UMF, so it was not compared.");
 
         var score = HybridRanker.Combine(_options.Weights, chemistry?.Similarity, firing.Score, labelOrText, imageSimilarity, colourant);
         var band = HybridRanker.Band(score, reductions, _options);

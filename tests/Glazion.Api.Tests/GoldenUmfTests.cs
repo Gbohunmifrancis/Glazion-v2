@@ -26,7 +26,7 @@ public sealed partial class GoldenUmfTests
         var cases = JsonNode.Parse(File.ReadAllText(GoldenFile))!.AsArray();
         Assert.Equal(1072, cases.Count);
         var data = ChemistryData.Load(RequiresChemistryDataFactAttribute.ApiData);
-        Assert.Equal("materials-sha256:cf4fe8d4ca33", data.MaterialsVersion);   // byte-identical to the apps' materials.json
+        Assert.Equal("materials-sha256:15451918e527", data.MaterialsVersion);   // byte-identical to the apps' materials.json
         using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("golden-" + Guid.NewGuid()).Options);
         var umf = new UmfCalculationService(db, new ChemistryDataProvider(data), NullLogger<UmfCalculationService>.Instance);
 
@@ -87,6 +87,24 @@ public sealed partial class GoldenUmfTests
     }
 
     [RequiresChemistryDataFact]
+    public void Colorant_materials_the_calculator_could_not_read_now_count()
+    {
+        // Chrome Oxide was listed at 131.58% Cr2O3. Manganese Dioxide (MnO2), Copper Oxide Red (Cu2O) and Lead Chromate
+        // (CrO3) used oxides the calculator does not know, so their colour was left out of every UMF.
+        var data = ChemistryData.Load(RequiresChemistryDataFactAttribute.ApiData);
+        Assert.Equal(100, data.Materials.Single(m => m.Name == "Chrome Oxide").OxideAnalysis.Single(kv => kv.Key == "Cr2O3").Value.GetDouble());
+        Assert.DoesNotContain(data.Materials, m => m.OxideAnalysis.Any(kv => kv.Key is "MnO2" or "Cu2O" or "CrO3"));
+
+        JsonElement N(double v) => JsonSerializer.SerializeToElement(v);
+        foreach (var (name, oxide) in new[] { ("Manganese Dioxide", "MnO"), ("Copper Oxide Red", "CuO"), ("Lead Chromate", "Cr2O3"), ("Chrome Oxide", "Cr2O3") })
+        {
+            var result = GlazeChemistry.CalculateRecipe([new("Custer Feldspar", N(40)), new("Silica", N(30)), new("Whiting", N(20)), new("EP Kaolin", N(10)), new(name, N(2))], data)!;
+            Assert.True(result.Chem.Umf[oxide] > 0, name);
+            Assert.DoesNotContain(result.Chem.Warnings, w => w.StartsWith("Unknown oxide", StringComparison.Ordinal));
+        }
+    }
+
+    [RequiresChemistryDataFact]
     public void A_dropdown_id_resolves_to_the_entry_the_calculator_uses()
     {
         var data = ChemistryData.Load(RequiresChemistryDataFactAttribute.ApiData);
@@ -101,6 +119,6 @@ public sealed partial class GoldenUmfTests
         Assert.Equal(JsonSerializer.Serialize(byName.Result, Web), JsonSerializer.Serialize(byId.Result, Web));
         var skip = Assert.Single(byId.SkippedRows);
         Assert.Equal((4, "unknown material", "no-such-material"), (skip.Index, skip.Reason, skip.Material));
-        Assert.Equal("materials-sha256:cf4fe8d4ca33", byId.MaterialsVersion);
+        Assert.Equal("materials-sha256:15451918e527", byId.MaterialsVersion);
     }
 }

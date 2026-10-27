@@ -16,18 +16,23 @@ public sealed record ColorantMaterial(string MaterialId, string Name, string Kin
 /// Stains and other materials with no oxide analysis (in the shipped list 845 of 2,830, of which 333 are stains; the
 /// rest are data gaps such as Marblewhite Whiting) add nothing to a UMF, so "base + 2% Shell Pink" and
 /// "base + 10% Alpine Rose" have exactly the same chemistry as the base. The colourant mix keeps what the UMF loses:
-/// which of those materials a recipe adds and how much, as parts per 100 parts of the materials that do have an
-/// analysis (the way potters write additions: base 100 + 2.5 stain → 2.5).
+/// which stains (and colorants with no analysis) a recipe adds and how much, as parts per 100 parts of the materials
+/// that do have an analysis (the way potters write additions: base 100 + 2.5 stain → 2.5). A data gap is not a
+/// colourant: it is reported as a material with no analysis, but adds no colour to compare.
 /// </summary>
 public static class Colourants
 {
-    public const string Version = "colourants-v1";
+    /// <summary>v2: only stains and colorants count; v1 counted every material with no analysis.</summary>
+    public const string Version = "colourants-v2";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static bool HasAnalysis(ChemMaterial material) => material.OxideAnalysis.Any(kv => GlazeChemistry.ToNumber(kv.Value) is > 0);
 
+    /// <summary>A material with no analysis that colours: a stain, or a colorant whose analysis is missing.</summary>
+    private static bool Colours(ChemMaterial material, MaterialCuration curation) => MaterialSearch.CategoryOf(material, curation) is "stain" or "colorant";
+
     /// <summary>From calculator lines (material id + share of the batch). Empty when the recipe has no such material.</summary>
-    public static IReadOnlyList<Colourant> FromLines(IReadOnlyList<RecipeLine> lines, ChemistryData data)
+    public static IReadOnlyList<Colourant> FromLines(IReadOnlyList<RecipeLine> lines, ChemistryData data, MaterialCuration curation)
     {
         double analysed = 0;
         var unanalysed = new Dictionary<string, (string Name, double Parts)>(StringComparer.Ordinal);
@@ -35,6 +40,7 @@ public static class Colourants
         {
             if (!data.MaterialsById.TryGetValue(line.MaterialId, out var material) || line.PartsPct <= 0) continue;
             if (HasAnalysis(material)) { analysed += line.PartsPct; continue; }
+            if (!Colours(material, curation)) continue;
             var current = unanalysed.GetValueOrDefault(line.MaterialId, (material.Name, 0));
             unanalysed[line.MaterialId] = (current.Name, current.Parts + line.PartsPct);
         }
@@ -43,6 +49,11 @@ public static class Colourants
             .Select(kv => new Colourant(kv.Key, kv.Value.Name, Math.Round(kv.Value.Parts / analysed * 100, 4)))
             .ToList();
     }
+
+    /// <summary>Names of every material in the lines with no oxide analysis, stain or not: the UMF leaves them all out.</summary>
+    public static IReadOnlyList<string> WithoutAnalysis(IReadOnlyList<RecipeLine> lines, ChemistryData data) =>
+        lines.Where(l => l.PartsPct > 0).Select(l => data.MaterialsById.GetValueOrDefault(l.MaterialId)).OfType<ChemMaterial>()
+            .Where(m => !HasAnalysis(m)).Select(m => m.Name).Distinct(StringComparer.Ordinal).ToList();
 
     /// <summary>
     /// Every colorant in a recipe, both kinds, by the material's category (catalog, else name and analysis), each per
@@ -83,39 +94,20 @@ public static class Colourants
 
     /// <summary>
     /// The colourant mix of an image: from its calculation snapshot's lines, else from its primary recipe's material
-    /// rows. Null when neither is known (the comparison is then left out rather than guessed).
+    /// rows (names a potter uses, such as "Shell Pink 6000", count as the material they name). Null when neither is
+    /// known (the comparison is then left out rather than guessed).
     /// </summary>
-    public static IReadOnlyList<Colourant>? ForAsset(ImageAsset asset, ChemistryData data)
+    public static IReadOnlyList<Colourant>? ForAsset(ImageAsset asset, ChemistryData data, MaterialCuration curation)
     {
         var lines = LinesFromSnapshot(asset.CalculationResult);
         if (lines is null)
         {
             var recipe = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).Select(x => x.Recipe).FirstOrDefault(x => x is not null);
             if (recipe is null) return null;
-            try { lines = GlazeChemistry.CalculateRecipe(UmfCalculationService.RowsFromRecipe(recipe), data)?.Lines; }
+            try { lines = GlazeChemistry.CalculateRecipe(UmfCalculationService.WithAliases(UmfCalculationService.RowsFromRecipe(recipe), data, curation), data)?.Lines; }
             catch (Contracts.ApiProblemException) { return null; } // the recipe stores no material rows
         }
-        return lines is null ? null : FromLines(lines, data);
-    }
-
-    /// <summary>
-    /// Weighted Jaccard over the two mixes: Σ min / Σ max per material. Same stain at the same amount → 1;
-    /// 2.5% vs 5% of the same stain → 0.5; a different stain, or a stain against none → 0; neither has one → 1.
-    /// </summary>
-    public static double Similarity(IReadOnlyList<Colourant> query, IReadOnlyList<Colourant> candidate)
-    {
-        if (query.Count == 0 && candidate.Count == 0) return 1;
-        var q = query.ToDictionary(x => x.MaterialId, x => x.PercentOfBase, StringComparer.Ordinal);
-        var c = candidate.ToDictionary(x => x.MaterialId, x => x.PercentOfBase, StringComparer.Ordinal);
-        double min = 0, max = 0;
-        foreach (var id in q.Keys.Union(c.Keys))
-        {
-            var a = q.GetValueOrDefault(id);
-            var b = c.GetValueOrDefault(id);
-            min += Math.Min(a, b);
-            max += Math.Max(a, b);
-        }
-        return max <= 0 ? 1 : min / max;
+        return lines is null ? null : FromLines(lines, data, curation);
     }
 
     public static string Describe(IReadOnlyList<Colourant> mix) => mix.Count == 0 ? "no stain" : string.Join(" + ", mix.Select(x => $"{x.PercentOfBase.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)}% {x.Name}"));
