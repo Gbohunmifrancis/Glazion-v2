@@ -228,3 +228,63 @@ public sealed class TileTaskTests
         Assert.Equal(("task_not_found", "task_clay_body_mismatch", "task_in_review"), (notHers.Code, wrongBody.Code, inReview.Code));
     }
 }
+
+public sealed class RegisterBaseWithVariationsTests
+{
+    [Fact]
+    public async Task The_register_form_makes_the_base_its_series_and_the_tasks_in_one_step()
+    {
+        await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-flow-" + Guid.NewGuid()).Options);
+        var admin = new AppUser { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
+        var ada = new AppUser { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
+        db.Users.AddRange(admin, ada);
+        await db.SaveChangesAsync();
+        var tasks = new TileTaskService(db, Options.Create(new IngestionOptions()), NullLogger<TileTaskService>.Instance);
+        var controller = new Glazion.Api.Controllers.AdminController(db, null!, new LabCodeService(db), null!, NullLogger<Glazion.Api.Controllers.AdminController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, admin.Id.ToString()), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")], "test"))
+                }
+            }
+        };
+        static RegisterVariationRequest Iron(decimal pct) => new($"Bamboo + {pct}% Red Iron Oxide", null, [new MaterialRow("Red Iron Oxide", pct, "%")]);
+        var bamboo = new RegisterBaseGlazeRequest(null, ada.Id, "Bamboo", null, [new MaterialRow("Silica", 30, "%"), new MaterialRow("EPK", 20, "%"), new MaterialRow("Whiting", 20, "%"), new MaterialRow("Custer Feldspar", 30, "%")], null, null);
+
+        var result = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
+            new RegisterBaseWithVariationsRequest(bamboo, null, [Iron(1), Iron(2), Iron(3)], new AssignVariationsRequest(ada.Id, ["porcelain"], new DateOnly(2026, 11, 2), "Dip, two coats")),
+            tasks, CancellationToken.None)).Result!).Value!;
+
+        Assert.Equal("A01-B1", result.Base.Code);
+        Assert.Equal(["A01-B1-001", "A01-B1-002", "A01-B1-003"], result.Variations.Select(v => v.Code));
+        Assert.Equal(3, result.Assigned!.Created.Count);
+        Assert.All(result.Assigned.Created, t => Assert.Equal(("porcelain", ada.Id, new DateOnly(2026, 11, 2)), (t.ClayBody, t.AssignedUserId, t.DueOn)));
+
+        // A second series on the same base, without assigning: numbered on from the first.
+        var more = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
+            new RegisterBaseWithVariationsRequest(null, "a01-b1", [Iron(4)], null), tasks, CancellationToken.None)).Result!).Value!;
+        Assert.Equal("A01-B1-004", Assert.Single(more.Variations).Code);
+        Assert.Null(more.Assigned);
+
+        // The Recipes page: "bamboo" finds the base's variations, each with who has it and how far it has got.
+        Task<PagedResult<RecipeDto>> List(string? search = null, Guid? user = null, bool? assigned = null, TileTaskStage? stage = null) =>
+            controller.Recipes(null, null, null, search, null, user, assigned, stage, null, tasks, CancellationToken.None);
+        var bambooRecipes = await List("bamboo");
+        Assert.Equal(["A01-B1-004", "A01-B1-003", "A01-B1-002", "A01-B1-001"], bambooRecipes.Items.Select(r => r.Code));
+        Assert.All(bambooRecipes.Items, r => Assert.Equal("Bamboo", r.BaseName));
+        var first = bambooRecipes.Items.Single(r => r.Code == "A01-B1-001");
+        Assert.Equal(("ada", TileTaskStage.Assigned, "porcelain"), (first.Tasks![0].AssignedUsername, first.Tasks[0].Stage, first.Tasks[0].ClayBody));
+        Assert.Empty(bambooRecipes.Items.Single(r => r.Code == "A01-B1-004").Tasks!);
+        Assert.Equal(["A01-B1-004"], (await List(assigned: false)).Items.Select(r => r.Code));
+        Assert.Equal(3, (await List(user: ada.Id)).Items.Count);
+        Assert.Equal(3, (await List(stage: TileTaskStage.Assigned)).Items.Count);
+        Assert.Empty((await List(stage: TileTaskStage.Approved)).Items);
+
+        // Either a new base or an existing one, and nothing to assign without variations.
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(bamboo, "A01-B1", null, null), tasks, CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(null, "A01-B1", [], new AssignVariationsRequest(ada.Id, null, null, null)), tasks, CancellationToken.None));
+    }
+}

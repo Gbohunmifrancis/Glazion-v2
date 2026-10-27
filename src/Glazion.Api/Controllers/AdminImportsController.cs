@@ -3,6 +3,7 @@ using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
+using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
@@ -267,8 +268,13 @@ public sealed class AdminImportsController(GlazionDbContext db, IR2ObjectStorage
 [ApiController]
 [Route("api/v2/admin/images")]
 [Authorize(Roles = "Admin")]
-public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals, IOptions<IngestionOptions> ingestionOptions) : ControllerBase
+public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage storage, ImageApprovalService approvals, IOptions<IngestionOptions> ingestionOptions, MatchCheckService matchCheck) : ControllerBase
 {
+    /// <summary>Where the image came from and the recipe and UMF it carries (Match check), to confirm its chemistry link.</summary>
+    [HttpGet("{imageId:guid}/trace")]
+    public async Task<ActionResult<ImageTrace>> Trace(Guid imageId, CancellationToken cancellationToken) =>
+        (await matchCheck.TraceAsync([imageId], null, cancellationToken)).GetValueOrDefault(imageId) is { } trace ? Ok(trace) : NotFound();
+
     /// <summary>
     /// Records the clay body on existing images (all of an import batch, or the listed ones). Images that already have
     /// one keep it unless onlyIfMissing is false. Approved images are re-synced to the index.

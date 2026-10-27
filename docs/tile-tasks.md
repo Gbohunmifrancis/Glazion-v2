@@ -60,6 +60,8 @@ Admin (`Admin` role):
 | reassign | `POST /api/v2/admin/tasks/{id}/reassign` `{ assignedUserId, dueOn?, reason?, version? }` |
 | reassign many | `POST /api/v2/admin/tasks/reassign` `{ taskIds, assignedUserId, dueOn?, reason? }` → `{ reassigned, skipped: [{ taskId, reason }], participantCanUpload }` (reasons: `not_found`, `cancelled`, `in_review`, `approved`, `same_participant`) |
 | cancel | `POST /api/v2/admin/tasks/{id}/cancel` `{ reason?, version? }` |
+| register and assign | `POST /api/v2/admin/base-glazes/with-variations` `{ base? \| baseCode?, variations?, assign?: { assignedUserId, clayBodies?, dueOn?, note? } }` → `{ base, variations, assigned }`: registers a new base (same fields as `POST /base-glazes`) or uses an existing one, numbers its variations, and assigns them, all in one transaction (if any part is refused nothing is saved) |
+| recipes page | `GET /api/v2/admin/recipes?search=&baseCode=&assignedUserId=&assigned=&taskStage=&overdue=` → each recipe with `baseName` and `tasks` (its live tasks). `search` also matches the base glaze's name; `assigned=false` lists recipes nobody has yet |
 
 Participant (their own tasks only; cancelled ones never show):
 

@@ -24,9 +24,12 @@ public sealed record SetStatusRequest(AccountStatus Status);
 public sealed record SetPasswordRequest(string? Password);
 public sealed record SetPasswordResponse(int SessionsEnded);
 
-/// <summary>recipeJson is null when no structured recipe is attached (the admin app shows "—").</summary>
+/// <summary>
+/// recipeJson is null when no structured recipe is attached (the admin app shows "—"). baseName and tasks (its live
+/// tile tasks, one per clay body at most) are filled on the admin recipes list only.
+/// </summary>
 public sealed record RecipeDto(Guid Id, string Name, string Description, string? RecipeJson, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote);
+    string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote, string? BaseName = null, IReadOnlyList<Tasks.TileTaskDto>? Tasks = null);
 public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson);
 public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive);
 
@@ -133,6 +136,16 @@ public sealed record RegisterVariationsRequest(IReadOnlyList<RegisterVariationRe
 /// variation's name; participantCode (admin only) puts the base in another participant's register (default: the variation's owner).
 /// </summary>
 public sealed record PromoteVariationRequest(string? Name, string? Description, string? ParticipantCode);
+/// <summary>
+/// The Register base form in one step: register a new base (<c>base</c>) or use an existing one (<c>baseCode</c>), number
+/// its variations (e.g. + iron oxide at 1, 2 … 10%), and give them to a participant as tile tasks. All or nothing.
+/// </summary>
+public sealed record RegisterBaseWithVariationsRequest(RegisterBaseGlazeRequest? Base, string? BaseCode, IReadOnlyList<RegisterVariationRequest>? Variations,
+    AssignVariationsRequest? Assign);
+/// <summary>Who makes the new variations: one task per variation per clay body (all three when omitted), with an optional due date and instructions.</summary>
+public sealed record AssignVariationsRequest(Guid AssignedUserId, IReadOnlyCollection<string>? ClayBodies, DateOnly? DueOn, string? Note);
+/// <summary>The base, the variations numbered under it, and the tasks made from them (null when not assigned).</summary>
+public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned);
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
     string? PromotedFromRecipeCode = null);

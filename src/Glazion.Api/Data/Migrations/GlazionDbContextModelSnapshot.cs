@@ -1173,6 +1173,8 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CreatedAt");
+
                     b.HasIndex("InputHash");
 
                     b.HasIndex("RequesterUserId", "CreatedAt");

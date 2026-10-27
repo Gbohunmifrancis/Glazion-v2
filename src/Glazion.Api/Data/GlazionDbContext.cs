@@ -292,6 +292,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ResultsJson).HasColumnType("jsonb");
             entity.Property(x => x.WarningsJson).HasColumnType("jsonb");
             entity.HasIndex(x => new { x.RequesterUserId, x.CreatedAt });
+            // Match check lists everyone's searches, newest first.
+            entity.HasIndex(x => x.CreatedAt);
             entity.HasIndex(x => new { x.RequesterUserId, x.IdempotencyKey }).IsUnique().HasFilter("\"IdempotencyKey\" IS NOT NULL");
             entity.HasIndex(x => x.InputHash);
             entity.ToTable(t => t.HasCheckConstraint("CK_SearchRuns_QueryType", "\"QueryType\" IN ('umf', 'recipe', 'raw_recipe')"));
