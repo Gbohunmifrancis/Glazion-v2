@@ -51,6 +51,28 @@ public sealed class ColourantTests
         Assert.All(plain, kv => Assert.Equal(kv.Value, stained[kv.Key], 12));
     }
 
+    [Fact]
+    public void Colorants_of_both_kinds_are_listed_with_their_amount_on_top_of_the_rest()
+    {
+        var data = new ChemistryData(TestChemistry.Oxides,
+        [
+            TestChemistry.M("Custer Feldspar", new Dictionary<string, double> { ["SiO2"] = 68.5, ["Al2O3"] = 17, ["K2O"] = 10, ["Na2O"] = 3, ["CaO"] = 0.3 }),
+            TestChemistry.M("Silica", new Dictionary<string, double> { ["SiO2"] = 100 }),
+            TestChemistry.M("Whiting", new Dictionary<string, double> { ["CaO"] = 56 }, 44),
+            TestChemistry.M("Kaolin", new Dictionary<string, double> { ["SiO2"] = 47.29, ["Al2O3"] = 40.21 }, 12.5),
+            TestChemistry.M("Iron Oxide Red", new Dictionary<string, double> { ["Fe2O3"] = 100 }),
+            TestChemistry.M("Mason Stain 6001", new Dictionary<string, double>())
+        ], []);
+        var lines = GlazeChemistry.CalculateRecipe(Rows(("Iron Oxide Red", 3), ("Mason Stain 6001", 2)), data)!.Lines;
+
+        var colorants = Colourants.MaterialsFromLines(lines, data, MaterialCuration.Empty);
+
+        Assert.Equal([("iron-oxide-red", "metallic_oxide", 3.0), ("mason-stain-6001", "stain", 2.0)], colorants.Select(c => (c.MaterialId, c.Kind, c.PercentOfBase)));
+        // Only the stain is hidden from the UMF, so only it is compared separately when ranking.
+        Assert.Equal("mason-stain-6001", Assert.Single(Colourants.FromLines(lines, data)).MaterialId);
+        Assert.Empty(Colourants.MaterialsFromLines(GlazeChemistry.CalculateRecipe(Rows(), data)!.Lines, data, MaterialCuration.Empty));
+    }
+
     [Theory]
     [InlineData(2.5, 2.5, 1.0)]
     [InlineData(2.5, 5.0, 0.5)]
@@ -192,6 +214,8 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.True(response.Query.Umf!["SiO2"] > 0);
         var stain = Assert.Single(response.Query.Colourants!);
         Assert.Equal(("mason-stain-6001", 2.5), (stain.MaterialId, stain.PercentOfBase));
+        // Shown to the person as a colorant of the stain kind, with its amount.
+        Assert.Equal(("stain", 2.5), (Assert.Single(response.Query.ColorantMaterials!).Kind, response.Query.ColorantMaterials![0].PercentOfBase));
 
         // Closest match: the tile with that exact stain and amount.
         Assert.Equal(target.Id, response.ClosestMatch!.ImageId);
@@ -206,7 +230,7 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.Single(similar, id => _db.RecipeImages.Any(r => r.ImageId == id && r.RecipeId == shellPink.Id));
         Assert.DoesNotContain(target.Id, similar);
         Assert.Equal(0.5, response.Similar![0].ScoreBreakdown.ColourantSimilarity);
-        Assert.Contains(response.Similar![0].Limitations, l => l.StartsWith("Stains or other materials without an oxide analysis differ", StringComparison.Ordinal));
+        Assert.Contains(response.Similar![0].Limitations, l => l.StartsWith("Stain colorants differ", StringComparison.Ordinal));
         Assert.Contains("no_oxide_analysis:Mason Stain 6001", response.Warnings);
 
         // A saved search comes back with the same closest match, suggestions and chemistry.
@@ -214,6 +238,7 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.Equal(target.Id, again!.ClosestMatch!.ImageId);
         Assert.Equal(similar, again.Similar!.Select(x => x.ImageId));
         Assert.Equal(2.5, again.Query.Colourants!.Single().PercentOfBase);
+        Assert.Equal("stain", again.Query.ColorantMaterials!.Single().Kind);
         // Feedback is accepted on a suggestion too.
         await Service().RecordFeedbackAsync(new SearchFeedbackRequest(response.SearchId, similar[0], "relevant", null), new SearchRequester(_userId, false), CancellationToken.None);
     }

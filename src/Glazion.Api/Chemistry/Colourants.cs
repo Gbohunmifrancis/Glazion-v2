@@ -7,6 +7,12 @@ namespace Glazion.Api.Chemistry;
 public sealed record Colourant(string MaterialId, string Name, double PercentOfBase);
 
 /// <summary>
+/// A colorant as potters name it, one of two kinds (27 Oct 2026 meeting: colorants come from metallic oxides and from
+/// stains): Kind is "metallic_oxide" or "stain". PercentOfBase is parts per 100 parts of the rest of the recipe.
+/// </summary>
+public sealed record ColorantMaterial(string MaterialId, string Name, string Kind, double PercentOfBase);
+
+/// <summary>
 /// Stains and other materials with no oxide analysis (in the shipped list 845 of 2,830, of which 333 are stains; the
 /// rest are data gaps such as Marblewhite Whiting) add nothing to a UMF, so "base + 2% Shell Pink" and
 /// "base + 10% Alpine Rose" have exactly the same chemistry as the base. The colourant mix keeps what the UMF loses:
@@ -35,6 +41,29 @@ public static class Colourants
         if (analysed <= 0 || unanalysed.Count == 0) return [];
         return unanalysed.OrderBy(kv => kv.Key, StringComparer.Ordinal)
             .Select(kv => new Colourant(kv.Key, kv.Value.Name, Math.Round(kv.Value.Parts / analysed * 100, 4)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Every colorant in a recipe, both kinds, by the material's category (catalog, else name and analysis), each per
+    /// 100 parts of everything else. Unlike <see cref="FromLines"/>, which keeps only what the UMF cannot see for ranking,
+    /// this is what a person reads: "3% Cobalt Carbonate (metallic oxide), 2% Shell Pink (stain)".
+    /// </summary>
+    public static IReadOnlyList<ColorantMaterial> MaterialsFromLines(IReadOnlyList<RecipeLine> lines, ChemistryData data, MaterialCuration curation)
+    {
+        double rest = 0;
+        var found = new Dictionary<string, (string Name, string Kind, double Parts)>(StringComparer.Ordinal);
+        foreach (var line in lines)
+        {
+            if (!data.MaterialsById.TryGetValue(line.MaterialId, out var material) || line.PartsPct <= 0) continue;
+            var kind = MaterialSearch.CategoryOf(material, curation) switch { "colorant" => "metallic_oxide", "stain" => "stain", _ => null };
+            if (kind is null) { rest += line.PartsPct; continue; }
+            var current = found.GetValueOrDefault(line.MaterialId, (material.Name, kind, 0));
+            found[line.MaterialId] = (current.Name, kind, current.Parts + line.PartsPct);
+        }
+        if (rest <= 0 || found.Count == 0) return [];
+        return found.OrderByDescending(kv => kv.Value.Parts).ThenBy(kv => kv.Key, StringComparer.Ordinal)
+            .Select(kv => new ColorantMaterial(kv.Key, kv.Value.Name, kv.Value.Kind, Math.Round(kv.Value.Parts / rest * 100, 4)))
             .ToList();
     }
 

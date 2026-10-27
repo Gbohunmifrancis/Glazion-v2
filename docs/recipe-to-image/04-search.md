@@ -85,6 +85,7 @@ The response adds, without changing `items`:
 |-------|---------|
 | `query.umf` | The UMF the search used: calculated from the materials for `raw_recipe`, the snapshot's for `recipe`. |
 | `query.colourants` | `[{ materialId, name, percentOfBase }]`; null for a `umf` query (unknown). |
+| `query.colorantMaterials` | Every colorant in the recipe, for showing: `[{ materialId, name, kind, percentOfBase }]`, `kind` `metallic_oxide` or `stain` (the material's category), per 100 parts of the rest of the recipe, largest first. Null for a `umf` query. `colourants` stays the ranking's list (stains only). |
 | `closestMatch` | The best image (same object as `items[0]`). |
 | `similar` | Other recipes, one image each, best first; may include recipes beyond `topK`. Feedback is accepted on them. |
 | `scoreBreakdown.colourantSimilarity` | §2.1; null when either side's stains are unknown. |
