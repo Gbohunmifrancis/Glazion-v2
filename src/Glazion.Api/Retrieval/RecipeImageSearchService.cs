@@ -42,7 +42,8 @@ public sealed class RecipeImageSearchService(
         FiringQuery Firing, bool Strict,
         IReadOnlyList<string> TileVariants, IReadOnlyList<string> Surface, IReadOnlyList<string> Opacity, IReadOnlyList<string> ColourFamily,
         IReadOnlyList<string> ClayBodies, int TopK, bool IncludeRecipeMetadata, IReadOnlyList<string> ChemistryWarnings, string? OxideWeightPercentJson,
-        IReadOnlyList<Colourant>? Colourants, string? Name = null, IReadOnlyList<SearchedMaterial>? Materials = null);
+        IReadOnlyList<Colourant>? Colourants, string? Name = null, IReadOnlyList<SearchedMaterial>? Materials = null,
+        IReadOnlyList<ColorantMaterial>? ColorantMaterials = null);
 
     public async Task<RecipeImageSearchResponse> SearchAsync(RecipeImageSearchRequest request, SearchRequester requester, string? idempotencyKey, CancellationToken cancellationToken)
     {
@@ -199,7 +200,7 @@ public sealed class RecipeImageSearchService(
                 pinned,
                 // What the person typed, as typed (Match check shows it beside each result); not part of the hash.
                 input = new { name = query.Name, materials = query.Materials },
-                query = new { query.Type, umf = JsonSerializer.Deserialize<JsonElement>(ChemistrySchema.CanonicalJson(query.Umf)), colourants = query.Colourants, query.CalculationProfile, query.CalculationVersion, query.RecipeId, query.RecipeCode, query.CalculationResultId, firing = query.Firing, query.Strict, query.TopK, query.IncludeRecipeMetadata, oxideWeightPercent = query.OxideWeightPercentJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(query.OxideWeightPercentJson) },
+                query = new { query.Type, umf = JsonSerializer.Deserialize<JsonElement>(ChemistrySchema.CanonicalJson(query.Umf)), colourants = query.Colourants, colorantMaterials = query.ColorantMaterials, query.CalculationProfile, query.CalculationVersion, query.RecipeId, query.RecipeCode, query.CalculationResultId, firing = query.Firing, query.Strict, query.TopK, query.IncludeRecipeMetadata, oxideWeightPercent = query.OxideWeightPercentJson is null ? (JsonElement?)null : JsonSerializer.Deserialize<JsonElement>(query.OxideWeightPercentJson) },
                 canonicalText = queryText,
                 versions = new { chemistrySchema = ChemistrySchema.Version, colourants = Colourants.Version, canonicalText = CanonicalTextBuilder.Version, embeddingModel = embeddings.Model, embeddingVersion = embeddings.Version, ranker = _options.RankerVersion, vectorProvider = vectorIndex.ProviderName },
                 ranker = new { _options.Weights, _options.MinimumConfidence, _options.HighConfidence, _options.MediumConfidence, _options.ConeTolerance, _options.ChemistryCosineShare, _options.MinimumChemistryCoverage, poolSize },
@@ -227,7 +228,7 @@ public sealed class RecipeImageSearchService(
         logger.LogInformation("Search {SearchId} ({Type}) candidates={Candidates} eligible={Eligible} returned={Returned} latencyMs={Latency}", run.Id, query.Type, candidateIds.Count, eligible.Count, ranked.Count, run.LatencyMs);
         var signed = await SignAsync(ranked, cancellationToken);
         var signedSimilar = await SignAsync(similar, cancellationToken);
-        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(query.Type, "sha256:" + inputHash, query.CalculationProfile, query.RecipeCode, query.Umf, query.Colourants),
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(query.Type, "sha256:" + inputHash, query.CalculationProfile, query.RecipeCode, query.Umf, query.Colourants, query.ColorantMaterials),
             new SearchRankerSummary(_options.RankerVersion, candidateIds.Count, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt,
             signed.FirstOrDefault(), signedSimilar);
     }
@@ -303,6 +304,7 @@ public sealed class RecipeImageSearchService(
         string? profile = null, version = null, recipeCode = null, oxideWeightPercentJson = null;
         IReadOnlyList<Colourant>? colourants = null;
         IReadOnlyList<SearchedMaterial>? typed = null;
+        IReadOnlyList<ColorantMaterial>? colorantMaterials = null;
         Guid? recipeId = null, calculationResultId = null;
 
         if (type == "umf")
@@ -355,6 +357,7 @@ public sealed class RecipeImageSearchService(
             version = GlazeChemistry.CalculationVersion;
             oxideWeightPercentJson = JsonSerializer.Serialize(calculated.Chem.AnalysisPct);
             colourants = Colourants.FromLines(calculated.Lines, data);
+            colorantMaterials = Colourants.MaterialsFromLines(calculated.Lines, data, chemistry.Curation);
             chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
             typed = materials.Select((m, i) => new SearchedMaterial(Trim(m.RawName, 200), resolutions[i].MaterialId, resolutions[i].MaterialName, m.Amount, Trim(m.Unit, 16))).ToList();
         }
@@ -395,6 +398,7 @@ public sealed class RecipeImageSearchService(
                     if (lines is not null)
                     {
                         colourants = Colourants.FromLines(lines, recipeData);
+                        colorantMaterials = Colourants.MaterialsFromLines(lines, recipeData, chemistry.Curation);
                         chemistryWarnings.AddRange(colourants.Select(c => Colourants.NoAnalysisWarning(c.Name)));
                     }
                 }
@@ -406,7 +410,7 @@ public sealed class RecipeImageSearchService(
             new FiringQuery(coneMin, coneMax, atmosphere), strict, variants,
             Normalise(request.Filters?.Surface), Normalise(request.Filters?.Opacity), Normalise(request.Filters?.ColourFamily),
             clayBodies, topK, request.IncludeRecipeMetadata == true, chemistryWarnings.Distinct().ToList(), oxideWeightPercentJson, colourants,
-            Trim(request.Query?.Name, 200), typed);
+            Trim(request.Query?.Name, 200), typed, colorantMaterials);
     }
 
     /// <summary>
@@ -566,11 +570,11 @@ public sealed class RecipeImageSearchService(
             {
                 colourant = Colourants.Similarity(qc, tileColourants);
                 if (qc.Count > 0 && colourant >= 0.8) matched.Add("colourants");
-                if (colourant < 1) limitations.Add($"Stains or other materials without an oxide analysis differ: you searched {Colourants.Describe(qc)}; this tile has {Colourants.Describe(tileColourants)}.");
+                if (colourant < 1) limitations.Add($"Stain colorants differ: you searched {Colourants.Describe(qc)}; this tile has {Colourants.Describe(tileColourants)}.");
             }
         }
         else if (tileColourants is { Count: > 0 })
-            limitations.Add($"This tile adds {Colourants.Describe(tileColourants)}, which has no oxide analysis and so does not show in a UMF.");
+            limitations.Add($"This tile adds {Colourants.Describe(tileColourants)}, a stain or other material with no oxide analysis, so it does not show in a UMF.");
 
         var score = HybridRanker.Combine(_options.Weights, chemistry?.Similarity, firing.Score, labelOrText, imageSimilarity, colourant);
         var band = HybridRanker.Band(score, reductions, _options);
@@ -618,7 +622,8 @@ public sealed class RecipeImageSearchService(
         string? Str(string name) => q.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
         IReadOnlyDictionary<string, decimal>? umf = q.TryGetProperty("umf", out var u) && u.ValueKind == JsonValueKind.Object ? u.Deserialize<Dictionary<string, decimal>>(Json) : null;
         IReadOnlyList<Colourant>? colourants = q.TryGetProperty("colourants", out var c) && c.ValueKind == JsonValueKind.Array ? c.Deserialize<List<Colourant>>(Json) : null;
-        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(run.QueryType, "sha256:" + run.InputHash, Str("calculationProfile"), Str("recipeCode"), umf, colourants),
+        IReadOnlyList<ColorantMaterial>? colorantMaterials = q.TryGetProperty("colorantMaterials", out var cm) && cm.ValueKind == JsonValueKind.Array ? cm.Deserialize<List<ColorantMaterial>>(Json) : null;
+        return new RecipeImageSearchResponse(run.Id, new SearchQuerySummary(run.QueryType, "sha256:" + run.InputHash, Str("calculationProfile"), Str("recipeCode"), umf, colourants, colorantMaterials),
             new SearchRankerSummary(run.RankerVersion, run.CandidateCount, signed.Count, _options.MinimumConfidence), signed, warnings, run.CreatedAt,
             signed.FirstOrDefault(), signedSimilar);
     }
