@@ -139,7 +139,9 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ClayBody).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Note).HasMaxLength(500);
+            entity.Property(x => x.ReturnNote).HasMaxLength(500);
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
+            entity.HasIndex(x => x.SubmissionId);
             // One live task per tile: a recipe on a clay body is with one participant at a time.
             entity.HasIndex(x => new { x.RecipeId, x.ClayBody }).IsUnique().HasFilter("\"CancelledAt\" IS NULL");
             entity.HasIndex(x => new { x.AssignedUserId, x.DueOn });

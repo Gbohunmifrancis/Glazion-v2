@@ -248,6 +248,14 @@ public sealed class MatchCheckService(GlazionDbContext db, IR2ObjectStorage stor
             .ToDictionaryAsync(x => x.Id, x => new MatchCheckPerson(x.Id, x.Username, string.IsNullOrWhiteSpace(x.DisplayName) ? null : x.DisplayName, x.ParticipantCode), cancellationToken);
 
     /// <summary>A recipe's rows as mixed: a lab-coded variation's "full" (base + additions), else "materials" or "rows".</summary>
+    /// <summary>A task's recipe as the participant mixes it: base rows, additions and the whole, each row with its kind. The recipe's BaseGlaze must be loaded.</summary>
+    public Glazion.Api.Tasks.TaskRecipeDto RecipeFor(Recipe recipe)
+    {
+        var data = chemistry.TryGet(out var loaded, out _) ? loaded : null;
+        return new Glazion.Api.Tasks.TaskRecipeDto(string.IsNullOrWhiteSpace(recipe.Description) ? null : recipe.Description, recipe.BaseGlaze?.Code, recipe.BaseGlaze?.Name,
+            recipe.BaseGlaze is null ? [] : Rows(recipe.BaseGlaze.FormulationJson, null, data), Rows(recipe.AdditionsJson, null, data), RecipeMaterials(recipe, data));
+    }
+
     private IReadOnlyList<MatchCheckMaterial> RecipeMaterials(Recipe recipe, ChemistryData? data)
     {
         try
