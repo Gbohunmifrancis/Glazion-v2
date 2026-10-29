@@ -11,27 +11,9 @@ using Microsoft.Extensions.Options;
 
 namespace Glazion.Api.Tests;
 
-/// <summary>The tile task fixture, shared with the submission tests.</summary>
-public sealed class TileTaskTests_Fixture : IAsyncDisposable
-{
-    private readonly TileTaskTests.Fixture _inner = new();
-    public GlazionDbContext Db => _inner.Db;
-    public AppUser Admin => _inner.Admin;
-    public AppUser Ada => _inner.Ada;
-    public AppUser Ben => _inner.Ben;
-    public Recipe Celadon => _inner.Celadon;
-    public Recipe Shino => _inner.Shino;
-    public TileTaskService Tasks => _inner.Tasks;
-    public async Task<TileTaskTests_Fixture> InitAsync() { await _inner.InitAsync(); return this; }
-    public Task ReadyForPhotoAsync(AppUser owner, params Guid[] ids) => _inner.ReadyForPhotoAsync(owner, ids);
-    public Task<Upload> PhotoAsync(Guid taskId, AppUser owner, UploadStatus status) => _inner.PhotoAsync(taskId, owner, status);
-    public Task<TileTaskDto> GetAsync(Guid id) => _inner.GetAsync(id);
-    public ValueTask DisposeAsync() => _inner.DisposeAsync();
-}
-
 public sealed class TileTaskTests
 {
-    internal sealed class Fixture : IAsyncDisposable
+    private sealed class Fixture : IAsyncDisposable
     {
         public GlazionDbContext Db { get; } = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("tasks-" + Guid.NewGuid()).Options);
         public AppUser Admin { get; } = new() { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
@@ -73,15 +55,6 @@ public sealed class TileTaskTests
 
         public Task<TileTaskDto> GetAsync(Guid taskId) => Tasks.GetAsync(taskId, null, true, CancellationToken.None);
 
-        /// <summary>The participant marks the tiles made and submits them; the admin approves: ready to photograph.</summary>
-        public async Task ReadyForPhotoAsync(AppUser owner, params Guid[] taskIds)
-        {
-            foreach (var id in taskIds) await Tasks.MarkDoneAsync(owner.Id, id, CancellationToken.None);
-            await Tasks.SubmitAsync(owner.Id, taskIds, CancellationToken.None);
-            await Tasks.ApproveSubmissionsAsync(taskIds, Admin.Id, CancellationToken.None);
-            Db.ChangeTracker.Clear();
-        }
-
         public ValueTask DisposeAsync() => Db.DisposeAsync();
     }
 
@@ -119,15 +92,12 @@ public sealed class TileTaskTests
     }
 
     [Fact]
-    public async Task A_task_moves_from_made_to_submitted_to_approved_to_its_photo_and_back_to_waiting_for_one_when_the_photo_is_rejected()
+    public async Task A_task_moves_from_assigned_to_done_to_review_and_back_to_done_when_the_photo_is_rejected()
     {
         await using var f = await new Fixture().InitAsync();
         var task = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["stoneware"])).Created[0];
 
         var done = await f.Tasks.MarkDoneAsync(f.Ada.Id, task.Id, CancellationToken.None);
-        var submitted = Assert.Single((await f.Tasks.SubmitAsync(f.Ada.Id, null, CancellationToken.None)).Submitted);
-        var ready = Assert.Single((await f.Tasks.ApproveSubmissionsAsync([task.Id], f.Admin.Id, CancellationToken.None)).Updated);
-        f.Db.ChangeTracker.Clear();
         var rejected = await f.PhotoAsync(task.Id, f.Ada, UploadStatus.NeedsReview);
         var inReview = await f.GetAsync(task.Id);
         rejected.Status = UploadStatus.Rejected; rejected.ReviewNote = "Out of focus";
@@ -137,15 +107,11 @@ public sealed class TileTaskTests
         var approved = await f.GetAsync(task.Id);
 
         Assert.Equal(TileTaskStage.Done, done.Stage);
-        Assert.Equal((TileTaskStage.Submitted, true), (submitted.Stage, submitted.SubmittedAt is not null));
-        Assert.Equal((TileTaskStage.AwaitingCapture, true), (ready.Stage, ready.SubmissionApprovedAt is not null));
         Assert.Equal(TileTaskStage.InReview, inReview.Stage);
-        Assert.Equal((TileTaskStage.AwaitingCapture, "Out of focus"), (retake.Stage, retake.RetakeReason)); // take the photo again
+        Assert.Equal((TileTaskStage.Done, "Out of focus"), (retake.Stage, retake.RetakeReason));
         Assert.Equal((TileTaskStage.Approved, (string?)null), (approved.Stage, approved.RetakeReason));
-        Assert.Equal([TileTaskEventKind.Assigned, TileTaskEventKind.MarkedDone, TileTaskEventKind.Submitted, TileTaskEventKind.SubmissionApproved],
-            approved.History!.Select(e => e.Kind));
         var summary = await f.Tasks.SummaryAsync(f.Db.TileTasks, CancellationToken.None);
-        Assert.Equal(new TileTaskSummaryDto(0, 0, 0, 1, 0, 0, 0, 0), summary);
+        Assert.Equal(new TileTaskSummaryDto(0, 0, 0, 1, 0, 0), summary);
     }
 
     [Fact]
@@ -154,11 +120,12 @@ public sealed class TileTaskTests
         await using var f = await new Fixture().InitAsync();
         var task = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain"])).Created[0];
         await f.Tasks.MarkDoneAsync(f.Ada.Id, task.Id, CancellationToken.None);
+        await f.PhotoAsync(task.Id, f.Ada, UploadStatus.Rejected, "Wrong tile");
 
         var moved = (await f.Tasks.ReassignAsync([task.Id], f.Ben.Id, TileTaskService.Today.AddDays(2), "Ada did not come in", null, true, f.Admin.Id, CancellationToken.None)).Reassigned[0];
         var detail = await f.GetAsync(task.Id);
 
-        // Ben starts from "to make": Ada's done belongs to her assignment
+        // Ben starts from "to make": Ada's done and her rejected photo belong to her assignment
         Assert.Equal((TileTaskStage.Assigned, "ben", (DateTimeOffset?)null, (Guid?)null), (moved.Stage, moved.AssignedUsername, moved.DoneAt, moved.PhotoUploadId));
         Assert.Equal(TileTaskService.Today.AddDays(2), moved.DueOn);
         Assert.Equal([TileTaskEventKind.Assigned, TileTaskEventKind.MarkedDone, TileTaskEventKind.Reassigned], detail.History!.Select(e => e.Kind));
@@ -238,26 +205,16 @@ public sealed class TileTaskTests
     }
 
     [Fact]
-    public async Task A_photo_takes_its_task_once_the_tile_is_approved_or_is_refused_when_it_does_not_fit()
+    public async Task A_photo_takes_its_task_and_marks_it_done_or_is_refused_when_it_does_not_fit()
     {
         await using var f = await new Fixture().InitAsync();
         var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain", "stoneware"])).Created;
         Assert.Equal(["porcelain", "stoneware"], created.Select(t => t.ClayBody)); // in the order assigned
         var now = DateTimeOffset.UtcNow;
 
-        // Not before the tile is made, submitted and approved: by its id, or the old way (recipe and clay body).
-        var toMake = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ada.Id, created[0].Id, null, null, now, CancellationToken.None));
-        await f.Tasks.MarkDoneAsync(f.Ada.Id, created[1].Id, CancellationToken.None);
-        await f.Tasks.SubmitAsync(f.Ada.Id, [created[1].Id], CancellationToken.None);
-        f.Db.ChangeTracker.Clear();
-        var waiting = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ada.Id, null, f.Celadon, "stoneware", now, CancellationToken.None));
-        Assert.Equal(("task_not_submitted", "task_not_approved"), (toMake.Code, waiting.Code));
-        f.Db.ChangeTracker.Clear();
-        await f.Tasks.ApproveSubmissionsAsync([created[1].Id], f.Admin.Id, CancellationToken.None);
-        await f.ReadyForPhotoAsync(f.Ada, created[0].Id);
-
         var byId = await f.Tasks.ForUploadAsync(f.Ada.Id, created[0].Id, null, null, now, CancellationToken.None);
-        f.Db.ChangeTracker.Clear();
+        await f.Db.SaveChangesAsync(); f.Db.ChangeTracker.Clear();
+        var markedDone = await f.GetAsync(created[0].Id);
         var byMatch = await f.Tasks.ForUploadAsync(f.Ada.Id, null, f.Celadon, "stoneware", now, CancellationToken.None);
         f.Db.ChangeTracker.Clear();
         var noMatch = await f.Tasks.ForUploadAsync(f.Ada.Id, null, f.Shino, "stoneware", now, CancellationToken.None);
@@ -267,91 +224,16 @@ public sealed class TileTaskTests
         var inReview = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ada.Id, created[0].Id, null, null, now, CancellationToken.None));
 
         Assert.Equal((created[0].Id, f.Celadon.Id, "porcelain"), (byId!.Id, byId.Recipe.Id, byId.ClayBody));
+        Assert.Equal((TileTaskStage.Done, TileTaskEventKind.MarkedDone, "Photographed"), (markedDone.Stage, markedDone.History![^1].Kind, markedDone.History[^1].Note));
         Assert.Equal(created[1].Id, byMatch!.Id);
         Assert.Null(noMatch);
         Assert.Equal(("task_not_found", "task_clay_body_mismatch", "task_in_review"), (notHers.Code, wrongBody.Code, inReview.Code));
     }
-}
-
-public sealed class TileSubmissionTests
-{
-    private static async Task<(TileTaskTests_Fixture F, IReadOnlyList<TileTaskDto> Tasks)> SetUpAsync()
-    {
-        var f = await new TileTaskTests_Fixture().InitAsync();
-        var created = (await f.Tasks.AssignAsync(new AssignTileTasksRequest([f.Celadon.Id, f.Shino.Id], ["porcelain"], f.Ada.Id, null, null), f.Admin.Id, CancellationToken.None)).Created;
-        return (f, created);
-    }
 
     [Fact]
-    public async Task Made_tiles_are_submitted_as_a_set_and_leave_the_participants_hands()
+    public async Task The_participants_list_carries_each_recipe_as_mixed()
     {
-        var (f, t) = await SetUpAsync();
-        await using var _ = f;
-        Assert.Equal("nothing_to_submit", (await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.SubmitAsync(f.Ada.Id, null, CancellationToken.None))).Code);
-        await f.Tasks.MarkDoneAsync(f.Ada.Id, t[0].Id, CancellationToken.None);
-
-        // Listing a tile still to make skips it with why; the made one goes.
-        var sent = await f.Tasks.SubmitAsync(f.Ada.Id, [t[0].Id, t[1].Id, Guid.NewGuid()], CancellationToken.None);
-        Assert.Equal(t[0].Id, Assert.Single(sent.Submitted).Id);
-        Assert.Equal(sent.SubmissionId, sent.Submitted[0].SubmissionId);
-        Assert.Equal(["not_done", "not_found"], sent.Skipped.Select(x => x.Reason));
-        f.Db.ChangeTracker.Clear();
-
-        // Submitted: no undo, no move, and no longer overdue or open.
-        var undo = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.UndoDoneAsync(f.Ada.Id, t[0].Id, CancellationToken.None));
-        var move = await f.Tasks.ReassignAsync([t[0].Id, t[1].Id], f.Ben.Id, null, null, null, false, f.Admin.Id, CancellationToken.None);
-        Assert.Equal((409, "task_submitted"), (undo.Status, undo.Code));
-        Assert.Equal(t[1].Id, Assert.Single(move.Reassigned).Id);
-        Assert.Equal("submitted", Assert.Single(move.Skipped).Reason);
-        var summary = await f.Tasks.SummaryAsync(f.Db.TileTasks, CancellationToken.None);
-        Assert.Equal((1, 0, 1), (summary.Assigned, summary.Done, summary.Submitted));
-    }
-
-    [Fact]
-    public async Task An_admin_returns_a_submission_with_a_reason_the_participant_sees_until_they_submit_again()
-    {
-        var (f, t) = await SetUpAsync();
-        await using var _ = f;
-        foreach (var task in t) await f.Tasks.MarkDoneAsync(f.Ada.Id, task.Id, CancellationToken.None);
-        var set = await f.Tasks.SubmitAsync(f.Ada.Id, null, CancellationToken.None);
-        Assert.Equal(2, set.Submitted.Count);
-        f.Db.ChangeTracker.Clear();
-
-        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ReturnSubmissionsAsync([t[0].Id], " ", f.Admin.Id, CancellationToken.None))).Code);
-        var returned = await f.Tasks.ReturnSubmissionsAsync([t[0].Id], "Glaze too thin, dip again", f.Admin.Id, CancellationToken.None);
-        var approved = await f.Tasks.ApproveSubmissionsAsync([t[0].Id, t[1].Id], f.Admin.Id, CancellationToken.None);
-        f.Db.ChangeTracker.Clear();
-
-        var back = Assert.Single(returned.Updated);
-        Assert.Equal((TileTaskStage.Done, "Glaze too thin, dip again", (Guid?)null), (back.Stage, back.ReturnNote, back.SubmissionId));
-        Assert.Equal(t[1].Id, Assert.Single(approved.Updated).Id);                    // the other tile of the set
-        Assert.Equal("done", Assert.Single(approved.Skipped).Reason);                  // the returned one is not submitted any more
-        var history = (await f.GetAsync(t[0].Id)).History!;
-        Assert.Equal((TileTaskEventKind.SubmissionReturned, "Glaze too thin, dip again"), (history[^1].Kind, history[^1].Note));
-
-        var again = Assert.Single((await f.Tasks.SubmitAsync(f.Ada.Id, null, CancellationToken.None)).Submitted);
-        Assert.Equal((TileTaskStage.Submitted, (string?)null), (again.Stage, again.ReturnNote));
-        Assert.NotEqual(set.SubmissionId, again.SubmissionId);                          // a new set
-    }
-
-    [Fact]
-    public async Task An_approval_can_be_undone_until_the_photo_is_sent()
-    {
-        var (f, t) = await SetUpAsync();
-        await using var _ = f;
-        await f.ReadyForPhotoAsync(f.Ada, t[0].Id, t[1].Id);
-        await f.PhotoAsync(t[1].Id, f.Ada, UploadStatus.NeedsReview);
-
-        var result = await f.Tasks.ReturnSubmissionsAsync([t[0].Id, t[1].Id], "Wrong clay body", f.Admin.Id, CancellationToken.None);
-        Assert.Equal(TileTaskStage.Done, Assert.Single(result.Updated).Stage);
-        Assert.Equal("in_review", Assert.Single(result.Skipped).Reason);
-    }
-
-    [Fact]
-    public async Task The_participants_list_comes_in_working_order_with_each_recipe_as_mixed()
-    {
-        var (f, t) = await SetUpAsync();
-        await using var _ = f;
+        await using var f = await new Fixture().InitAsync();
         var baseGlaze = new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, ParticipantCode = "A01", BaseNumber = 1, Code = "A01-B1", Name = "Leach",
             FormulationJson = """[{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Kaolin","amount":70,"unit":"%"}]""" };
         f.Db.BaseGlazes.Add(baseGlaze);
@@ -360,9 +242,8 @@ public sealed class TileSubmissionTests
         celadon.AdditionsJson = """[{"rawName":"Ochre","amount":2,"unit":"%"}]""";
         celadon.RecipeJson = """{"full":[{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Kaolin","amount":70,"unit":"%"},{"rawName":"Ochre","amount":2,"unit":"%"}]}""";
         await f.Db.SaveChangesAsync();
-        await f.ReadyForPhotoAsync(f.Ada, t[0].Id);                       // Celadon: ready to photograph; Shino: still to make
-        var controller = new Glazion.Api.Controllers.MyTasksController(f.Db, f.Tasks,
-            new MatchCheckService(f.Db, null!, new ChemistryDataProvider(TestChemistry.Data())))
+        var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain"])).Created;
+        var controller = new Glazion.Api.Controllers.MyTasksController(f.Db, f.Tasks, new MatchCheckService(f.Db, null!, new ChemistryDataProvider(TestChemistry.Data())))
         {
             ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
             {
@@ -376,13 +257,12 @@ public sealed class TileSubmissionTests
 
         var list = (IReadOnlyList<TileTaskDto>)((Microsoft.AspNetCore.Mvc.ObjectResult)await controller.List(null, null, null, CancellationToken.None)).Value!;
 
-        Assert.Equal([(t[1].Id, TileTaskStage.Assigned), (t[0].Id, TileTaskStage.AwaitingCapture)], list.Select(x => (x.Id, x.Stage)));
-        var recipe = list[1].Recipe!;
+        var recipe = Assert.Single(list).Recipe!;
         Assert.Equal(("A01-B1", "Leach"), (recipe.BaseCode, recipe.BaseName));
         Assert.Equal(["Silica", "Kaolin"], recipe.Base.Select(m => m.Name));
         Assert.Equal(("Ochre", 2m), (Assert.Single(recipe.Additions).Name, recipe.Additions[0].Amount));
         Assert.Equal(3, recipe.Materials.Count);
-        Assert.NotNull((await controller.Get(t[1].Id, CancellationToken.None)).Recipe);
+        Assert.NotNull((await controller.Get(created[0].Id, CancellationToken.None)).Recipe);
     }
 }
 

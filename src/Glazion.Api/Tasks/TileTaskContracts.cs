@@ -6,12 +6,10 @@ namespace Glazion.Api.Tasks;
 // Shapes match @glazion/types (TileTask, TileTaskEvent, AssignTileTasks*, ReassignTileTasks*). docs/tile-tasks.md.
 
 /// <summary>
-/// stage: Assigned (to make), Done (made, not yet submitted; also after a submission was returned: returnNote says why),
-/// Submitted (sent for approval with its set), AwaitingCapture (approved: photograph it once fired; also after a photo was
-/// rejected: retakeReason says why), InReview (photo sent, waiting for an admin), Approved (photo in the library),
-/// Cancelled. overdue: dueOn has passed and the tile is still to make or not yet submitted. photo*: the latest photo sent
-/// for the current assignment. version: send it back to reject stale changes. recipe: on the participant's own tasks only,
-/// the recipe as they mix it.
+/// stage: Assigned (to make), Done (made, waiting for its photo; also after a photo was rejected), InReview (photo sent,
+/// waiting for an admin), Approved (photo in the library), Cancelled. overdue: dueOn has passed and no photo is in review or
+/// approved. photo*: the latest photo sent for the current assignment. version: send it back to reject stale changes.
+/// recipe: on the participant's own tasks only, the recipe as they mix it.
 /// </summary>
 public sealed record TileTaskDto(
     Guid Id, Guid RecipeId, string? RecipeCode, string RecipeName, string? BaseCode, string ClayBody,
@@ -19,9 +17,7 @@ public sealed record TileTaskDto(
     TileTaskStage Stage, bool Overdue, DateOnly? DueOn, string? Note,
     DateTimeOffset AssignedAt, DateTimeOffset? DoneAt, DateTimeOffset? CancelledAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     Guid? PhotoUploadId, UploadStatus? PhotoStatus, string? RetakeReason, Guid Version,
-    IReadOnlyList<TileTaskEventDto>? History = null,
-    DateTimeOffset? SubmittedAt = null, Guid? SubmissionId = null, DateTimeOffset? SubmissionApprovedAt = null, string? ReturnNote = null,
-    TaskRecipeDto? Recipe = null);
+    IReadOnlyList<TileTaskEventDto>? History = null, TaskRecipeDto? Recipe = null);
 
 /// <summary>
 /// A task's recipe as the participant mixes it: the base's rows, what this variation adds (the colorants, usually), and
@@ -34,21 +30,7 @@ public sealed record TileTaskEventDto(TileTaskEventKind Kind, DateTimeOffset At,
     Guid? FromUserId, string? FromUsername, Guid? ToUserId, string? ToUsername, string? Note);
 
 /// <summary>Counts for the admin's stage tabs. overdue overlaps assigned and done.</summary>
-public sealed record TileTaskSummaryDto(int Assigned, int Done, int InReview, int Approved, int Cancelled, int Overdue, int Submitted = 0, int AwaitingCapture = 0);
-
-/// <summary>taskIds: the made tiles to send (each must be Done); left out, every made tile not yet submitted.</summary>
-public sealed record SubmitTileTasksRequest(IReadOnlyCollection<Guid>? TaskIds);
-
-/// <summary>submissionId: the set the tiles were sent in. skipped: tasks not sent, with why (not_found, not_done, submitted, awaiting_capture, in_review, approved).</summary>
-public sealed record SubmitTileTasksResponse(Guid SubmissionId, IReadOnlyList<TileTaskDto> Submitted, IReadOnlyList<SkippedTaskDto> Skipped);
-
-public sealed record ApproveTileTasksRequest(IReadOnlyCollection<Guid>? TaskIds);
-
-/// <summary>reason is required: the participant sees it beside each returned tile.</summary>
-public sealed record ReturnTileTasksRequest(IReadOnlyCollection<Guid>? TaskIds, string? Reason);
-
-/// <summary>updated: the tasks changed. skipped: those that were not, with why (a stage: not_done, done, submitted, awaiting_capture, in_review, approved, cancelled; or not_found).</summary>
-public sealed record TileTaskBatchResponse(IReadOnlyList<TileTaskDto> Updated, IReadOnlyList<SkippedTaskDto> Skipped);
+public sealed record TileTaskSummaryDto(int Assigned, int Done, int InReview, int Approved, int Cancelled, int Overdue);
 
 /// <summary>One task per recipe and clay body. clayBodies: porcelain, stoneware, red_body (all three when omitted).</summary>
 public sealed record AssignTileTasksRequest(IReadOnlyCollection<Guid>? RecipeIds, IReadOnlyCollection<string>? ClayBodies, Guid AssignedUserId, DateOnly? DueOn, string? Note);
