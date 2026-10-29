@@ -174,16 +174,22 @@ public sealed class CodeRecipe
 public sealed class Upload
 {
     public Guid Id { get; set; }
+    /// <summary>Who took the photo: the tile's maker, or anyone who photographed a tile marked done by its code.</summary>
     public Guid OwnerUserId { get; set; }
     public AppUser OwnerUser { get; set; } = null!;
-    public Guid CaptureCodeId { get; set; }
-    public CaptureCode CaptureCode { get; set; } = null!;
+    /// <summary>The capture code it was sent under; null for a photo of a tile task taken by its code (meeting 2026-10-29).</summary>
+    public Guid? CaptureCodeId { get; set; }
+    public CaptureCode? CaptureCode { get; set; }
     /// <summary>Recipe the user declared at capture (by lab code). Resolved and ownership-checked by the API; the image is linked to it on completion.</summary>
     public Guid? RecipeId { get; set; }
     public Recipe? Recipe { get; set; }
     /// <summary>Clay body the tile was made from, as declared at capture (Ingestion:AllowedClayBodies); copied onto the image.</summary>
     public string? ClayBody { get; set; }
     public string ObjectKey { get; set; } = string.Empty;
+    /// <summary>The back of the tile, with its code written on it: proof of which tile it is. Kept with the photo, never indexed.</summary>
+    public string? BackObjectKey { get; set; }
+    public string? BackContentType { get; set; }
+    public long? BackDeclaredSizeBytes { get; set; }
     public string OriginalFileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = string.Empty;
     public long DeclaredSizeBytes { get; set; }
@@ -310,6 +316,9 @@ public sealed class ImageAsset
     public Guid? OwnerUserId { get; set; }
     public string TileVariantKey { get; set; } = "white";
     public string OriginalKey { get; set; } = string.Empty;
+    /// <summary>The back of the tile (its code), from the upload. Shown beside the photo; search and the index use the front only.</summary>
+    public string? BackKey { get; set; }
+    public string? BackContentType { get; set; }
     public string? DisplayKey { get; set; }
     public string? ThumbnailKey { get; set; }
     /// <summary>Pixel-level quality measurements (sharpness, exposure, upright size) from the derivative pass; null until it runs.</summary>

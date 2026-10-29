@@ -44,7 +44,7 @@ public sealed record SearchCheckResult(int? Rank, string Shown, double Score, st
 /// <summary>Where a tile came from (file, import batch or participant) and the recipe and chemistry it carries.</summary>
 public sealed record ImageTrace(Guid ImageId, Uri? DisplayUrl, Uri? ThumbnailUrl, ImageSourceType Source, string? FileName, string? RecordId, string? BatchName,
     MatchCheckPerson? Owner, string? ClayBody, decimal? ConeMin, decimal? ConeMax, string? Atmosphere, ApprovalStatus ApprovalStatus,
-    IReadOnlyList<TracedRecipe> Recipes, TracedChemistry? Chemistry, IReadOnlyList<Colourant>? Colourants);
+    IReadOnlyList<TracedRecipe> Recipes, TracedChemistry? Chemistry, IReadOnlyList<Colourant>? Colourants, Uri? BackUrl = null, string? MadeByUsername = null);
 
 /// <summary>Materials: the whole recipe as mixed. Additions: what a variation adds to its base (empty for other recipes).</summary>
 public sealed record TracedRecipe(Guid Id, string? Code, string Name, bool Verified, string Relationship, string? BaseCode, string? BaseName,
@@ -141,7 +141,7 @@ public sealed class MatchCheckService(GlazionDbContext db, IR2ObjectStorage stor
         if (imageIds.Count == 0) return new Dictionary<Guid, ImageTrace>();
         var assets = await db.ImageAssets.AsNoTracking()
             .Include(x => x.ImportRecord).ThenInclude(x => x!.Batch)
-            .Include(x => x.Upload)
+            .Include(x => x.Upload).ThenInclude(x => x!.TileTask).ThenInclude(x => x!.AssignedUser)
             .Include(x => x.CalculationResult)
             .Include(x => x.Recipes).ThenInclude(x => x.Recipe).ThenInclude(x => x!.BaseGlaze)
             .AsSplitQuery()
@@ -174,18 +174,19 @@ public sealed class MatchCheckService(GlazionDbContext db, IR2ObjectStorage stor
                     RecipeMaterials(x.Recipe, data), Rows(x.Recipe.AdditionsJson, null, data)))
                 .ToList();
             var code = recipes.Select(x => x.Code).FirstOrDefault(x => x is not null) ?? asset.Id.ToString("D");
-            Uri? display = null, thumbnail = null;
+            Uri? display = null, thumbnail = null, back = null;
             if (asset.QualityStatus != QualityStatus.Failed)
             {
                 var ext = ObjectKeyPolicy.ExtensionFor(asset.DeclaredContentType);
                 display = await storage.CreateGetUrlAsync(asset.DisplayKey ?? asset.OriginalKey, $"{code}.{(asset.DisplayKey is null ? ext : "webp")}", cancellationToken);
                 thumbnail = await storage.CreateGetUrlAsync(asset.ThumbnailKey ?? asset.OriginalKey, $"{code}-thumb.{(asset.ThumbnailKey is null ? ext : "webp")}", cancellationToken);
+                back = await TilePhotoUrls.BackAsync(storage, asset, code, cancellationToken);
             }
             result[asset.Id] = new ImageTrace(asset.Id, display, thumbnail, asset.SourceType,
                 asset.ImportRecord?.FileName ?? asset.Upload?.OriginalFileName, asset.ImportRecord?.ExternalRecordId, asset.ImportRecord?.Batch?.Name,
                 asset.OwnerUserId is { } owner ? people.GetValueOrDefault(owner) : null,
                 asset.ClayBody, asset.ConeMin, asset.ConeMax, asset.Atmosphere, asset.ApprovalStatus, recipes, traced,
-                data is null ? null : Colourants.ForAsset(asset, data, chemistry.Curation));
+                data is null ? null : Colourants.ForAsset(asset, data, chemistry.Curation), back, asset.Upload?.TileTask?.AssignedUser?.Username);
         }
         return result;
     }

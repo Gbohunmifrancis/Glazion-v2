@@ -218,7 +218,7 @@ public sealed class TileTaskTests
         var byMatch = await f.Tasks.ForUploadAsync(f.Ada.Id, null, f.Celadon, "stoneware", now, CancellationToken.None);
         f.Db.ChangeTracker.Clear();
         var noMatch = await f.Tasks.ForUploadAsync(f.Ada.Id, null, f.Shino, "stoneware", now, CancellationToken.None);
-        var notHers = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ben.Id, created[0].Id, null, null, now, CancellationToken.None));
+        var notDone = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ben.Id, created[1].Id, null, null, now, CancellationToken.None));
         var wrongBody = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ada.Id, created[0].Id, null, "red_body", now, CancellationToken.None));
         await f.PhotoAsync(created[0].Id, f.Ada, UploadStatus.NeedsReview);
         var inReview = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ada.Id, created[0].Id, null, null, now, CancellationToken.None));
@@ -227,7 +227,7 @@ public sealed class TileTaskTests
         Assert.Equal((TileTaskStage.Done, TileTaskEventKind.MarkedDone, "Photographed"), (markedDone.Stage, markedDone.History![^1].Kind, markedDone.History[^1].Note));
         Assert.Equal(created[1].Id, byMatch!.Id);
         Assert.Null(noMatch);
-        Assert.Equal(("task_not_found", "task_clay_body_mismatch", "task_in_review"), (notHers.Code, wrongBody.Code, inReview.Code));
+        Assert.Equal(("task_not_done", "task_clay_body_mismatch", "task_in_review"), (notDone.Code, wrongBody.Code, inReview.Code));
     }
 
     [Fact]
@@ -263,6 +263,93 @@ public sealed class TileTaskTests
         Assert.Equal(("Ochre", 2m), (Assert.Single(recipe.Additions).Name, recipe.Additions[0].Amount));
         Assert.Equal(3, recipe.Materials.Count);
         Assert.NotNull((await controller.Get(created[0].Id, CancellationToken.None)).Recipe);
+    }
+
+    [Fact]
+    public async Task Anyone_photographs_a_tile_once_it_is_marked_done_and_the_code_lookup_says_which_are_ready()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain", "stoneware"])).Created;
+        var now = DateTimeOffset.UtcNow;
+        async Task<IReadOnlyList<CaptureTileDto>> Tiles(AppUser who) { f.Db.ChangeTracker.Clear(); return await f.Tasks.TilesForCaptureAsync(who.Id, f.Celadon.Id, CancellationToken.None); }
+
+        var notYet = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Ben.Id, created[0].Id, null, null, now, CancellationToken.None));
+        await f.Tasks.MarkDoneAsync(f.Ada.Id, created[0].Id, CancellationToken.None);
+        var forBen = await Tiles(f.Ben);
+        var forAda = await Tiles(f.Ada);
+        var byBen = await f.Tasks.ForUploadAsync(f.Ben.Id, created[0].Id, null, null, now, CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        var byAdmin = await f.Tasks.ForUploadAsync(f.Admin.Id, created[0].Id, null, null, now, CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        var photo = await f.PhotoAsync(created[0].Id, f.Ben, UploadStatus.NeedsReview);
+        var inReview = await Tiles(f.Ben);
+        var twice = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ForUploadAsync(f.Admin.Id, created[0].Id, null, null, now, CancellationToken.None));
+        photo.Status = UploadStatus.Rejected; photo.ReviewNote = "The code on the back is unreadable";
+        f.Db.Uploads.Update(photo); await f.Db.SaveChangesAsync();
+        var rejected = await Tiles(f.Ben);
+
+        Assert.Equal("task_not_done", notYet.Code);
+        Assert.Equal([("porcelain", "ready", "ada", false), ("stoneware", "not_done", "ada", false)], forBen.Select(t => (t.ClayBody, t.Status, t.MadeByUsername, t.Mine)));
+        Assert.Equal(["ready", "ready"], forAda.Select(t => t.Status)); // her own tile to make she may photograph any time
+        Assert.Equal((created[0].Id, created[0].Id), (byBen!.Id, byAdmin!.Id));
+        Assert.Equal(("in_review", "task_in_review"), (inReview[0].Status, twice.Code));
+        Assert.Equal(("ready", "The code on the back is unreadable"), (rejected[0].Status, rejected[0].RetakeReason));
+    }
+
+    private sealed class MemoryStorage : IR2ObjectStorage
+    {
+        public Dictionary<string, long> Objects { get; } = new();
+        public Task<PresignedUpload> CreatePutUrlAsync(string k, string t, IReadOnlyDictionary<string, string>? m, CancellationToken ct) =>
+            Task.FromResult(new PresignedUpload($"https://put.example/{k}", k, DateTimeOffset.UtcNow.AddMinutes(10), new Dictionary<string, string> { ["Content-Type"] = t }));
+        public Task<Uri> CreateGetUrlAsync(string k, CancellationToken ct) => CreateGetUrlAsync(k, null, ct);
+        public Task<Uri> CreateGetUrlAsync(string k, string? n, CancellationToken ct) => Task.FromResult(new Uri($"https://signed.example/{k}"));
+        public Task<StoredObject?> HeadAsync(string k, CancellationToken ct) => Task.FromResult(Objects.TryGetValue(k, out var size) ? new StoredObject(size, "etag", null) : null);
+        public Task<Stream> OpenReadAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task CopyAsync(string s, string d, CancellationToken ct) => Task.CompletedTask;
+        public Task DeleteAsync(string k, CancellationToken ct) => Task.CompletedTask;
+        public Task PutAsync(string k, byte[] c, string t, CancellationToken ct) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task A_photo_of_a_done_tile_needs_no_capture_code_and_carries_the_back_of_the_tile()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var task = Assert.Single((await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain"])).Created);
+        await f.Tasks.MarkDoneAsync(f.Ada.Id, task.Id, CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        var storage = new MemoryStorage();
+        var controller = new Glazion.Api.Controllers.UploadsController(f.Db, storage, new ImageIngestionService(f.Db), new LabCodeService(f.Db), f.Tasks,
+            Options.Create(new UploadOptions()), Options.Create(new IngestionOptions()), NullLogger<Glazion.Api.Controllers.UploadsController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, f.Ben.Id.ToString())], "test"))
+                }
+            }
+        };
+        static T Value<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+
+        var noCode = await Assert.ThrowsAsync<ApiProblemException>(() => controller.Create(new CreateUploadRequest(null, "tile.jpg", "image/jpeg", 1000, null, null, null), CancellationToken.None));
+        var upload = Value(await controller.Create(new CreateUploadRequest(null, "tile.jpg", "image/jpeg", 1000, null, null, null, null, task.Id, new UploadBackInput("back.jpg", "image/jpeg", 400)), CancellationToken.None));
+        var presign = Value(await controller.Presign(upload.Id, CancellationToken.None));
+        storage.Objects[presign.ObjectKey] = 1000;
+        var noBack = await Assert.ThrowsAsync<ApiProblemException>(() => controller.Complete(upload.Id, null, CancellationToken.None));
+        storage.Objects[presign.Back!.ObjectKey] = 400;
+        var done = Value(await controller.Complete(upload.Id, null, CancellationToken.None));
+        f.Db.ChangeTracker.Clear();
+        var stored = await f.Db.Uploads.Include(u => u.ImageAsset).SingleAsync(u => u.Id == upload.Id);
+
+        Assert.Equal("capture_code_not_active", noCode.Code);
+        Assert.Equal((task.Id, f.Celadon.Id, "porcelain"), (upload.TaskId, upload.RecipeId, upload.ClayBody));
+        Assert.EndsWith($"{upload.Id:D}/back.jpg", presign.Back.ObjectKey);
+        Assert.Equal("back_not_found", noBack.Code);
+        Assert.Equal((UploadStatus.Uploaded, (Guid?)null, f.Ben.Id), (done.Status, stored.CaptureCodeId, stored.OwnerUserId));
+        Assert.Equal(presign.Back.ObjectKey, stored.ImageAsset!.BackKey);
+        Assert.Equal(new Uri($"https://signed.example/{presign.Back.ObjectKey}"), done.BackUrl);
+        Assert.Equal(TileTaskStage.InReview, (await f.GetAsync(task.Id)).Stage);
     }
 }
 

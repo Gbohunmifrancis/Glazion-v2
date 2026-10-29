@@ -450,6 +450,14 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<string>("BackContentType")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("BackKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<Guid?>("CalculationResultId")
                         .HasColumnType("uuid");
 
@@ -1396,7 +1404,18 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<long?>("ActualSizeBytes")
                         .HasColumnType("bigint");
 
-                    b.Property<Guid>("CaptureCodeId")
+                    b.Property<string>("BackContentType")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<long?>("BackDeclaredSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("BackObjectKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("CaptureCodeId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("ClayBody")
@@ -1777,8 +1796,7 @@ namespace Glazion.Api.Data.Migrations
                     b.HasOne("Glazion.Api.Domain.CaptureCode", "CaptureCode")
                         .WithMany("Uploads")
                         .HasForeignKey("CaptureCodeId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Glazion.Api.Domain.AppUser", "OwnerUser")
                         .WithMany("Uploads")

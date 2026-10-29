@@ -37,14 +37,40 @@ its task back to `Done` without anything else to update.
 ## Photos
 
 `POST /api/v2/uploads` takes an optional `taskId`. The photo then gets the task's recipe and clay body (they may be left
-out), and the task is marked done if it was not. Refused: a task that is not the caller's or was cancelled (400
-`task_not_found`), a recipe or clay body that differs from the task's (400 `task_recipe_mismatch`,
-`task_clay_body_mismatch`), or one whose photo is in review or approved (409 `task_in_review`, `task_approved`).
+out). Refused: a task that was cancelled or does not exist (400 `task_not_found`), a recipe or clay body that differs
+from the task's (400 `task_recipe_mismatch`, `task_clay_body_mismatch`), or one whose photo is in review or approved
+(409 `task_in_review`, `task_approved`).
+
+Who may photograph a task's tile:
+
+- Its maker (the participant it is assigned to), any time. A photo of a tile not yet marked done marks it done.
+- Anyone else, participant or admin, once its maker has marked it done (409 `task_not_done` before that). This is
+  capture by code: snap the tile, type the code written on it, pick which of its tiles (clay body) it is.
+
+A photo sent with `taskId` needs no capture code (`captureCodeId` may be left out). The photo still goes through the
+usual review: it reaches the dataset and the library only once an admin approves it. The upload records who took it
+(`owner`); the task says who made it (`madeByUsername` in the admin review queue and the image trace).
 
 A photo sent without `taskId`, for a recipe and clay body the caller has an open task for, is linked to that task. So
 photos taken the old way (picking the recipe) still move the task along. A live task also lets its participant
-photograph the recipe, as a capture-code assignment does. Uploading still needs an active capture code;
+photograph the recipe, as a capture-code assignment does. Uploading without a task needs an active capture code;
 `participantCanUpload` in assign and reassign responses is false when the participant has none.
+
+### The back of the tile
+
+An upload may carry the back of the tile, with its code written on it: `back: { fileName?, contentType, sizeBytes }` on
+create. Presign then returns `back: { method, url, objectKey, expiresAt, headers }`, a second PUT next to the front
+(`.../uploads/{id}/back.jpg`), and complete checks it arrived (409 `back_not_found`, 400 `size_mismatch`). The back is
+kept with the photo and shown beside it (`backUrl` on the upload, the admin review queue, the recipe library's photos
+and the image trace). Only the front is checked for quality, made into derivatives and indexed for search.
+
+### Looking up a code
+
+`GET /api/v2/capture/tiles/{code}` (any active account) → `{ recipeId, code, name, baseCode, baseName, cone, atmosphere,
+tiles }`, 404 `recipe_code_not_found` for an unknown code. `tiles` has one entry per live task of the recipe:
+`{ taskId, clayBody, stage, status, madeByUsername, mine, doneAt, retakeReason }`. `status` is `ready` (marked done, or
+the caller's own tile to make: photograph it now), `not_done`, `in_review` or `approved`. Send the photo with the
+chosen tile's `taskId`.
 
 ## Endpoints
 

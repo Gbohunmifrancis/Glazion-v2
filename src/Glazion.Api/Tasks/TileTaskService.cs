@@ -298,18 +298,21 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
     }
 
     /// <summary>
-    /// The task a new photo belongs to. With an id: it must be the caller's, live, and not already in review or approved;
-    /// its recipe and clay body are the photo's. Without one: the caller's open task for the same recipe and clay body,
-    /// if there is one, so photos taken the old way (picking the recipe) still count. Marks the task done if it was not.
+    /// The task a new photo belongs to. With an id: it must be live and not already in review or approved; its recipe
+    /// and clay body are the photo's. Its maker may photograph it any time (that marks it done); anyone else, participant
+    /// or admin, once it is marked done (capture by code). Without an id: the caller's open task for the same recipe and
+    /// clay body, if there is one, so photos taken the old way (picking the recipe) still count.
     /// </summary>
     public async Task<TileTask?> ForUploadAsync(Guid userId, Guid? taskId, Recipe? recipe, string? clayBody, DateTimeOffset now, CancellationToken cancellationToken)
     {
         Row? row;
         if (taskId is { } id)
         {
-            row = await Rows(db.TileTasks.Where(t => t.Id == id && t.AssignedUserId == userId && t.CancelledAt == null)).SingleOrDefaultAsync(cancellationToken)
-                ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "This task is not assigned to you, or it was cancelled.");
+            row = await Rows(db.TileTasks.Where(t => t.Id == id && t.CancelledAt == null)).SingleOrDefaultAsync(cancellationToken)
+                ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "This tile task does not exist, or it was cancelled.");
             if (WhyLocked(row) is { } why) throw Refusal(why, null);
+            if (row.Task.AssignedUserId != userId && StageOf(row.Task, row.Photo) != TileTaskStage.Done)
+                throw ApiProblems.Conflict("task_not_done", "This tile isn't marked done yet. It can be photographed once its maker marks it done.");
             // The photo is of the task's recipe, loaded here so the upload links to it.
             row.Task.Recipe = await db.Recipes.Include(r => r.BaseGlaze).SingleAsync(r => r.Id == row.Task.RecipeId, cancellationToken);
             if (recipe is not null && recipe.Id != row.Task.RecipeId)
@@ -328,9 +331,32 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         {
             row.Task.DoneAt = now;
             db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.MarkedDone, userId, now, note: "Photographed"));
-            Touch(row.Task, now);
         }
+        // Touched on every photo, so two people photographing the same tile at once can't both send one.
+        Touch(row.Task, now);
         return row.Task;
+    }
+
+    /// <summary>
+    /// The tiles made of one recipe, for capture by code: each live task with its clay body, maker and whether the
+    /// caller can photograph it now (marked done, or theirs to make). A rejected photo makes it ready again.
+    /// </summary>
+    public async Task<IReadOnlyList<CaptureTileDto>> TilesForCaptureAsync(Guid userId, Guid recipeId, CancellationToken cancellationToken)
+    {
+        var rows = await Rows(db.TileTasks.Where(t => t.RecipeId == recipeId && t.CancelledAt == null))
+            .OrderBy(r => r.Task.ClayBody).ThenBy(r => r.Task.AssignedAt).ToListAsync(cancellationToken);
+        return (await MapAsync(rows, false, cancellationToken)).Select(t =>
+        {
+            var mine = t.AssignedUserId == userId;
+            var status = t.Stage switch
+            {
+                TileTaskStage.Done => "ready",
+                TileTaskStage.Assigned => mine ? "ready" : "not_done",
+                TileTaskStage.InReview => "in_review",
+                _ => "approved"
+            };
+            return new CaptureTileDto(t.Id, t.ClayBody, t.Stage, status, t.AssignedUsername, mine, t.DoneAt, t.RetakeReason);
+        }).ToList();
     }
 
     /// <summary>A live task for this recipe with the caller lets them photograph it, as a capture-code assignment does.</summary>

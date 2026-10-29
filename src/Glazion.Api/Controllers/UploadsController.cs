@@ -45,9 +45,22 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         if (!ingestionOptions.Value.TryNormalizeClayBody(request.ClayBody, out var clayBody))
             throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
 
+        // The back of the tile, with its code on it: its own file, checked like the front.
+        string? backType = null;
+        if (request.Back is { } back)
+        {
+            backType = UploadContentTypes.Resolve(back.ContentType, back.FileName);
+            if (backType is null || !options.AllowedContentTypes.Contains(backType, StringComparer.OrdinalIgnoreCase))
+                throw new ApiProblemException(400, "unsupported_content_type", "Unsupported photo type", "Send the back of the tile as a JPEG, PNG or WebP photo.");
+            ContractValidation.ValidateUpload($"back{UploadContentTypes.Extension(backType)}", backType, back.SizeBytes, options);
+        }
+
         var userId = User.GetUserId();
-        var code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)
-            ?? throw new ApiProblemException(400, "capture_code_not_active", "Capture code not active", "This capture code is not active or is not assigned to you.");
+        // A capture code is needed unless the photo is of a tile task: anyone may photograph a tile marked done by its code.
+        CaptureCode? code = null;
+        if (request.CaptureCodeId is not null || request.TaskId is null)
+            code = await db.CaptureCodes.AsNoTracking().Where(x => x.Id == request.CaptureCodeId && x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow).SingleOrDefaultAsync(cancellationToken)
+                ?? throw new ApiProblemException(400, "capture_code_not_active", "Capture code not active", "This capture code is not active or is not assigned to you.");
 
         // The recipe on the tile, by id or by lab code. It must be assigned to this capture code or be the caller's own variation.
         Recipe? recipe = null;
@@ -66,7 +79,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         if (clayBody is null && ingestionOptions.Value.RequireClayBodyAtCapture)
             throw ApiProblems.Validation("clayBody", $"Choose the clay body the tile is made from: {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
         if (recipe is not null && task is null && recipe.OwnerUserId != userId
-            && !await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code.Id && x.RecipeId == recipe.Id, cancellationToken)
+            && !await db.CodeRecipes.AnyAsync(x => x.CaptureCodeId == code!.Id && x.RecipeId == recipe.Id, cancellationToken)
             && !await tasks.HasLiveTaskAsync(userId, recipe.Id, cancellationToken))
             throw new ApiProblemException(400, "recipe_not_permitted", "Recipe not permitted", $"{recipe.Code ?? recipe.Name} is not yours, not assigned to this capture code and not one of your tasks.");
 
@@ -75,7 +88,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         {
             Id = uploadId,
             OwnerUserId = userId,
-            CaptureCodeId = code.Id,
+            CaptureCodeId = code?.Id,
             RecipeId = recipe?.Id,
             Recipe = recipe,
             ClayBody = clayBody,
@@ -84,6 +97,9 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             OriginalFileName = fileName,
             ContentType = contentType,
             DeclaredSizeBytes = request.SizeBytes,
+            BackObjectKey = backType is null ? null : ObjectKeyPolicy.UploadBack(uploadId, backType),
+            BackContentType = backType,
+            BackDeclaredSizeBytes = request.Back?.SizeBytes,
             DeclaredSha256 = string.IsNullOrWhiteSpace(request.Sha256) ? null : request.Sha256.Trim().ToLowerInvariant(),
             Status = UploadStatus.AwaitingUpload
         };
@@ -104,7 +120,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         return Ok(await BuildAsync(upload, cancellationToken));
     }
 
-    /// <summary>A fresh signed PUT for the upload's one key. Ask again on every attempt; links expire.</summary>
+    /// <summary>Fresh signed PUTs for the upload's key (and the back's, when it has one). Ask again on every attempt; links expire.</summary>
     [HttpPost("{uploadId:guid}/presign")]
     public async Task<ActionResult<PresignResponse>> Presign(Guid uploadId, CancellationToken cancellationToken)
     {
@@ -112,7 +128,13 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         if (upload.Status != UploadStatus.AwaitingUpload) throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and cannot be sent again.");
         var metadata = new Dictionary<string, string> { ["upload-id"] = upload.Id.ToString("D"), ["schema-version"] = ObjectKeyPolicy.SchemaVersion };
         var signed = await storage.CreatePutUrlAsync(upload.ObjectKey, upload.ContentType, metadata, cancellationToken);
-        return Ok(new PresignResponse(upload.Id, "PUT", signed.Url, signed.ObjectKey, signed.ExpiresAt, signed.Headers));
+        PresignedPart? back = null;
+        if (upload.BackObjectKey is { } backKey)
+        {
+            var b = await storage.CreatePutUrlAsync(backKey, upload.BackContentType!, new Dictionary<string, string>(metadata) { ["side"] = "back" }, cancellationToken);
+            back = new PresignedPart("PUT", b.Url, b.ObjectKey, b.ExpiresAt, b.Headers);
+        }
+        return Ok(new PresignResponse(upload.Id, "PUT", signed.Url, signed.ObjectKey, signed.ExpiresAt, signed.Headers, back));
     }
 
     /// <summary>Verifies the stored object and queues validation. Safe to repeat: a completed upload returns its current state.</summary>
@@ -131,6 +153,12 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             throw new ApiProblemException(400, "content_type_mismatch", "Type mismatch", "The stored photo's content type does not match the declared type.");
         if (!string.IsNullOrWhiteSpace(upload.DeclaredSha256) && !string.IsNullOrWhiteSpace(request?.Sha256) && !string.Equals(upload.DeclaredSha256, request.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
             throw new ApiProblemException(400, "checksum_mismatch", "Checksum mismatch", "The checksum does not match the one declared when the upload was created.");
+        if (upload.BackObjectKey is { } backKey)
+        {
+            var back = await storage.HeadAsync(backKey, cancellationToken)
+                ?? throw new ApiProblemException(409, "back_not_found", "Back photo not received", "The photo of the back of the tile has not reached storage yet. Send it, then complete the upload.");
+            if (back.Size != upload.BackDeclaredSizeBytes) throw new ApiProblemException(400, "size_mismatch", "Size mismatch", "The stored photo of the back is not the size that was declared.");
+        }
 
         upload.Status = UploadStatus.Uploaded;
         upload.ActualSizeBytes = stored.Size;
@@ -173,12 +201,13 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
     {
         var visible = UploadContentTypes.HasObject(upload.Status);
         return ToDto(upload, visible ? await storage.CreateGetUrlAsync(upload.ObjectKey, cancellationToken) : null,
-            visible ? await UploadContentTypes.ThumbnailUrlAsync(upload, storage, cancellationToken) : null);
+            visible ? await UploadContentTypes.ThumbnailUrlAsync(upload, storage, cancellationToken) : null,
+            visible ? await UploadContentTypes.BackUrlAsync(upload, storage, cancellationToken) : null);
     }
 
-    public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
+    public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null, Uri? backUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
-        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId);
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId, backUrl);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {
@@ -209,6 +238,10 @@ public static class UploadContentTypes
     /// <summary>The 400 px WebP derivative when it exists, so lists need not load full-size originals.</summary>
     public static async Task<Uri?> ThumbnailUrlAsync(Upload upload, IR2ObjectStorage storage, CancellationToken cancellationToken) =>
         upload.ImageAsset?.ThumbnailKey is { } key ? await storage.CreateGetUrlAsync(key, cancellationToken) : null;
+
+    /// <summary>The back of the tile, when one was sent with the photo.</summary>
+    public static async Task<Uri?> BackUrlAsync(Upload upload, IR2ObjectStorage storage, CancellationToken cancellationToken) =>
+        upload.BackObjectKey is { } key ? await storage.CreateGetUrlAsync(key, cancellationToken) : null;
 
     public static string Extension(string contentType) => contentType switch { "image/png" => ".png", "image/webp" => ".webp", _ => ".jpg" };
 

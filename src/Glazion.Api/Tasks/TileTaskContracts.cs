@@ -27,6 +27,21 @@ public sealed record TileTaskDto(
 public sealed record TaskRecipeDto(string? Description, string? BaseCode, string? BaseName, IReadOnlyList<MatchCheckMaterial> Base,
     IReadOnlyList<MatchCheckMaterial> Additions, IReadOnlyList<MatchCheckMaterial> Materials, string? Cone = null, string? Atmosphere = null);
 
+/// <summary>
+/// The tiles of one recipe, for capture by code (GET /api/v2/capture/tiles/{code}). The recipe as written on the tile,
+/// how it is fired, and one entry per tile (clay body) someone has been given.
+/// </summary>
+public sealed record CaptureLookupDto(Guid RecipeId, string? Code, string Name, string? BaseCode, string? BaseName, string? Cone, string? Atmosphere,
+    IReadOnlyList<CaptureTileDto> Tiles);
+
+/// <summary>
+/// status: ready (marked done, or yours to make: photograph it now), not_done (its maker hasn't marked it done yet),
+/// in_review (a photo is waiting for an admin), approved (its photo is in the library). retakeReason: why the last
+/// photo was turned down, when it was.
+/// </summary>
+public sealed record CaptureTileDto(Guid TaskId, string ClayBody, TileTaskStage Stage, string Status, string MadeByUsername, bool Mine,
+    DateTimeOffset? DoneAt, string? RetakeReason);
+
 public sealed record TileTaskEventDto(TileTaskEventKind Kind, DateTimeOffset At, Guid ActorUserId, string? ActorUsername,
     Guid? FromUserId, string? FromUsername, Guid? ToUserId, string? ToUsername, string? Note);
 
