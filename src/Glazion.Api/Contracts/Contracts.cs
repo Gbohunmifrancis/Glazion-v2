@@ -149,7 +149,18 @@ public sealed record AssignVariationsRequest(Guid AssignedUserId, IReadOnlyColle
 public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned);
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
-    string? PromotedFromRecipeCode = null);
+    string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null);
+
+/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once tiles of it are made).</summary>
+public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote);
+
+/// <summary>
+/// variationsRebuilt: variations whose full recipe was rebuilt from the new formulation. recalculated: those whose stored
+/// UMF was recalculated; recalculationFailed: those that could not be (a material not in the list, say), with why.
+/// </summary>
+public sealed record UpdateBaseGlazeResponse(BaseGlazeResponse Base, int VariationsRebuilt, int Recalculated, IReadOnlyList<RecalculationFailure> RecalculationFailed);
+
+public sealed record RecalculationFailure(string? RecipeCode, string Code, string Message);
 
 // ---- Materials administration (overrides layered over materials.json) ----
 /// <summary>oxideAnalysis maps oxide symbols (SiO2, Al2O3, K2O...) to weight % of the raw material.</summary>

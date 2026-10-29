@@ -23,7 +23,7 @@ A04-B1   Participant 04's own Base 1         (B numbers are per participant, so 
 | Rule | Enforcement |
 |------|-------------|
 | Never reuse a recipe number | Numbers are `max(existing) + 1` under a unique index on `(BaseGlazeId, RecipeNumber)`. Recipes are never deleted (only `IsActive = false` or an `OutcomeNote`), so the maximum never goes down. A race on the same number fails the unique index and retries with the next. |
-| Never change an existing base formulation | `BaseGlazes` has no update endpoint for its formulation. A modified base is registered as a new base with `derivedFromBaseCode` and a required `changeNote` ("Original base + 2% rutile"). |
+| Never change a base formulation once tiles of it exist | `PATCH /admin/base-glazes/{code}` corrects a base's formulation only while none of its variations has been made (no live task marked done, no photo sent, no image linked): every variation's `full` rows are then rebuilt from the new base plus its own additions, and a stored UMF is recalculated. After that it answers `409 base_in_use` naming the variations made, and a modified base is registered as a new base with `derivedFromBaseCode` and a required `changeNote` ("Original base + 2% rutile"), so existing photos keep the recipe they were made with. Name, description and change note can always be corrected (meeting 2026-10-28). `GET /admin/base-glazes/{code}` says which applies in `formulationEditable`. |
 | Three-digit recipe numbers | `LabCode.Recipe()` formats `000`; parsing requires exactly three digits. |
 | Maintain a base-glaze register | `GET /api/v2/admin/base-glazes?participantCode=A03` (and `GET /api/v2/me/base-glazes`) lists every base with its formulation, parent, change note, and variation count. |
 | Record the complete recipe separately | `Recipes.RecipeJson` stores `{ baseCode, baseFormulation, additions, full }`; `AdditionsJson` keeps the delta alone. |
@@ -43,7 +43,8 @@ PATCH /api/v2/admin/users/{userId}               { participantCode?, displayName
 POST  /api/v2/admin/users/{userId}/password      { password }   sets a forgotten password; signs the user out everywhere
 POST  /api/v2/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote? }
 GET   /api/v2/admin/base-glazes?participantCode= register
-GET   /api/v2/admin/base-glazes/{code}           one base with its variations
+GET   /api/v2/admin/base-glazes/{code}           one base with its variations and formulationEditable
+PATCH /api/v2/admin/base-glazes/{code}           { name?, description?, formulation?, changeNote? } → { base, variationsRebuilt, recalculated, recalculationFailed: [{ recipeCode, code, message }] }
 POST  /api/v2/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}] } → next code
 POST  /api/v2/admin/base-glazes/{code}/recipes/batch  { variations: [{ name, description?, additions }], captureCodeId? } → codes in order (max 100; all or none)
 POST  /api/v2/admin/recipes/by-code/{code}/promote    { name?, description?, participantCode? } → new base (default: the variation owner's register)

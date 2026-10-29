@@ -47,8 +47,9 @@ public sealed class AppUser
 }
 
 /// <summary>
-/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation is immutable: a changed base is a
-/// new base (B3) that records which base it was derived from and what changed. Base numbers are never reused.
+/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation can be corrected only until a tile of
+/// one of its variations has been made; after that a changed base is a new base (B3) that records which base it was
+/// derived from and what changed, so existing photos keep showing the recipe they were made with. Base numbers are never reused.
 /// </summary>
 public sealed class BaseGlaze
 {
@@ -62,7 +63,7 @@ public sealed class BaseGlaze
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    /// <summary>Complete base formulation as material rows [{ rawName, amount, unit }]. Never updated in place.</summary>
+    /// <summary>Complete base formulation as material rows [{ rawName, amount, unit }]. Edited only before any variation is made (LabCodeService.UpdateBaseAsync).</summary>
     public string FormulationJson { get; set; } = "[]";
     public Guid? DerivedFromBaseId { get; set; }
     public BaseGlaze? DerivedFromBase { get; set; }
@@ -76,6 +77,9 @@ public sealed class BaseGlaze
     public Recipe? PromotedFromRecipe { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Last edit of the name, description, change note or formulation (null: never edited).</summary>
+    public DateTimeOffset? UpdatedAt { get; set; }
+    public Guid? UpdatedBy { get; set; }
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 }
 

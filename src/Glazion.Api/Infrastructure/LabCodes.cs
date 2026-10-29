@@ -1,8 +1,10 @@
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
+using Glazion.Api.Tasks;
 using Microsoft.EntityFrameworkCore;
 
 namespace Glazion.Api.Infrastructure;
@@ -66,6 +68,9 @@ public static partial class LabCode
 public sealed record MaterialRow(string RawName, decimal Amount, string Unit);
 
 public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
+
+/// <summary>Only the fields sent change. formulation replaces the whole base formulation.</summary>
+public sealed record BaseGlazeEdit(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote);
 
 public sealed class LabCodeException(int statusCode, string code, string message) : Exception(message)
 {
@@ -172,6 +177,76 @@ public sealed class LabCodeService(GlazionDbContext db)
             }
         }
     }
+
+    /// <summary>
+    /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while no
+    /// variation has been made (a task marked done, a photo sent or an image linked): every variation's stored rows are then
+    /// rebuilt as the new base plus its own additions. Once tiles exist the formulation stays, and a changed base is
+    /// registered as a new base derived from this one. Returns the variations whose rows were rebuilt.
+    /// </summary>
+    public async Task<IReadOnlyList<Recipe>> UpdateBaseAsync(BaseGlaze baseGlaze, BaseGlazeEdit edit, Guid actorId, CancellationToken cancellationToken)
+    {
+        if (edit.Name is not null)
+        {
+            if (string.IsNullOrWhiteSpace(edit.Name) || edit.Name.Trim().Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
+            baseGlaze.Name = edit.Name.Trim();
+        }
+        if (edit.Description is not null) baseGlaze.Description = edit.Description.Trim();
+        if (edit.ChangeNote is not null)
+        {
+            var note = edit.ChangeNote.Trim();
+            if (note.Length == 0 && baseGlaze.DerivedFromBaseId is not null)
+                throw new LabCodeException(400, "change_note_required", "A derived base keeps a note of what changed relative to the base it comes from.");
+            if (note.Length > 500) throw new LabCodeException(400, "invalid_change_note", "Keep the change note to 500 characters.");
+            baseGlaze.ChangeNote = note.Length == 0 ? null : note;
+        }
+
+        var rebuilt = new List<Recipe>();
+        if (edit.Formulation is not null)
+        {
+            ValidateRows(edit.Formulation, "formulation", requireAny: true);
+            var rows = Normalize(edit.Formulation);
+            var json = JsonSerializer.Serialize(rows, Json);
+            if (json != baseGlaze.FormulationJson)
+            {
+                var made = await MadeVariationCodesAsync(baseGlaze.Id, cancellationToken);
+                if (made.Count > 0)
+                    throw new LabCodeException(409, "base_in_use",
+                        $"Tiles of {baseGlaze.Code} have already been made ({string.Join(", ", made.Take(5))}{(made.Count > 5 ? $" and {made.Count - 5} more" : "")}), " +
+                        $"so its formulation stays as it was. Register a new base derived from {baseGlaze.Code} instead.");
+                baseGlaze.FormulationJson = json;
+                var variations = await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken);
+                var now = DateTimeOffset.UtcNow;
+                foreach (var variation in variations)
+                {
+                    var additions = JsonSerializer.Deserialize<List<MaterialRow>>(variation.AdditionsJson, Json) ?? [];
+                    // Keep anything else the recipe stores (an import's provenance, say); replace only the rows.
+                    var recipeJson = JsonNode.Parse(string.IsNullOrWhiteSpace(variation.RecipeJson) ? "{}" : variation.RecipeJson) as JsonObject ?? new JsonObject();
+                    recipeJson["baseCode"] = baseGlaze.Code;
+                    recipeJson["baseFormulation"] = JsonSerializer.SerializeToNode(rows, Json);
+                    recipeJson["additions"] = JsonSerializer.SerializeToNode(additions, Json);
+                    recipeJson["full"] = JsonSerializer.SerializeToNode(Combine(rows, additions), Json);
+                    variation.RecipeJson = recipeJson.ToJsonString(Json);
+                    variation.UpdatedAt = now;
+                    rebuilt.Add(variation);
+                }
+            }
+        }
+        baseGlaze.UpdatedAt = DateTimeOffset.UtcNow;
+        baseGlaze.UpdatedBy = actorId;
+        await db.SaveChangesAsync(cancellationToken);
+        return rebuilt;
+    }
+
+    private Task<List<string>> MadeVariationCodesAsync(Guid baseId, CancellationToken cancellationToken) =>
+        MadeVariations(db, baseId).OrderBy(r => r.RecipeNumber).Select(r => r.Code ?? r.Name).ToListAsync(cancellationToken);
+
+    /// <summary>The base's variations with a tile already made: a live task marked done, a photo sent, or an image linked.</summary>
+    public static IQueryable<Recipe> MadeVariations(GlazionDbContext db, Guid baseId) =>
+        db.Recipes.Where(r => r.BaseGlazeId == baseId
+                              && (db.TileTasks.Any(t => t.RecipeId == r.Id && t.CancelledAt == null && t.DoneAt != null)
+                                  || db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status))
+                                  || db.RecipeImages.Any(i => i.RecipeId == r.Id)));
 
     public const int MaxVariationsPerRequest = 100;
 
