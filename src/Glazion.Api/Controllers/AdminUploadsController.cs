@@ -17,7 +17,7 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
     [HttpGet]
     public Task<PagedResult<AdminUploadDto>> List([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] UploadStatus? status, [FromQuery] Guid? ownerUserId, CancellationToken cancellationToken)
     {
-        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Include(x => x.OwnerUser).AsQueryable();
+        var query = db.Uploads.AsNoTracking().Include(x => x.ImageAsset).Include(x => x.Recipe).Include(x => x.OwnerUser).Include(x => x.TileTask).ThenInclude(x => x!.AssignedUser).AsSplitQuery().AsQueryable();
         if (status is not null) query = query.Where(x => x.Status == status);
         if (ownerUserId is not null) query = query.Where(x => x.OwnerUserId == ownerUserId);
         return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async rows =>
@@ -28,9 +28,10 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
                 var visible = UploadContentTypes.HasObject(u.Status);
                 var url = visible ? await storage.CreateGetUrlAsync(u.ObjectKey, cancellationToken) : null;
                 var thumbnail = visible ? await UploadContentTypes.ThumbnailUrlAsync(u, storage, cancellationToken) : null;
+                var back = visible ? await UploadContentTypes.BackUrlAsync(u, storage, cancellationToken) : null;
                 result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
                     u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
-                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody));
+                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody, back, u.TileTask?.AssignedUser?.Username));
             }
             return (IReadOnlyList<AdminUploadDto>)result;
         }, cancellationToken);

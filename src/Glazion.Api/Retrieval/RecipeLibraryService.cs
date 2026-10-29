@@ -17,15 +17,18 @@ public sealed record RecipeSummaryDto(Guid Id, string? Code, string Name, string
 /// <summary>
 /// One recipe. materials is the complete recipe (base + additions for a lab-coded variation); base is the base it builds
 /// on (null for a recipe outside the register); chemistry is its latest stored UMF, null until it has been calculated.
+/// cone and atmosphere: how its tiles are fired, its own or its base's.
 /// </summary>
 public sealed record RecipeDetailDto(Guid Id, string? Code, string Name, string Description, int? RecipeNumber,
     IReadOnlyList<MaterialRow> Materials, IReadOnlyList<MaterialRow> Additions, string? OutcomeNote,
-    BaseGlazeSummaryDto? Base, RecipeChemistryDto? Chemistry, IReadOnlyList<RecipePhotoDto> Photos, DateTimeOffset CreatedAt);
+    BaseGlazeSummaryDto? Base, RecipeChemistryDto? Chemistry, IReadOnlyList<RecipePhotoDto> Photos, DateTimeOffset CreatedAt,
+    string? Cone = null, string? Atmosphere = null);
 
 public sealed record RecipeChemistryDto(IReadOnlyDictionary<string, decimal> Umf, string CalculationProfile, string CalculationVersion, DateTimeOffset CalculatedAt);
 
+/// <summary>backUrl: the back of the tile (its code), when it was photographed; shown beside the photo, never searched.</summary>
 public sealed record RecipePhotoDto(Guid ImageId, Uri DisplayUrl, Uri ThumbnailUrl, string TileVariant, decimal? ConeMin, decimal? ConeMax,
-    string? Atmosphere, string? ClayBody, bool Verified);
+    string? Atmosphere, string? ClayBody, bool Verified, Uri? BackUrl = null);
 
 /// <summary>variationCount counts active recipes only; list them with GET /api/v2/recipes?baseCode={code}.</summary>
 public sealed record BaseGlazeSummaryDto(Guid Id, string Code, string Name, string Description, string ParticipantCode, int BaseNumber,
@@ -103,14 +106,14 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         {
             var (display, thumbnail) = await TilePhotoUrls.SignAsync(storage, link.Image, recipe.Code, cancellationToken);
             photos.Add(new RecipePhotoDto(link.ImageId, display, thumbnail, link.Image.TileVariantKey, link.Image.ConeMin, link.Image.ConeMax,
-                link.Image.Atmosphere, link.Image.ClayBody, link.Verified));
+                link.Image.Atmosphere, link.Image.ClayBody, link.Verified, await TilePhotoUrls.BackAsync(storage, link.Image, recipe.Code, cancellationToken)));
         }
 
         var additions = Rows(recipe.AdditionsJson);
         var materials = MaterialsOf(recipe);
         if (materials.Count == 0 && recipe.BaseGlaze is not null) materials = LabCodeService.Combine(Rows(recipe.BaseGlaze.FormulationJson), additions);
         return new RecipeDetailDto(recipe.Id, recipe.Code, recipe.Name, recipe.Description, recipe.RecipeNumber, materials, additions, recipe.OutcomeNote,
-            baseSummary, chemistry, photos, recipe.CreatedAt);
+            baseSummary, chemistry, photos, recipe.CreatedAt, recipe.FiringCone, recipe.FiringAtmosphere);
     }
 
     private async Task<IReadOnlyList<RecipeSummaryDto>> SummariesAsync(List<Recipe> recipes)
@@ -204,4 +207,9 @@ public static class TilePhotoUrls
         var thumbnail = await storage.CreateGetUrlAsync(asset.ThumbnailKey ?? asset.OriginalKey, $"{name}-thumb.{(asset.ThumbnailKey is null ? ext : "webp")}", cancellationToken);
         return (display, thumbnail);
     }
+
+    public static async Task<Uri?> BackAsync(IR2ObjectStorage storage, ImageAsset asset, string? code, CancellationToken cancellationToken) =>
+        asset.BackKey is { } key
+            ? await storage.CreateGetUrlAsync(key, $"{code ?? asset.Id.ToString("D")}-back.{ObjectKeyPolicy.ExtensionFor(asset.BackContentType ?? asset.DeclaredContentType)}", cancellationToken)
+            : null;
 }

@@ -240,6 +240,78 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task Giving_a_variation_to_someone_locks_the_materials_and_cancelling_before_it_is_made_frees_them()
+    {
+        await using var f = new Fixture();
+        var (_, variations) = await f.InitAsync();
+        var task = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id };
+        f.Db.TileTasks.Add(task);
+        await f.Db.SaveChangesAsync();
+        MaterialRow[] changed = [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 25, "%"), new("Kaolin", 5, "%")];
+
+        // Assigned, not made yet: the participant may already be mixing it, so it no longer changes under them.
+        var base1 = await f.GetAsync("A01-B1");
+        Assert.Equal((false, "A01-B1-001 is given to @ada"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null)));
+        Assert.Equal("base_in_use", refused.Code);
+        Assert.Contains("A01-B1-001 is given to @ada", refused.Message);
+
+        // Cancelled before the tile was made: free again.
+        task.CancelledAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
+        Assert.Equal(2, (await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null))).VariationsRebuilt);
+
+        // Made, then cancelled: the tile exists, so the materials stay.
+        task.DoneAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        var made = await f.GetAsync("A01-B1");
+        Assert.Equal((false, "A01-B1-001 has been made"), (made.FormulationEditable, Assert.Single(made.FormulationLockedBecause!)));
+    }
+
+    [Fact]
+    public async Task A_base_sets_the_firing_its_variations_follow_unless_one_fires_differently()
+    {
+        await using var f = new Fixture();
+        await f.InitAsync();
+        var b = await f.LabCodes.RegisterBaseAsync(f.Ada, "Cone 6 clear", null, Leach, null, null, f.Admin.Id, CancellationToken.None, new FiringInput("Cone 6", "Oxidation"));
+        var variations = await f.LabCodes.RegisterVariationsAsync(b, [
+            new VariationInput("as the base", null, []),
+            new VariationInput("same firing, spelt out", null, [], new FiringInput("6", "oxidation")),
+            new VariationInput("reduction at 10", null, [], new FiringInput("∆10", "reduction"))], f.Ada.Id, CancellationToken.None);
+
+        Assert.Equal(("6", "oxidation"), (b.Cone, b.Atmosphere));
+        Assert.Equal([("6", "oxidation"), ("6", "oxidation"), ("10", "reduction")], variations.Select(v => (v.FiringCone, v.FiringAtmosphere)));
+        Assert.Equal([(null, null), (null, null), ("10", "reduction")], variations.Select(v => (v.Cone, v.Atmosphere))); // only a different firing is stored
+        Assert.Equal(("6", "oxidation"), ((await f.GetAsync(b.Code)).Cone, (await f.GetAsync(b.Code)).Atmosphere));
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => f.LabCodes.RegisterBaseAsync(f.Ada, "x", null, Leach, null, null, f.Admin.Id, CancellationToken.None, new FiringInput("hot", null)))).Code);
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => f.LabCodes.RegisterBaseAsync(f.Ada, "x", null, Leach, null, null, f.Admin.Id, CancellationToken.None, new FiringInput(null, "salt")))).Code);
+
+        // A derived base starts from its parent's firing; a cone 06 is kept as written.
+        var derived = await f.LabCodes.RegisterBaseAsync(f.Ada, "Lower", null, Leach, b.Code, "Fired lower", f.Admin.Id, CancellationToken.None, new FiringInput("06", null));
+        Assert.Equal(("06", "oxidation"), (derived.Cone, derived.Atmosphere));
+    }
+
+    [Fact]
+    public async Task The_firing_locks_with_the_materials_once_a_variation_is_given_to_someone()
+    {
+        await using var f = new Fixture();
+        var (_, variations) = await f.InitAsync();
+        var edited = await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "10", "reduction"));
+        Assert.Equal(("10", "reduction"), (edited.Base.Cone, edited.Base.Atmosphere));
+        await f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("11", null), CancellationToken.None);
+        await f.Db.SaveChangesAsync();
+        Assert.Equal(("11", "reduction"), (variations[1].FiringCone, variations[1].FiringAtmosphere));
+
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id });
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "6", null)))).Code);
+        Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("", null), CancellationToken.None))).Code);
+        await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // not given to anyone: still free
+        Assert.Equal("9", variations[0].Cone);
+    }
+
+    [Fact]
     public async Task Edits_are_validated_and_an_unknown_base_is_not_found()
     {
         await using var f = new Fixture();

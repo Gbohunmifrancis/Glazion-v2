@@ -25,8 +25,8 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 /// Where a tile task is (docs/tile-tasks.md). Only Cancelled and the participant's "done" are stored; InReview and Approved
 /// are read from the task's latest photo, and a rejected or failed photo puts the task back to Done (take it again).
 /// </summary>
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled, Submitted, AwaitingCapture }
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled, Submitted, SubmissionApproved, SubmissionReturned }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled }
 
 public sealed class AppUser
 {
@@ -77,6 +77,9 @@ public sealed class BaseGlaze
     public Recipe? PromotedFromRecipe { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>How its tiles are fired: cone ("6", "06") and atmosphere (oxidation, reduction, neutral). Its variations inherit them.</summary>
+    public string? Cone { get; set; }
+    public string? Atmosphere { get; set; }
     /// <summary>Last edit of the name, description, change note or formulation (null: never edited).</summary>
     public DateTimeOffset? UpdatedAt { get; set; }
     public Guid? UpdatedBy { get; set; }
@@ -142,6 +145,13 @@ public sealed class Recipe
     public string? Code { get; set; }
     /// <summary>Additions on top of the base formulation as material rows [{ rawName, amount, unit }].</summary>
     public string AdditionsJson { get; set; } = "[]";
+    /// <summary>A firing of its own, when it differs from its base's; null takes the base's (or none, for a recipe outside the register).</summary>
+    public string? Cone { get; set; }
+    public string? Atmosphere { get; set; }
+    /// <summary>The cone the tile is fired to: its own, else its base's.</summary>
+    public string? FiringCone => Cone ?? BaseGlaze?.Cone;
+    /// <summary>The atmosphere the tile is fired in: its own, else its base's.</summary>
+    public string? FiringAtmosphere => Atmosphere ?? BaseGlaze?.Atmosphere;
     /// <summary>Free-text outcome ("failed: crawled", "keeper") recorded against the number that stays assigned to this test.</summary>
     public string? OutcomeNote { get; set; }
     public bool IsActive { get; set; } = true;
@@ -164,16 +174,22 @@ public sealed class CodeRecipe
 public sealed class Upload
 {
     public Guid Id { get; set; }
+    /// <summary>Who took the photo: the tile's maker, or anyone who photographed a tile marked done by its code.</summary>
     public Guid OwnerUserId { get; set; }
     public AppUser OwnerUser { get; set; } = null!;
-    public Guid CaptureCodeId { get; set; }
-    public CaptureCode CaptureCode { get; set; } = null!;
+    /// <summary>The capture code it was sent under; null for a photo of a tile task taken by its code (meeting 2026-10-29).</summary>
+    public Guid? CaptureCodeId { get; set; }
+    public CaptureCode? CaptureCode { get; set; }
     /// <summary>Recipe the user declared at capture (by lab code). Resolved and ownership-checked by the API; the image is linked to it on completion.</summary>
     public Guid? RecipeId { get; set; }
     public Recipe? Recipe { get; set; }
     /// <summary>Clay body the tile was made from, as declared at capture (Ingestion:AllowedClayBodies); copied onto the image.</summary>
     public string? ClayBody { get; set; }
     public string ObjectKey { get; set; } = string.Empty;
+    /// <summary>The back of the tile, with its code written on it: proof of which tile it is. Kept with the photo, never indexed.</summary>
+    public string? BackObjectKey { get; set; }
+    public string? BackContentType { get; set; }
+    public long? BackDeclaredSizeBytes { get; set; }
     public string OriginalFileName { get; set; } = string.Empty;
     public string ContentType { get; set; } = string.Empty;
     public long DeclaredSizeBytes { get; set; }
@@ -220,15 +236,6 @@ public sealed class TileTask
     public string? Note { get; set; }
     /// <summary>When the current participant said the tile is made (or first photographed it). Cleared on reassignment.</summary>
     public DateTimeOffset? DoneAt { get; set; }
-    /// <summary>When the participant sent the made tile for approval, with the rest of its set. Cleared when it is returned.</summary>
-    public DateTimeOffset? SubmittedAt { get; set; }
-    /// <summary>Tasks submitted together share it, so an admin can approve the set at once.</summary>
-    public Guid? SubmissionId { get; set; }
-    /// <summary>When an admin approved the submitted tile: it is fired and now waits for its photo.</summary>
-    public DateTimeOffset? SubmissionApprovedAt { get; set; }
-    public Guid? SubmissionApprovedBy { get; set; }
-    /// <summary>Why an admin sent the submission back; shown to the participant until they submit again.</summary>
-    public string? ReturnNote { get; set; }
     public DateTimeOffset? CancelledAt { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
@@ -309,6 +316,9 @@ public sealed class ImageAsset
     public Guid? OwnerUserId { get; set; }
     public string TileVariantKey { get; set; } = "white";
     public string OriginalKey { get; set; } = string.Empty;
+    /// <summary>The back of the tile (its code), from the upload. Shown beside the photo; search and the index use the front only.</summary>
+    public string? BackKey { get; set; }
+    public string? BackContentType { get; set; }
     public string? DisplayKey { get; set; }
     public string? ThumbnailKey { get; set; }
     /// <summary>Pixel-level quality measurements (sharpness, exposure, upright size) from the derivative pass; null until it runs.</summary>

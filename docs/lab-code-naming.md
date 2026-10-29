@@ -23,7 +23,8 @@ A04-B1   Participant 04's own Base 1         (B numbers are per participant, so 
 | Rule | Enforcement |
 |------|-------------|
 | Never reuse a recipe number | Numbers are `max(existing) + 1` under a unique index on `(BaseGlazeId, RecipeNumber)`. Recipes are never deleted (only `IsActive = false` or an `OutcomeNote`), so the maximum never goes down. A race on the same number fails the unique index and retries with the next. |
-| Never change a base formulation once tiles of it exist | `PATCH /admin/base-glazes/{code}` corrects a base's formulation only while none of its variations has been made (no live task marked done, no photo sent, no image linked): every variation's `full` rows are then rebuilt from the new base plus its own additions, and a stored UMF is recalculated. After that it answers `409 base_in_use` naming the variations made, and a modified base is registered as a new base with `derivedFromBaseCode` and a required `changeNote` ("Original base + 2% rutile"), so existing photos keep the recipe they were made with. Name, description and change note can always be corrected (meeting 2026-10-28). `GET /admin/base-glazes/{code}` says which applies in `formulationEditable`. |
+| Never change a base formulation once it is in use | `PATCH /admin/base-glazes/{code}` corrects a base's formulation only while none of its variations is in use: none given to a participant (a live task), made (a cancelled task whose tile was already made), photographed or in the library. Every variation's `full` rows are then rebuilt from the new base plus its own additions, and a stored UMF is recalculated. After that it answers `409 base_in_use` naming each variation in use and why ("A03-B1-003 is given to @justin"), and a modified base is registered as a new base with `derivedFromBaseCode` and a required `changeNote` ("Original base + 2% rutile"). So nothing a participant is mixing changes under them, and existing photos keep the recipe they were made with (meetings 2026-10-28 and 2026-10-29). Cancelling a task before its tile is made frees the base again. Name, description and change note can always be corrected. `GET /admin/base-glazes/{code}` says which applies in `formulationEditable`, and why in `formulationLockedBecause`. |
+| Every tile carries its firing | A base records `cone` ("6", "06" for cone 06; "Cone 6" and "∆6" are accepted) and `atmosphere` (`oxidation`, `reduction`, `neutral`). Its variations follow it unless one sets its own (`firingCone`/`firingAtmosphere` on a recipe are what its tiles are fired to). The firing locks with the materials once a variation is in use (`409 base_in_use`, `recipe_in_use`). Participants see it on every task, and a photo of the tile is stored with it (meeting 2026-10-29). |
 | Three-digit recipe numbers | `LabCode.Recipe()` formats `000`; parsing requires exactly three digits. |
 | Maintain a base-glaze register | `GET /api/v2/admin/base-glazes?participantCode=A03` (and `GET /api/v2/me/base-glazes`) lists every base with its formulation, parent, change note, and variation count. |
 | Record the complete recipe separately | `Recipes.RecipeJson` stores `{ baseCode, baseFormulation, additions, full }`; `AdditionsJson` keeps the delta alone. |
@@ -41,15 +42,15 @@ Admin (role Admin):
 POST  /api/v2/admin/users                       { ..., participantCode? }
 PATCH /api/v2/admin/users/{userId}               { participantCode?, displayName? }   (status: PATCH …/{userId}/status)
 POST  /api/v2/admin/users/{userId}/password      { password }   sets a forgotten password; signs the user out everywhere
-POST  /api/v2/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote? }
+POST  /api/v2/admin/base-glazes                  { participantCode | userId, name, description?, formulation: [{rawName, amount, unit}], derivedFromBaseCode?, changeNote?, cone?, atmosphere? }
 GET   /api/v2/admin/base-glazes?participantCode= register
-GET   /api/v2/admin/base-glazes/{code}           one base with its variations and formulationEditable
-PATCH /api/v2/admin/base-glazes/{code}           { name?, description?, formulation?, changeNote? } → { base, variationsRebuilt, recalculated, recalculationFailed: [{ recipeCode, code, message }] }
-POST  /api/v2/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}] } → next code
+GET   /api/v2/admin/base-glazes/{code}           one base with its variations, formulationEditable and formulationLockedBecause
+PATCH /api/v2/admin/base-glazes/{code}           { name?, description?, formulation?, changeNote?, cone?, atmosphere? } → { base, variationsRebuilt, recalculated, recalculationFailed: [{ recipeCode, code, message }] }
+POST  /api/v2/admin/base-glazes/{code}/recipes   { name, description?, additions: [{rawName, amount, unit}], cone?, atmosphere? } → next code (cone/atmosphere only when it fires differently from its base)
 POST  /api/v2/admin/base-glazes/{code}/recipes/batch  { variations: [{ name, description?, additions }], captureCodeId? } → codes in order (max 100; all or none)
 POST  /api/v2/admin/recipes/by-code/{code}/promote    { name?, description?, participantCode? } → new base (default: the variation owner's register)
 GET   /api/v2/admin/recipes/by-code/{code}
-PATCH /api/v2/admin/recipes/by-code/{code}       { outcomeNote?, isActive? }   (never the number, never the formulation)
+PATCH /api/v2/admin/recipes/by-code/{code}       { outcomeNote?, isActive?, cone?, atmosphere? }   (never the number, never the formulation; its own firing until it is in use, "" to follow its base)
 ```
 
 Participant (own records only):

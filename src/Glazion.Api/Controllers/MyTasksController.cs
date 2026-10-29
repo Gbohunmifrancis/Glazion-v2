@@ -17,10 +17,9 @@ namespace Glazion.Api.Controllers;
 public sealed class MyTasksController(GlazionDbContext db, TileTaskService tasks, MatchCheckService recipes) : ControllerBase
 {
     /// <summary>
-    /// To make, made and returned first (soonest due first), then tiles waiting for their photo, then submitted ones, then
-    /// photos in review, then approved. stage narrows it. Each task carries its recipe (base, additions, colorants), so the
-    /// app can show it and swipe from one to the next. A plain array (at most 500) unless cursor or pageSize is sent, which
-    /// returns PagedResult.
+    /// To make and waiting for a photo first (soonest due first), then photos in review, then approved. stage narrows it.
+    /// Each task carries its recipe (base, additions, colorants), so the app can show it and swipe from one to the next.
+    /// A plain array (at most 500) unless cursor or pageSize is sent, which returns PagedResult.
     /// </summary>
     [HttpGet]
     [OptInPaging(typeof(TileTaskDto))]
@@ -30,9 +29,7 @@ public sealed class MyTasksController(GlazionDbContext db, TileTaskService tasks
         var rows = TileTaskService.Rows(db.TileTasks.AsNoTracking().Where(t => t.AssignedUserId == userId && t.CancelledAt == null));
         if (stage is { } s) rows = TileTaskService.WhereStage(rows, s);
         var ordered = rows
-            .OrderBy(r => r.Photo == null
-                ? (r.Task.SubmissionApprovedAt != null ? 1 : r.Task.SubmittedAt != null ? 2 : 0)
-                : TileTaskService.Retake.Contains(r.Photo.Value) ? 1 : TileTaskService.Reviewing.Contains(r.Photo.Value) ? 3 : 4)
+            .OrderBy(r => r.Photo == null || TileTaskService.Retake.Contains(r.Photo.Value) ? 0 : TileTaskService.Reviewing.Contains(r.Photo.Value) ? 1 : 2)
             .ThenBy(r => r.Task.DueOn == null).ThenBy(r => r.Task.DueOn).ThenBy(r => r.Task.CreatedAt).ThenBy(r => r.Task.Id);
         if (Paging.Requested(cursor, pageSize))
             return Ok(await Paging.PageAsync(ordered, cursor, pageSize, async page => await WithRecipesAsync(await tasks.MapAsync(page, false, cancellationToken), cancellationToken), cancellationToken));
@@ -43,20 +40,11 @@ public sealed class MyTasksController(GlazionDbContext db, TileTaskService tasks
     public async Task<TileTaskDto> Get(Guid taskId, CancellationToken cancellationToken) =>
         (await WithRecipesAsync([await tasks.GetAsync(taskId, User.GetUserId(), false, cancellationToken)], cancellationToken))[0];
 
-    /// <summary>
-    /// Sends made tiles for approval as one set: those listed, or every made tile not yet submitted. They leave the to-do
-    /// list and wait for an admin, who approves them (then they are photographed once fired) or returns them with a reason.
-    /// </summary>
-    [HttpPost("submit")]
-    public Task<SubmitTileTasksResponse> Submit([FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] SubmitTileTasksRequest? request,
-        CancellationToken cancellationToken) =>
-        tasks.SubmitAsync(User.GetUserId(), request?.TaskIds, cancellationToken);
-
     /// <summary>The tile is made and ready to photograph. Saying it twice changes nothing.</summary>
     [HttpPost("{taskId:guid}/done")]
     public Task<TileTaskDto> MarkDone(Guid taskId, CancellationToken cancellationToken) => tasks.MarkDoneAsync(User.GetUserId(), taskId, cancellationToken);
 
-    /// <summary>Takes back "done" (tapped by mistake). Refused once the tile is submitted or a photo of it was sent.</summary>
+    /// <summary>Takes back "done" (tapped by mistake). Refused once a photo of the tile has been sent.</summary>
     [HttpDelete("{taskId:guid}/done")]
     public Task<TileTaskDto> UndoDone(Guid taskId, CancellationToken cancellationToken) => tasks.UndoDoneAsync(User.GetUserId(), taskId, cancellationToken);
 

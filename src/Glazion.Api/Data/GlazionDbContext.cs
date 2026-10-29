@@ -51,6 +51,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<BaseGlaze>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.Cone).HasMaxLength(8);
+            entity.Property(x => x.Atmosphere).HasMaxLength(16);
             entity.Property(x => x.ParticipantCode).HasMaxLength(8).IsRequired();
             entity.Property(x => x.Code).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
@@ -91,6 +93,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<Recipe>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.Cone).HasMaxLength(8);
+            entity.Property(x => x.Atmosphere).HasMaxLength(16);
             entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
             entity.Property(x => x.RecipeJson).HasColumnType("jsonb");
             entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);
@@ -123,6 +127,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.Status).HasConversion<string>().HasMaxLength(24);
             entity.Property(x => x.ObjectKey).HasMaxLength(512).IsRequired();
             entity.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
+            entity.Property(x => x.BackObjectKey).HasMaxLength(512);
+            entity.Property(x => x.BackContentType).HasMaxLength(128);
             entity.Property(x => x.ReviewNote).HasMaxLength(2000);
             entity.Property(x => x.ClayBody).HasMaxLength(32);
             entity.HasIndex(x => new { x.Status, x.CreatedAt });
@@ -139,9 +145,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasKey(x => x.Id);
             entity.Property(x => x.ClayBody).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Note).HasMaxLength(500);
-            entity.Property(x => x.ReturnNote).HasMaxLength(500);
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();
-            entity.HasIndex(x => x.SubmissionId);
             // One live task per tile: a recipe on a clay body is with one participant at a time.
             entity.HasIndex(x => new { x.RecipeId, x.ClayBody }).IsUnique().HasFilter("\"CancelledAt\" IS NULL");
             entity.HasIndex(x => new { x.AssignedUserId, x.DueOn });
@@ -192,6 +196,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<ImageAsset>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.BackKey).HasMaxLength(512);
+            entity.Property(x => x.BackContentType).HasMaxLength(128);
             entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.QualityStatus).HasConversion<string>().HasMaxLength(16);
             entity.Property(x => x.ApprovalStatus).HasConversion<string>().HasMaxLength(16);

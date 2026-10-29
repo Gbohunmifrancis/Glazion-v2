@@ -28,6 +28,8 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
             UploadId = upload.Id,
             OwnerUserId = upload.OwnerUserId,
             OriginalKey = upload.ObjectKey,
+            BackKey = upload.BackObjectKey,
+            BackContentType = upload.BackContentType,
             DeclaredContentType = upload.ContentType,
             DeclaredSizeBytes = upload.DeclaredSizeBytes,
             DeclaredSha256 = Normalize(upload.DeclaredSha256),
@@ -41,13 +43,17 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
         {
             // The user wrote this lab code on the tile; the API already checked ownership at upload creation.
             await AttachRecipeAsync(asset, declared, null, verified: false, cancellationToken);
+            // The tile was fired as its recipe says (its own firing, else its base's), so the photo carries that firing.
+            var recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleAsync(x => x.Id == declared, cancellationToken);
+            if (Firing.ConeNumber(recipe.FiringCone) is { } cone) asset.ConeMin = asset.ConeMax = cone;
+            asset.Atmosphere = recipe.FiringAtmosphere;
         }
-        else
+        else if (upload.CaptureCodeId is { } captureCodeId)
         {
             // No code declared: a capture code with exactly one assigned recipe identifies it unambiguously; link it
             // unverified so the curator confirms at review. Several assigned recipes leave the choice to the curator.
             var recipeIds = await db.CodeRecipes.AsNoTracking()
-                .Where(x => x.CaptureCodeId == upload.CaptureCodeId && x.Recipe.IsActive)
+                .Where(x => x.CaptureCodeId == captureCodeId && x.Recipe.IsActive)
                 .Select(x => x.RecipeId).Take(2).ToListAsync(cancellationToken);
             if (recipeIds.Count == 1) await AttachRecipeAsync(asset, recipeIds[0], null, verified: false, cancellationToken);
         }

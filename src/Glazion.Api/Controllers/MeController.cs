@@ -65,7 +65,8 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     {
         var owner = await db.Users.SingleAsync(x => x.Id == User.GetUserId(), cancellationToken);
         // Deriving from another participant's base is allowed; the new base is still the caller's own register entry.
-        var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, owner.Id, cancellationToken);
+        var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, owner.Id, cancellationToken,
+            new FiringInput(request.Cone, request.Atmosphere));
         return Created($"/api/v2/me/base-glazes/{entity.Code}", await Views.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
     }
 
@@ -86,7 +87,8 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         var userId = User.GetUserId();
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId, cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
-        var recipe = await labCodes.RegisterVariationAsync(baseGlaze, request.Name, request.Description, request.Additions ?? [], userId, cancellationToken);
+        var recipe = (await labCodes.RegisterVariationsAsync(baseGlaze, [new VariationInput(request.Name, request.Description, request.Additions ?? [], new FiringInput(request.Cone, request.Atmosphere))],
+            userId, cancellationToken))[0];
         return Created($"/api/v2/me/recipes/by-code/{recipe.Code}", Views.Recipe(recipe, baseGlaze.Code));
     }
 

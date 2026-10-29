@@ -30,6 +30,10 @@ public static partial class ObjectKeyPolicy
     public static string UploadOriginal(Guid uploadId, string contentType, string tenantId = DefaultTenant)
         => $"{RootPrefix}/originals/{tenantId}/uploads/{uploadId:D}/source.{ExtensionFor(contentType)}";
 
+    /// <summary>The back of an uploaded tile (its code), next to the front.</summary>
+    public static string UploadBack(Guid uploadId, string contentType, string tenantId = DefaultTenant)
+        => $"{RootPrefix}/originals/{tenantId}/uploads/{uploadId:D}/back.{ExtensionFor(contentType)}";
+
     public static string ImportOriginal(Guid batchId, string externalRecordId, string contentType, string tenantId = DefaultTenant)
     {
         if (!IsValidExternalRecordId(externalRecordId)) throw new ArgumentException("externalRecordId must match [A-Za-z0-9._-]{1,128}.", nameof(externalRecordId));

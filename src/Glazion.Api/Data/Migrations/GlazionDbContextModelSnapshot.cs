@@ -167,6 +167,10 @@ namespace Glazion.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Atmosphere")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<int>("BaseNumber")
                         .HasColumnType("integer");
 
@@ -178,6 +182,10 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Cone")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -441,6 +449,14 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<string>("Atmosphere")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("BackContentType")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("BackKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
 
                     b.Property<Guid?>("CalculationResultId")
                         .HasColumnType("uuid");
@@ -982,12 +998,20 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired()
                         .HasColumnType("jsonb");
 
+                    b.Property<string>("Atmosphere")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
                     b.Property<Guid?>("BaseGlazeId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("Code")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Cone")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamp with time zone");
@@ -1318,30 +1342,12 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid>("RecipeId")
                         .HasColumnType("uuid");
 
-                    b.Property<string>("ReturnNote")
-                        .HasMaxLength(500)
-                        .HasColumnType("character varying(500)");
-
-                    b.Property<DateTimeOffset?>("SubmissionApprovedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<Guid?>("SubmissionApprovedBy")
-                        .HasColumnType("uuid");
-
-                    b.Property<Guid?>("SubmissionId")
-                        .HasColumnType("uuid");
-
-                    b.Property<DateTimeOffset?>("SubmittedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.HasKey("Id");
 
                     b.HasIndex("DueOn");
-
-                    b.HasIndex("SubmissionId");
 
                     b.HasIndex("AssignedUserId", "DueOn");
 
@@ -1398,7 +1404,18 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<long?>("ActualSizeBytes")
                         .HasColumnType("bigint");
 
-                    b.Property<Guid>("CaptureCodeId")
+                    b.Property<string>("BackContentType")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<long?>("BackDeclaredSizeBytes")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("BackObjectKey")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<Guid?>("CaptureCodeId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("ClayBody")
@@ -1779,8 +1796,7 @@ namespace Glazion.Api.Data.Migrations
                     b.HasOne("Glazion.Api.Domain.CaptureCode", "CaptureCode")
                         .WithMany("Uploads")
                         .HasForeignKey("CaptureCodeId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.HasOne("Glazion.Api.Domain.AppUser", "OwnerUser")
                         .WithMany("Uploads")

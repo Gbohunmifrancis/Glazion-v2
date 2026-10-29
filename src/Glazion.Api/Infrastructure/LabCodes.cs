@@ -67,10 +67,10 @@ public static partial class LabCode
 
 public sealed record MaterialRow(string RawName, decimal Amount, string Unit);
 
-public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
+public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions, FiringInput? Firing = null);
 
 /// <summary>Only the fields sent change. formulation replaces the whole base formulation.</summary>
-public sealed record BaseGlazeEdit(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote);
+public sealed record BaseGlazeEdit(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, FiringInput? Firing = null);
 
 public sealed class LabCodeException(int statusCode, string code, string message) : Exception(message)
 {
@@ -101,8 +101,12 @@ public sealed class LabCodeService(GlazionDbContext db)
         user.UpdatedAt = DateTimeOffset.UtcNow;
     }
 
-    public async Task<BaseGlaze> RegisterBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, string? derivedFromBaseCode, string? changeNote, Guid actorId, CancellationToken cancellationToken)
+    /// <summary>firing: how its tiles are fired. A derived base without one takes its parent's.</summary>
+    public async Task<BaseGlaze> RegisterBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, string? derivedFromBaseCode, string? changeNote, Guid actorId, CancellationToken cancellationToken,
+        FiringInput? firing = null)
     {
+        var cone = Firing.Apply(null, Firing.NormalizeCone(firing?.Cone));
+        var atmosphere = Firing.Apply(null, Firing.NormalizeAtmosphere(firing?.Atmosphere));
         if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. A03) before registering base glazes.");
         if (string.IsNullOrWhiteSpace(name) || name.Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
         ValidateRows(formulation, "formulation", requireAny: true);
@@ -114,7 +118,7 @@ public sealed class LabCodeService(GlazionDbContext db)
                      ?? throw new LabCodeException(404, "base_not_found", $"Base {derivedFromBaseCode} does not exist.");
             if (string.IsNullOrWhiteSpace(changeNote)) throw new LabCodeException(400, "change_note_required", "State what changed relative to the base this one is derived from, e.g. \"Original base + 2% rutile\".");
         }
-        return await CreateBaseAsync(owner, name, description, formulation, parent, changeNote, null, actorId, cancellationToken);
+        return await CreateBaseAsync(owner, name, description, formulation, parent, changeNote, null, cone ?? parent?.Cone, atmosphere ?? parent?.Atmosphere, actorId, cancellationToken);
     }
 
     /// <summary>
@@ -138,14 +142,15 @@ public sealed class LabCodeService(GlazionDbContext db)
             : $"Promoted from {variation.Code}: {parent.Code} + {Describe(additions)}";
         if (changeNote.Length > 500) changeNote = changeNote[..497] + "...";
         return await CreateBaseAsync(owner, string.IsNullOrWhiteSpace(name) ? variation.Name : name, description ?? variation.Description,
-            Combine(baseRows, additions), parent, changeNote, variation.Id, actorId, cancellationToken);
+            Combine(baseRows, additions), parent, changeNote, variation.Id, variation.Cone ?? parent.Cone, variation.Atmosphere ?? parent.Atmosphere, actorId, cancellationToken);
     }
 
     /// <summary>"2.5% Shell Pink 6000, 1% Iron Oxide".</summary>
     public static string Describe(IEnumerable<MaterialRow> rows) =>
         string.Join(", ", rows.Select(r => $"{r.Amount.ToString("0.###", CultureInfo.InvariantCulture)}{(r.Unit == "%" ? "%" : " " + r.Unit)} {r.RawName}"));
 
-    private async Task<BaseGlaze> CreateBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, BaseGlaze? parent, string? changeNote, Guid? promotedFromRecipeId, Guid actorId, CancellationToken cancellationToken)
+    private async Task<BaseGlaze> CreateBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, BaseGlaze? parent, string? changeNote, Guid? promotedFromRecipeId,
+        string? cone, string? atmosphere, Guid actorId, CancellationToken cancellationToken)
     {
         if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. A03) before registering base glazes.");
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
@@ -167,6 +172,8 @@ public sealed class LabCodeService(GlazionDbContext db)
                 DerivedFromBaseId = parent?.Id,
                 ChangeNote = changeNote?.Trim(),
                 PromotedFromRecipeId = promotedFromRecipeId,
+                Cone = cone,
+                Atmosphere = atmosphere,
                 CreatedBy = actorId
             };
             db.BaseGlazes.Add(entity);
@@ -179,10 +186,11 @@ public sealed class LabCodeService(GlazionDbContext db)
     }
 
     /// <summary>
-    /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while no
-    /// variation has been made (a task marked done, a photo sent or an image linked): every variation's stored rows are then
-    /// rebuilt as the new base plus its own additions. Once tiles exist the formulation stays, and a changed base is
-    /// registered as a new base derived from this one. Returns the variations whose rows were rebuilt.
+    /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while
+    /// none of its variations is in use (given to a participant, made, photographed or in the library): every variation's
+    /// stored rows are then rebuilt as the new base plus its own additions. Once one is in use the formulation stays, so
+    /// nobody's tile changes under them, and a changed base is registered as a new base derived from this one (meeting
+    /// 2026-10-29). Returns the variations whose rows were rebuilt.
     /// </summary>
     public async Task<IReadOnlyList<Recipe>> UpdateBaseAsync(BaseGlaze baseGlaze, BaseGlazeEdit edit, Guid actorId, CancellationToken cancellationToken)
     {
@@ -201,6 +209,20 @@ public sealed class LabCodeService(GlazionDbContext db)
             baseGlaze.ChangeNote = note.Length == 0 ? null : note;
         }
 
+        // The firing is part of the recipe a participant follows, so it locks with the materials.
+        var cone = Firing.Apply(baseGlaze.Cone, Firing.NormalizeCone(edit.Firing?.Cone));
+        var atmosphere = Firing.Apply(baseGlaze.Atmosphere, Firing.NormalizeAtmosphere(edit.Firing?.Atmosphere));
+        if (cone != baseGlaze.Cone || atmosphere != baseGlaze.Atmosphere)
+        {
+            var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
+            if (locks.Count > 0)
+                throw new LabCodeException(409, "base_in_use",
+                    $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), " +
+                    $"so its firing stays as it is. Register a new base from {baseGlaze.Code} instead.");
+            baseGlaze.Cone = cone;
+            baseGlaze.Atmosphere = atmosphere;
+        }
+
         var rebuilt = new List<Recipe>();
         if (edit.Formulation is not null)
         {
@@ -209,11 +231,11 @@ public sealed class LabCodeService(GlazionDbContext db)
             var json = JsonSerializer.Serialize(rows, Json);
             if (json != baseGlaze.FormulationJson)
             {
-                var made = await MadeVariationCodesAsync(baseGlaze.Id, cancellationToken);
-                if (made.Count > 0)
+                var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
+                if (locks.Count > 0)
                     throw new LabCodeException(409, "base_in_use",
-                        $"Tiles of {baseGlaze.Code} have already been made ({string.Join(", ", made.Take(5))}{(made.Count > 5 ? $" and {made.Count - 5} more" : "")}), " +
-                        $"so its formulation stays as it was. Register a new base derived from {baseGlaze.Code} instead.");
+                        $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), " +
+                        $"so its materials stay as they are. Register a new base from {baseGlaze.Code} instead.");
                 baseGlaze.FormulationJson = json;
                 var variations = await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken);
                 var now = DateTimeOffset.UtcNow;
@@ -238,15 +260,54 @@ public sealed class LabCodeService(GlazionDbContext db)
         return rebuilt;
     }
 
-    private Task<List<string>> MadeVariationCodesAsync(Guid baseId, CancellationToken cancellationToken) =>
-        MadeVariations(db, baseId).OrderBy(r => r.RecipeNumber).Select(r => r.Code ?? r.Name).ToListAsync(cancellationToken);
+    /// <summary>
+    /// Why the base's materials can no longer change, one line per variation in use, in number order: given to a
+    /// participant (a live task), made (a cancelled task whose tile was already made), photographed, or in the library.
+    /// Empty while the base can still be corrected; cancelling a task before its tile is made frees it.
+    /// </summary>
+    public static Task<IReadOnlyList<string>> FormulationLocksAsync(GlazionDbContext db, Guid baseId, CancellationToken cancellationToken) =>
+        InUseAsync(db, db.Recipes.Where(r => r.BaseGlazeId == baseId), cancellationToken);
 
-    /// <summary>The base's variations with a tile already made: a live task marked done, a photo sent, or an image linked.</summary>
-    public static IQueryable<Recipe> MadeVariations(GlazionDbContext db, Guid baseId) =>
-        db.Recipes.Where(r => r.BaseGlazeId == baseId
-                              && (db.TileTasks.Any(t => t.RecipeId == r.Id && t.CancelledAt == null && t.DoneAt != null)
-                                  || db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status))
-                                  || db.RecipeImages.Any(i => i.RecipeId == r.Id)));
+    /// <summary>The same reasons for one recipe: why its own firing can no longer change.</summary>
+    public static Task<IReadOnlyList<string>> RecipeLocksAsync(GlazionDbContext db, Guid recipeId, CancellationToken cancellationToken) =>
+        InUseAsync(db, db.Recipes.Where(r => r.Id == recipeId), cancellationToken);
+
+    /// <summary>
+    /// A recipe's firing, edited: null leaves a value, "" clears it (a variation then fires as its base). Refused with
+    /// 409 recipe_in_use once the recipe is given to someone, made or photographed.
+    /// </summary>
+    public async Task SetRecipeFiringAsync(Recipe recipe, FiringInput firing, CancellationToken cancellationToken)
+    {
+        var cone = Firing.Apply(recipe.Cone, Firing.NormalizeCone(firing.Cone));
+        var atmosphere = Firing.Apply(recipe.Atmosphere, Firing.NormalizeAtmosphere(firing.Atmosphere));
+        if (cone == recipe.Cone && atmosphere == recipe.Atmosphere) return;
+        var locks = await RecipeLocksAsync(db, recipe.Id, cancellationToken);
+        if (locks.Count > 0)
+            throw new LabCodeException(409, "recipe_in_use", $"{locks[0]}, so its firing stays as it is. Make a new variation for a different firing.");
+        recipe.Cone = cone;
+        recipe.Atmosphere = atmosphere;
+    }
+
+    private static async Task<IReadOnlyList<string>> InUseAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
+    {
+        var tasks = await db.TileTasks.AsNoTracking()
+            .Where(t => (t.CancelledAt == null || t.DoneAt != null) && variations.Any(v => v.Id == t.RecipeId))
+            .Select(t => new { t.RecipeId, Live = t.CancelledAt == null, t.ClayBody, t.AssignedUser.Username })
+            .ToListAsync(cancellationToken);
+        var photographed = await variations
+            .Where(r => db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status)) || db.RecipeImages.Any(i => i.RecipeId == r.Id))
+            .Select(r => r.Id).ToListAsync(cancellationToken);
+        var ids = tasks.Select(t => t.RecipeId).Concat(photographed).ToHashSet();
+        if (ids.Count == 0) return [];
+        var named = await variations.Where(r => ids.Contains(r.Id)).OrderBy(r => r.RecipeNumber)
+            .Select(r => new { r.Id, Label = r.Code ?? r.Name }).ToListAsync(cancellationToken);
+        return named.Select(r =>
+        {
+            var live = tasks.Where(t => t.RecipeId == r.Id && t.Live).Select(t => $"@{t.Username}").Distinct().ToList();
+            if (live.Count > 0) return $"{r.Label} is given to {string.Join(", ", live)}";
+            return photographed.Contains(r.Id) ? $"{r.Label} has been photographed" : $"{r.Label} has been made";
+        }).ToList();
+    }
 
     public const int MaxVariationsPerRequest = 100;
 
@@ -282,6 +343,9 @@ public sealed class LabCodeService(GlazionDbContext db)
             {
                 var additionRows = Normalize(v.Additions ?? []);
                 var number = first + i;
+                // Its own firing only where it differs from the base's; otherwise it follows the base.
+                var cone = Firing.Apply(null, Firing.NormalizeCone(v.Firing?.Cone));
+                var atmosphere = Firing.Apply(null, Firing.NormalizeAtmosphere(v.Firing?.Atmosphere));
                 return new Recipe
                 {
                     Id = Guid.CreateVersion7(),
@@ -293,6 +357,8 @@ public sealed class LabCodeService(GlazionDbContext db)
                     RecipeNumber = number,
                     Code = LabCode.Recipe(baseGlaze.ParticipantCode, baseGlaze.BaseNumber, number),
                     AdditionsJson = JsonSerializer.Serialize(additionRows, Json),
+                    Cone = cone == baseGlaze.Cone ? null : cone,
+                    Atmosphere = atmosphere == baseGlaze.Atmosphere ? null : atmosphere,
                     RecipeJson = JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = Combine(baseRows, additionRows) }, Json)
                 };
             }).ToList();
