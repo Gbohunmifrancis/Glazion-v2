@@ -149,9 +149,9 @@ public sealed record AssignVariationsRequest(Guid AssignedUserId, IReadOnlyColle
 public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned);
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
-    string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null);
+    string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null, IReadOnlyList<string>? FormulationLockedBecause = null);
 
-/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once tiles of it are made).</summary>
+/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once any variation is given to someone, made or photographed).</summary>
 public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote);
 
 /// <summary>

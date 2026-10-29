@@ -179,10 +179,11 @@ public sealed class LabCodeService(GlazionDbContext db)
     }
 
     /// <summary>
-    /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while no
-    /// variation has been made (a task marked done, a photo sent or an image linked): every variation's stored rows are then
-    /// rebuilt as the new base plus its own additions. Once tiles exist the formulation stays, and a changed base is
-    /// registered as a new base derived from this one. Returns the variations whose rows were rebuilt.
+    /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while
+    /// none of its variations is in use (given to a participant, made, photographed or in the library): every variation's
+    /// stored rows are then rebuilt as the new base plus its own additions. Once one is in use the formulation stays, so
+    /// nobody's tile changes under them, and a changed base is registered as a new base derived from this one (meeting
+    /// 2026-10-29). Returns the variations whose rows were rebuilt.
     /// </summary>
     public async Task<IReadOnlyList<Recipe>> UpdateBaseAsync(BaseGlaze baseGlaze, BaseGlazeEdit edit, Guid actorId, CancellationToken cancellationToken)
     {
@@ -209,11 +210,11 @@ public sealed class LabCodeService(GlazionDbContext db)
             var json = JsonSerializer.Serialize(rows, Json);
             if (json != baseGlaze.FormulationJson)
             {
-                var made = await MadeVariationCodesAsync(baseGlaze.Id, cancellationToken);
-                if (made.Count > 0)
+                var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
+                if (locks.Count > 0)
                     throw new LabCodeException(409, "base_in_use",
-                        $"Tiles of {baseGlaze.Code} have already been made ({string.Join(", ", made.Take(5))}{(made.Count > 5 ? $" and {made.Count - 5} more" : "")}), " +
-                        $"so its formulation stays as it was. Register a new base derived from {baseGlaze.Code} instead.");
+                        $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), " +
+                        $"so its materials stay as they are. Register a new base from {baseGlaze.Code} instead.");
                 baseGlaze.FormulationJson = json;
                 var variations = await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken);
                 var now = DateTimeOffset.UtcNow;
@@ -238,15 +239,32 @@ public sealed class LabCodeService(GlazionDbContext db)
         return rebuilt;
     }
 
-    private Task<List<string>> MadeVariationCodesAsync(Guid baseId, CancellationToken cancellationToken) =>
-        MadeVariations(db, baseId).OrderBy(r => r.RecipeNumber).Select(r => r.Code ?? r.Name).ToListAsync(cancellationToken);
-
-    /// <summary>The base's variations with a tile already made: a live task marked done, a photo sent, or an image linked.</summary>
-    public static IQueryable<Recipe> MadeVariations(GlazionDbContext db, Guid baseId) =>
-        db.Recipes.Where(r => r.BaseGlazeId == baseId
-                              && (db.TileTasks.Any(t => t.RecipeId == r.Id && t.CancelledAt == null && t.DoneAt != null)
-                                  || db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status))
-                                  || db.RecipeImages.Any(i => i.RecipeId == r.Id)));
+    /// <summary>
+    /// Why the base's materials can no longer change, one line per variation in use, in number order: given to a
+    /// participant (a live task), made (a cancelled task whose tile was already made), photographed, or in the library.
+    /// Empty while the base can still be corrected; cancelling a task before its tile is made frees it.
+    /// </summary>
+    public static async Task<IReadOnlyList<string>> FormulationLocksAsync(GlazionDbContext db, Guid baseId, CancellationToken cancellationToken)
+    {
+        var variations = db.Recipes.Where(r => r.BaseGlazeId == baseId);
+        var tasks = await db.TileTasks.AsNoTracking()
+            .Where(t => (t.CancelledAt == null || t.DoneAt != null) && variations.Any(v => v.Id == t.RecipeId))
+            .Select(t => new { t.RecipeId, Live = t.CancelledAt == null, t.ClayBody, t.AssignedUser.Username })
+            .ToListAsync(cancellationToken);
+        var photographed = await variations
+            .Where(r => db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status)) || db.RecipeImages.Any(i => i.RecipeId == r.Id))
+            .Select(r => r.Id).ToListAsync(cancellationToken);
+        var ids = tasks.Select(t => t.RecipeId).Concat(photographed).ToHashSet();
+        if (ids.Count == 0) return [];
+        var named = await variations.Where(r => ids.Contains(r.Id)).OrderBy(r => r.RecipeNumber)
+            .Select(r => new { r.Id, Label = r.Code ?? r.Name }).ToListAsync(cancellationToken);
+        return named.Select(r =>
+        {
+            var live = tasks.Where(t => t.RecipeId == r.Id && t.Live).Select(t => $"@{t.Username}").Distinct().ToList();
+            if (live.Count > 0) return $"{r.Label} is given to {string.Join(", ", live)}";
+            return photographed.Contains(r.Id) ? $"{r.Label} has been photographed" : $"{r.Label} has been made";
+        }).ToList();
+    }
 
     public const int MaxVariationsPerRequest = 100;
 

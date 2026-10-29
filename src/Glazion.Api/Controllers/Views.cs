@@ -38,10 +38,10 @@ public static class Views
         var max = await recipesQuery.MaxAsync(x => x.RecipeNumber, cancellationToken) ?? 0;
         var recipes = includeRecipes ? (await recipesQuery.OrderBy(x => x.RecipeNumber).ToListAsync(cancellationToken)).Select(r => Recipe(r, b.Code)).ToList() : null;
         var formulation = JsonSerializer.Deserialize<List<MaterialRow>>(b.FormulationJson, Json) ?? [];
-        // One base at a time only: whether the formulation can still be corrected (no tile of it made yet).
-        bool? editable = includeRecipes ? !await LabCodeService.MadeVariations(db, baseId).AnyAsync(cancellationToken) : null;
+        // One base at a time only: whether the formulation can still be corrected (none of its variations in use yet), and why not.
+        var locks = includeRecipes ? await LabCodeService.FormulationLocksAsync(db, baseId, cancellationToken) : null;
         return new BaseGlazeResponse(b.Id, b.Code, b.ParticipantCode, b.BaseNumber, b.Name, b.Description, formulation, b.DerivedFromBase?.Code, b.ChangeNote, count, max >= LabCode.MaxRecipeNumber ? null : max + 1, b.CreatedAt, recipes, b.PromotedFromRecipe?.Code,
-            b.UpdatedAt, editable);
+            b.UpdatedAt, locks is null ? null : locks.Count == 0, locks);
     }
 
     public static async Task<IReadOnlyList<BaseGlazeResponse>> BasesAsync(GlazionDbContext db, IEnumerable<Guid> ids, CancellationToken cancellationToken)

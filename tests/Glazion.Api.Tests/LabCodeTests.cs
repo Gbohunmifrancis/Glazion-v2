@@ -240,6 +240,36 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task Giving_a_variation_to_someone_locks_the_materials_and_cancelling_before_it_is_made_frees_them()
+    {
+        await using var f = new Fixture();
+        var (_, variations) = await f.InitAsync();
+        var task = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id };
+        f.Db.TileTasks.Add(task);
+        await f.Db.SaveChangesAsync();
+        MaterialRow[] changed = [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 25, "%"), new("Kaolin", 5, "%")];
+
+        // Assigned, not made yet: the participant may already be mixing it, so it no longer changes under them.
+        var base1 = await f.GetAsync("A01-B1");
+        Assert.Equal((false, "A01-B1-001 is given to @ada"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null)));
+        Assert.Equal("base_in_use", refused.Code);
+        Assert.Contains("A01-B1-001 is given to @ada", refused.Message);
+
+        // Cancelled before the tile was made: free again.
+        task.CancelledAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
+        Assert.Equal(2, (await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null))).VariationsRebuilt);
+
+        // Made, then cancelled: the tile exists, so the materials stay.
+        task.DoneAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        var made = await f.GetAsync("A01-B1");
+        Assert.Equal((false, "A01-B1-001 has been made"), (made.FormulationEditable, Assert.Single(made.FormulationLockedBecause!)));
+    }
+
+    [Fact]
     public async Task Edits_are_validated_and_an_unknown_base_is_not_found()
     {
         await using var f = new Fixture();
