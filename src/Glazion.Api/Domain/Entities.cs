@@ -25,8 +25,8 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 /// Where a tile task is (docs/tile-tasks.md). Only Cancelled and the participant's "done" are stored; InReview and Approved
 /// are read from the task's latest photo, and a rejected or failed photo puts the task back to Done (take it again).
 /// </summary>
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled }
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled, Submitted, AwaitingCapture }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled, Submitted, SubmissionApproved, SubmissionReturned }
 
 public sealed class AppUser
 {
@@ -47,8 +47,9 @@ public sealed class AppUser
 }
 
 /// <summary>
-/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation is immutable: a changed base is a
-/// new base (B3) that records which base it was derived from and what changed. Base numbers are never reused.
+/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation can be corrected only until a tile of
+/// one of its variations has been made; after that a changed base is a new base (B3) that records which base it was
+/// derived from and what changed, so existing photos keep showing the recipe they were made with. Base numbers are never reused.
 /// </summary>
 public sealed class BaseGlaze
 {
@@ -62,7 +63,7 @@ public sealed class BaseGlaze
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
-    /// <summary>Complete base formulation as material rows [{ rawName, amount, unit }]. Never updated in place.</summary>
+    /// <summary>Complete base formulation as material rows [{ rawName, amount, unit }]. Edited only before any variation is made (LabCodeService.UpdateBaseAsync).</summary>
     public string FormulationJson { get; set; } = "[]";
     public Guid? DerivedFromBaseId { get; set; }
     public BaseGlaze? DerivedFromBase { get; set; }
@@ -76,6 +77,9 @@ public sealed class BaseGlaze
     public Recipe? PromotedFromRecipe { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Last edit of the name, description, change note or formulation (null: never edited).</summary>
+    public DateTimeOffset? UpdatedAt { get; set; }
+    public Guid? UpdatedBy { get; set; }
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 }
 
@@ -216,6 +220,15 @@ public sealed class TileTask
     public string? Note { get; set; }
     /// <summary>When the current participant said the tile is made (or first photographed it). Cleared on reassignment.</summary>
     public DateTimeOffset? DoneAt { get; set; }
+    /// <summary>When the participant sent the made tile for approval, with the rest of its set. Cleared when it is returned.</summary>
+    public DateTimeOffset? SubmittedAt { get; set; }
+    /// <summary>Tasks submitted together share it, so an admin can approve the set at once.</summary>
+    public Guid? SubmissionId { get; set; }
+    /// <summary>When an admin approved the submitted tile: it is fired and now waits for its photo.</summary>
+    public DateTimeOffset? SubmissionApprovedAt { get; set; }
+    public Guid? SubmissionApprovedBy { get; set; }
+    /// <summary>Why an admin sent the submission back; shown to the participant until they submit again.</summary>
+    public string? ReturnNote { get; set; }
     public DateTimeOffset? CancelledAt { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;

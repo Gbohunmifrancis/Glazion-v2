@@ -1,7 +1,11 @@
+using System.Text.Json;
+using Glazion.Api.Chemistry;
+using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Glazion.Api.Tests;
 
@@ -137,5 +141,122 @@ public sealed class LabCodeServiceTests
         Assert.Equal(35, full.Single(x => x.RawName == "Silica").Amount);
         Assert.Equal(2, full.Single(x => x.RawName == "Rutile").Amount);
         Assert.Equal(5, full.Count);
+    }
+}
+
+public sealed class BaseGlazeEditTests
+{
+    private static readonly MaterialRow[] Leach = [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 20, "%"), new("Kaolin", 10, "%")];
+
+    private sealed class Fixture : IAsyncDisposable
+    {
+        public GlazionDbContext Db { get; } = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-edit-" + Guid.NewGuid()).Options);
+        public AppUser Admin { get; } = new() { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
+        public AppUser Ada { get; } = new() { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
+        public LabCodeService LabCodes { get; }
+        public Glazion.Api.Controllers.AdminController Controller { get; }
+        public UmfCalculationService Umf { get; }
+
+        public Fixture()
+        {
+            LabCodes = new LabCodeService(Db);
+            Umf = new UmfCalculationService(Db, new ChemistryDataProvider(TestChemistry.Data()), NullLogger<UmfCalculationService>.Instance);
+            Controller = new Glazion.Api.Controllers.AdminController(Db, null!, LabCodes, null!, NullLogger<Glazion.Api.Controllers.AdminController>.Instance)
+            {
+                ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+                {
+                    HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                    {
+                        User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                            [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, Admin.Id.ToString()), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")], "test"))
+                    }
+                }
+            };
+        }
+
+        public async Task<(BaseGlaze Base, IReadOnlyList<Recipe> Variations)> InitAsync()
+        {
+            Db.Users.AddRange(Admin, Ada);
+            await Db.SaveChangesAsync();
+            var b = await LabCodes.RegisterBaseAsync(Ada, "Leach 4321", "Clear", Leach, null, null, Admin.Id, CancellationToken.None);
+            var variations = await LabCodes.RegisterVariationsAsync(b, [new VariationInput("+ 2% ochre", null, [new MaterialRow("Ochre", 2, "%")]), new VariationInput("+ 4% ochre", null, [new MaterialRow("Ochre", 4, "%")])],
+                Ada.Id, CancellationToken.None);
+            return (b, variations);
+        }
+
+        public async Task<UpdateBaseGlazeResponse> EditAsync(string code, UpdateBaseGlazeRequest request) =>
+            Unwrap(await Controller.UpdateBaseGlaze(code, request, Umf, CancellationToken.None));
+
+        public async Task<BaseGlazeResponse> GetAsync(string code) => Unwrap(await Controller.BaseGlaze(code, CancellationToken.None));
+
+        private static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+
+        public ValueTask DisposeAsync() => Db.DisposeAsync();
+    }
+
+    private static List<string> FullRows(Recipe r) =>
+        JsonDocument.Parse(r.RecipeJson).RootElement.GetProperty("full").EnumerateArray().Select(x => $"{x.GetProperty("rawName").GetString()} {x.GetProperty("amount").GetDecimal()}").ToList();
+
+    [Fact]
+    public async Task Before_any_tile_is_made_a_new_formulation_rebuilds_every_variation_and_recalculates_stored_umf()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        var before = await f.Umf.CalculateRecipeAsync(variations[0], f.Admin.Id, true, CancellationToken.None); // the first has a stored UMF, the second not
+        Assert.True((await f.GetAsync("a01-b1")).FormulationEditable);
+
+        var result = await f.EditAsync("a01-b1", new UpdateBaseGlazeRequest(" Leach 4321 (corrected) ", null,
+            [new MaterialRow("Custer Feldspar", 45, "%"), new MaterialRow("Silica", 25, "%"), new MaterialRow("Vapenec Whiting", 20, "%"), new MaterialRow("Kaolin", 10, "%")], null));
+
+        Assert.Equal(("Leach 4321 (corrected)", "Clear", 45m), (result.Base.Name, result.Base.Description, result.Base.Formulation[0].Amount));
+        Assert.Equal((2, 1), (result.VariationsRebuilt, result.Recalculated));
+        Assert.Empty(result.RecalculationFailed);
+        Assert.NotNull(result.Base.UpdatedAt);
+        var rebuilt = await f.Db.Recipes.AsNoTracking().Where(r => r.BaseGlazeId == b.Id).OrderBy(r => r.RecipeNumber).ToListAsync();
+        Assert.Equal(["Custer Feldspar 45", "Silica 25", "Vapenec Whiting 20", "Kaolin 10", "Ochre 4"], FullRows(rebuilt[1]));
+        Assert.Equal("A01-B1", JsonDocument.Parse(rebuilt[0].RecipeJson).RootElement.GetProperty("baseCode").GetString());
+        var latest = await f.Db.RecipeCalculationResults.Where(x => x.RecipeId == variations[0].Id).OrderByDescending(x => x.CreatedAt).FirstAsync();
+        Assert.NotEqual(before.SnapshotId, latest.Id);                              // a new snapshot from the corrected rows
+        Assert.False(await f.Db.RecipeCalculationResults.AnyAsync(x => x.RecipeId == variations[1].Id)); // never calculated: left for later
+    }
+
+    [Fact]
+    public async Task Once_a_tile_is_made_the_formulation_stays_but_name_description_and_note_still_change()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, DoneAt = DateTimeOffset.UtcNow });
+        await f.Db.SaveChangesAsync();
+        Assert.False((await f.GetAsync("A01-B1")).FormulationEditable);
+
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 100, "%")], null)));
+        Assert.Equal((409, "base_in_use"), (refused.StatusCode, refused.Code));
+        Assert.Contains("A01-B1-002", refused.Message);
+
+        // The same rows again (or no rows) is not a change; the other fields go through.
+        var renamed = await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest("Leach clear", "Satin in reduction", Leach, "Typo fixed"));
+        Assert.Equal(("Leach clear", "Satin in reduction", "Typo fixed", 0), (renamed.Base.Name, renamed.Base.Description, renamed.Base.ChangeNote, renamed.VariationsRebuilt));
+        Assert.Equal(["Custer Feldspar 40", "Silica 30", "Vapenec Whiting 20", "Kaolin 10", "Ochre 4"], FullRows(await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[1].Id)));
+    }
+
+    [Fact]
+    public async Task Edits_are_validated_and_an_unknown_base_is_not_found()
+    {
+        await using var f = new Fixture();
+        await f.InitAsync();
+        Assert.Equal("invalid_name", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest("  ", null, null, null)))).Code);
+        Assert.Equal("formulation_required", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [], null)))).Code);
+        Assert.Equal("invalid_unit", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 1, "cups")], null)))).Code);
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => f.EditAsync("A01-B9", new UpdateBaseGlazeRequest("x", null, null, null)))).Code);
+    }
+
+    [Fact]
+    public async Task A_derived_base_keeps_a_change_note()
+    {
+        await using var f = new Fixture();
+        var (b, _) = await f.InitAsync();
+        var derived = await f.LabCodes.RegisterBaseAsync(f.Ada, "Leach + rutile", null, Leach, b.Code, "+ 2% rutile", f.Admin.Id, CancellationToken.None);
+        Assert.Equal("change_note_required", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync(derived.Code, new UpdateBaseGlazeRequest(null, null, null, " ")))).Code);
+        Assert.Null((await f.EditAsync(b.Code, new UpdateBaseGlazeRequest(null, null, null, ""))).Base.ChangeNote); // an original base may clear it
     }
 }

@@ -17,8 +17,8 @@ namespace Glazion.Api.Controllers;
 public sealed class AdminTasksController(GlazionDbContext db, TileTaskService tasks, IOptions<IngestionOptions> ingestion) : ControllerBase
 {
     /// <summary>
-    /// Tasks, soonest due first. stage: Assigned, Done, InReview, Approved, Cancelled (all but Cancelled when omitted).
-    /// overdue=true: past their due date with no photo in review or approved. q matches the recipe's code or name and the
+    /// Tasks, soonest due first. stage: Assigned, Done, Submitted, AwaitingCapture, InReview, Approved, Cancelled (all but
+    /// Cancelled when omitted). overdue=true: past their due date and still to make or not yet submitted. q matches the recipe's code or name and the
     /// participant's username.
     /// </summary>
     [HttpGet]
@@ -57,8 +57,8 @@ public sealed class AdminTasksController(GlazionDbContext db, TileTaskService ta
         tasks.UpdateAsync(taskId, request, User.GetUserId(), cancellationToken);
 
     /// <summary>
-    /// Moves the task to another participant, e.g. when the first did not come in. Only while no photo of it is in review
-    /// or approved. The new participant starts from "to make"; the recipe's code stays the same.
+    /// Moves the task to another participant, e.g. when the first did not come in. Only while it is to make, or made and
+    /// not yet submitted. The new participant starts from "to make"; the recipe's code stays the same.
     /// </summary>
     [HttpPost("{taskId:guid}/reassign")]
     public async Task<TileTaskDto> Reassign(Guid taskId, ReassignTileTaskRequest request, CancellationToken cancellationToken)
@@ -71,6 +71,22 @@ public sealed class AdminTasksController(GlazionDbContext db, TileTaskService ta
     [HttpPost("reassign")]
     public Task<ReassignTileTasksResponse> ReassignMany(ReassignTileTasksRequest request, CancellationToken cancellationToken) =>
         tasks.ReassignAsync(request.TaskIds ?? [], request.AssignedUserId, request.DueOn, request.Reason, null, single: false, User.GetUserId(), cancellationToken);
+
+    /// <summary>
+    /// Approves submitted tiles (stage=Submitted lists them; submissionId groups a set). Each then waits for its photo
+    /// once fired. Tiles that are not submitted are listed as skipped, with why.
+    /// </summary>
+    [HttpPost("approve")]
+    public Task<TileTaskBatchResponse> Approve(ApproveTileTasksRequest request, CancellationToken cancellationToken) =>
+        tasks.ApproveSubmissionsAsync(request.TaskIds, User.GetUserId(), cancellationToken);
+
+    /// <summary>
+    /// Sends submitted tiles back to their participant with a reason (required), made but not submitted, to fix and submit
+    /// again. Also undoes an approval while no photo has been sent.
+    /// </summary>
+    [HttpPost("return")]
+    public Task<TileTaskBatchResponse> Return(ReturnTileTasksRequest request, CancellationToken cancellationToken) =>
+        tasks.ReturnSubmissionsAsync(request.TaskIds, request.Reason, User.GetUserId(), cancellationToken);
 
     /// <summary>Withdraws the task. Only while no photo of it is in review or approved; the tile can then be assigned again.</summary>
     [HttpPost("{taskId:guid}/cancel")]

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Glazion.Api.Chemistry;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
@@ -272,6 +273,34 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant()).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
         if (id is null) throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
         return Ok(await Views.BaseAsync(db, id.Value, includeRecipes: true, cancellationToken));
+    }
+
+    /// <summary>
+    /// Corrects a base: name, description and change note always; the formulation only until a tile of one of its
+    /// variations is made (409 base_in_use after that: register a derived base). A new formulation rebuilds every
+    /// variation's full recipe and recalculates the UMF of those that had one stored.
+    /// </summary>
+    [HttpPatch("base-glazes/{code}")]
+    public async Task<ActionResult<UpdateBaseGlazeResponse>> UpdateBaseGlaze(string code, UpdateBaseGlazeRequest request, [FromServices] UmfCalculationService umf,
+        CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        var adminId = User.GetUserId();
+        var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote), adminId, cancellationToken);
+
+        // A stored UMF of the old rows would mislead search and the calculator: recalculate those that had one.
+        var rebuiltIds = rebuilt.Select(r => r.Id).ToList();
+        var calculated = await db.RecipeCalculationResults.Where(x => rebuiltIds.Contains(x.RecipeId)).Select(x => x.RecipeId).Distinct().ToListAsync(cancellationToken);
+        var failures = new List<RecalculationFailure>();
+        foreach (var recipe in rebuilt.Where(r => calculated.Contains(r.Id)).OrderBy(r => r.RecipeNumber))
+        {
+            try { await umf.CalculateRecipeAsync(recipe, adminId, true, cancellationToken); }
+            catch (ApiProblemException ex) { failures.Add(new RecalculationFailure(recipe.Code, ex.Code, ex.Message)); }
+        }
+        logger.LogInformation("Admin {AdminId} edited base {Code}: {Rebuilt} variations rebuilt, {Recalculated} recalculated, {Failed} could not be", adminId, baseGlaze.Code,
+            rebuilt.Count, calculated.Count - failures.Count, failures.Count);
+        return Ok(new UpdateBaseGlazeResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken), rebuilt.Count, calculated.Count - failures.Count, failures));
     }
 
     [HttpPost("base-glazes/{code}/recipes")]

@@ -228,6 +228,26 @@ recipe, the source is `image_only`.
 ("Absence ∆10 · Lab 1 · Without Colorants"); it is null for a blank name. A saved run read back with
 `GET /search/{id}` takes the name from the recipe as it is now, so runs saved before the field existed have it too.
 
+`source.baseCode` is the base the recipe builds on (`P01-B1` for `P01-B1-005`), null for a recipe outside the
+base register. It is always read from the recipe as it is now. Results open the recipe section (§4.7).
+
+### 4.7 Recipe section
+
+Read-only and system scoped, like search: any signed-in account sees every active recipe and every base. Editing
+stays on the admin and `/me` routes. Retired recipes (`isActive: false`) return 404 and are left out of lists.
+
+| Route | Returns |
+|---|---|
+| `GET /api/v2/recipes/{recipeId}` / `GET /api/v2/recipes/by-code/{code}` | one recipe: `materials` (the complete recipe: base + additions for a variation), `additions`, `outcomeNote`, `base` (its formulation and active `variationCount`), `chemistry` (latest stored UMF, null until calculated), `photos` (approved tiles, verified first, with signed `displayUrl`/`thumbnailUrl`, cone, atmosphere, clay body) |
+| `GET /api/v2/base-glazes/{code}` | one base: `formulation`, `variationCount`, `derivedFromBaseCode`, `changeNote`, `promotedFromRecipeCode` |
+| `GET /api/v2/base-glazes/{code}/recipes` | the base's variations by number, paged, each with `photoCount` and `coverThumbnailUrl` |
+| `GET /api/v2/recipes?search=&baseCode=` | every active recipe by lab code (uncoded ones last), paged; `search` matches name or code |
+| `GET /api/v2/base-glazes?search=&participantCode=` | every base by participant and number, paged |
+
+Lists take `cursor` and `pageSize` (default 25, max 100) and return `{ items, totalCount, nextCursor }`. Errors:
+`recipe_code_not_found` / `not_found` and `base_not_found` (404), and `validation_error` (400) for a `baseCode`
+that is not a base code.
+
 ## 5. Persistence
 
 `SearchRuns` stores the requester, query type, input hash, optional idempotency key, the full

@@ -654,7 +654,7 @@ public sealed class RecipeImageSearchService(
     {
         if (items.Count == 0) return [];
         var ids = items.Select(x => x.ImageId).ToList();
-        var assets = await db.ImageAssets.AsNoTracking().Include(x => x.Recipes).ThenInclude(x => x.Recipe)
+        var assets = await db.ImageAssets.AsNoTracking().Include(x => x.Recipes).ThenInclude(x => x.Recipe).ThenInclude(x => x!.BaseGlaze)
             .Where(x => ids.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
         var result = new List<SearchResultItem>(items.Count);
         foreach (var item in items)
@@ -662,14 +662,13 @@ public sealed class RecipeImageSearchService(
             if (!assets.TryGetValue(item.ImageId, out var asset)) continue;
             // Lab code as filename (same code everywhere). Derivatives are used when they exist; until the derivatives
             // slice ships, both URLs point at the validated original.
-            var code = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).Select(x => x.Recipe?.Code).FirstOrDefault(x => x is not null) ?? asset.Id.ToString("D");
-            var ext = ObjectKeyPolicy.ExtensionFor(asset.DeclaredContentType);
-            var display = await storage.CreateGetUrlAsync(asset.DisplayKey ?? asset.OriginalKey, $"{code}.{(asset.DisplayKey is null ? ext : "webp")}", cancellationToken);
-            var thumbnail = await storage.CreateGetUrlAsync(asset.ThumbnailKey ?? asset.OriginalKey, $"{code}-thumb.{(asset.ThumbnailKey is null ? ext : "webp")}", cancellationToken);
-            // Runs saved before results carried the recipe name get it from the recipe as it is now.
-            var source = item.Source is { MetadataVisibility: "recipe", RecipeName: null, RecipeId: { } recipeId }
-                ? item.Source with { RecipeName = NameOrNull(asset.Recipes.FirstOrDefault(x => x.RecipeId == recipeId)?.Recipe?.Name) }
-                : item.Source;
+            var code = asset.Recipes.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).Select(x => x.Recipe?.Code).FirstOrDefault(x => x is not null);
+            var (display, thumbnail) = await TilePhotoUrls.SignAsync(storage, asset, code, cancellationToken);
+            // The base code (and, for runs saved before results carried it, the recipe name) comes from the recipe as it
+            // is now, so the app can open the recipe section on the base and all its variations.
+            var source = item.Source;
+            if (source is { MetadataVisibility: "recipe", RecipeId: { } recipeId } && asset.Recipes.FirstOrDefault(x => x.RecipeId == recipeId)?.Recipe is { } recipe)
+                source = source with { RecipeName = source.RecipeName ?? NameOrNull(recipe.Name), BaseCode = recipe.BaseGlaze?.Code };
             result.Add(item with { DisplayUrl = display, ThumbnailUrl = thumbnail, Source = source });
         }
         return result;

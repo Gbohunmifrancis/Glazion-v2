@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Glazion.Api.Chat;
 using Glazion.Api.Chemistry;
+using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
 using Glazion.Api.Indexing;
@@ -418,6 +419,28 @@ public sealed class ColourantSearchTests : IAsyncDisposable
         Assert.Equal(-0.02m, rows[3].Difference);
         Assert.Equal(0.2m, rows[2].Difference);
         Assert.All(MatchCheckService.Compare(new Dictionary<string, decimal> { ["SiO2"] = 3m }, null), r => Assert.Null(r.Difference));
+    }
+
+    [Fact]
+    public async Task Match_check_lists_each_tile_beside_its_recipe_and_chemistry()
+    {
+        var rose = await TileAsync(await RecipeAsync("Alpine Rose 2.5%", ("Mason Stain 6001", 2.5)));
+        var plain = await TileAsync(await RecipeAsync("Base"));
+        var controller = new Glazion.Api.Controllers.AdminImagesController(_db, new NoStorage(), null!, Options.Create(new IngestionOptions()),
+            new MatchCheckService(_db, new NoStorage(), _chemistry), null!);
+        async Task<PagedResult<ImageTrace>> List(string? q = null, ImageSourceType? source = null, int? pageSize = null, string? cursor = null) =>
+            (await controller.Traces(null, null, source, null, null, null, null, null, q, cursor, pageSize, CancellationToken.None)).Value!;
+
+        var page = await List(pageSize: 1);
+        var newest = Assert.Single(page.Items);                                      // newest first, one page at a time
+        Assert.Equal((plain.Id, 2), (newest.ImageId, page.TotalCount));
+        var next = await List(pageSize: 1, cursor: page.NextCursor);
+        var traced = Assert.Single(next.Items);
+        Assert.Equal(rose.Id, traced.ImageId);
+        Assert.Contains(traced.Recipes[0].Materials, m => m.Name == "Mason Stain 6001" && m.Kind == "stain");
+        Assert.NotNull(traced.Chemistry);
+        Assert.Equal(rose.Id, Assert.Single((await List(q: "rose")).Items).ImageId);
+        Assert.Empty((await List(source: ImageSourceType.UserUpload)).Items);
     }
 
     [Fact]

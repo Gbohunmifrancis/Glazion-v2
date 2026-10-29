@@ -187,7 +187,7 @@ Response:
       "matchedFields": ["silica", "alumina", "fluxBalance", "cone"],
       "tile": { "variant": "…", "surface": "glossy", "opacity": "transparent", "colourFamily": "green", "clayBody": "porcelain" },
       "firing": { "coneMin": 6, "coneMax": 6, "atmosphere": "oxidation" },
-      "source": { "recordType": "…", "recipeId": "…", "recipeCode": "A03-B2-009", "recipeName": "B2 + 2% copper", "metadataVisibility": "…" },
+      "source": { "recordType": "…", "recipeId": "…", "recipeCode": "A03-B2-009", "recipeName": "B2 + 2% copper", "baseCode": "A03-B2", "metadataVisibility": "…" },
       "limitations": ["Exact firing schedule was not recorded."]
     }
   ],
@@ -204,6 +204,11 @@ Response:
 - **No results:** `items` is empty and `warnings` contains `no_reliable_match`. Say nothing close was found rather
   than showing weak matches.
 - **Feedback:** `POST /recipe-image/feedback` with `{ "searchId", "imageId", "feedback": "relevant" | "not_relevant", "note" }`.
+- **Recipe section:** send `includeRecipeMetadata: true`. From a result, open the recipe with
+  `GET /recipes/{source.recipeId}` (all materials, base, additions, UMF and every approved photo). Open its base and
+  every variation of it with `GET /base-glazes/{source.baseCode}` and `GET /base-glazes/{source.baseCode}/recipes`
+  (paged, each with `coverThumbnailUrl`). To browse everything, use `GET /recipes?search=` and `GET /base-glazes?search=`.
+  These are read only and work for every signed-in account. Details: [04-search.md §4.7](recipe-to-image/04-search.md).
 
 ## Checking the apps and the backend agree
 

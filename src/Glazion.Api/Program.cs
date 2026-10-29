@@ -49,6 +49,7 @@ try
     builder.Services.AddScoped<TileTaskService>();
 builder.Services.AddScoped<MatchCheckService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
+    builder.Services.AddScoped<RecipeLibraryService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();
     builder.Services.AddScoped<MaterialCatalog>();
     builder.Services.AddScoped<UmfCalculationService>();

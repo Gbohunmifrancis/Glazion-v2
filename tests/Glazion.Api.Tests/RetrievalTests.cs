@@ -311,10 +311,16 @@ public sealed class RecipeImageSearchServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var image = await f.AddImageAsync(BlueUmf, recipeCode: "A03-B1-001");
         var recipe = await f.Db.Recipes.SingleAsync(x => x.Code == "A03-B1-001");
-        recipe.Name = "Absence ∆10 · Lab 1 · Without Colorants"; await f.Db.SaveChangesAsync();
+        recipe.Name = "Absence ∆10 · Lab 1 · Without Colorants";
+        var baseGlaze = new BaseGlaze { Id = Guid.CreateVersion7(), OwnerUserId = f.User.Id, ParticipantCode = "A03", BaseNumber = 1, Code = "A03-B1", Name = "Absence ∆10 base" };
+        f.Db.BaseGlazes.Add(baseGlaze); recipe.BaseGlazeId = baseGlaze.Id; await f.Db.SaveChangesAsync();
         var service = f.Service();
         var run = await service.SearchAsync(UmfQuery(BlueUmf) with { IncludeRecipeMetadata = true }, f.AsUser, null, CancellationToken.None);
         Assert.Equal("Absence ∆10 · Lab 1 · Without Colorants", run.Items[0].Source.RecipeName);
+        Assert.Equal("A03-B1", run.Items[0].Source.BaseCode);                  // opens the recipe section on the base
+        Assert.Equal("A03-B1", run.ClosestMatch!.Source.BaseCode);
+        var hidden = await service.SearchAsync(UmfQuery(BlueUmf), f.AsUser, null, CancellationToken.None);
+        Assert.Null(hidden.Items[0].Source.BaseCode);                          // image_only keeps the recipe out
 
         // A run saved before results carried the name: read back, it takes the recipe's current name.
         var stored = await f.Db.SearchRuns.SingleAsync(x => x.Id == run.SearchId);
@@ -325,6 +331,7 @@ public sealed class RecipeImageSearchServiceTests
         await f.Db.SaveChangesAsync();
         var again = await service.GetAsync(run.SearchId, f.AsUser, CancellationToken.None);
         Assert.Equal("Absence ∆10 · Lab 1 · Renamed", again!.Items[0].Source.RecipeName);
+        Assert.Equal("A03-B1", again.Items[0].Source.BaseCode);
     }
 
     [Fact]
