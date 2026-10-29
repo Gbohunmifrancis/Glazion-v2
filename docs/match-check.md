@@ -22,6 +22,7 @@ Neither is part of the search's input hash, so idempotency and repeat-search beh
 | list | `GET /api/v2/admin/searches?type=&notRelevant=&userId=&q=&cursor=&pageSize=` → `PagedResult<SearchCheckSummary>`, newest first. `type`: `raw_recipe`, `recipe` or `umf`. `notRelevant=true`: only searches where the person marked a result not relevant. `q` matches the person's username or name. |
 | one | `GET /api/v2/admin/searches/{id}` → `SearchCheckDetail` |
 | image | `GET /api/v2/admin/images/{id}/trace` → `ImageTrace` (for the photo library: the same provenance, recipe and chemistry without a search) |
+| tiles | `GET /api/v2/admin/images/traces?approval=&chemistry=&source=&recipeCode=&clayBody=&importBatchId=&participantCode=&cone=&q=&cursor=&pageSize=` → `PagedResult<ImageTrace>`, newest first, up to 50 a page: every image beside its recipe and chemistry, for checking imported photos and new uploads without opening each one (meeting 2026-10-28). Filters as `GET /admin/images`; `source`: `Import` or `UserUpload`. |
 
 `SearchCheckDetail`:
 

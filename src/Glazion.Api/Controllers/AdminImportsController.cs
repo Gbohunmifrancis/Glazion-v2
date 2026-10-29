@@ -300,6 +300,31 @@ public sealed class AdminImagesController(GlazionDbContext db, IR2ObjectStorage 
         return NoContent();
     }
 
+    /// <summary>
+    /// Match check's tile list: each image beside its recipe (materials, base, additions) and chemistry, newest first, so
+    /// imported photos and new uploads can be checked against what they claim to show. Same filters as the photo list,
+    /// plus source (Import or UserUpload). Up to 50 per page.
+    /// </summary>
+    [HttpGet("traces")]
+    public async Task<ActionResult<PagedResult<ImageTrace>>> Traces([FromQuery] ApprovalStatus? approval, [FromQuery] ChemistryStatus? chemistry, [FromQuery] ImageSourceType? source,
+        [FromQuery] string? recipeCode, [FromQuery] string? clayBody, [FromQuery] Guid? importBatchId, [FromQuery] string? participantCode, [FromQuery] string? cone,
+        [FromQuery] string? q, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
+    {
+        IQueryable<ImageAsset> query;
+        try
+        {
+            query = AdminImageFilter.Apply(db.ImageAssets.AsNoTracking(),
+                new AdminImageQuery(approval, null, chemistry, recipeCode, clayBody, importBatchId, participantCode, cone, null, q), ingestionOptions.Value);
+        }
+        catch (ApiProblemException ex) { return ApiProblems.ToResult(HttpContext, ex); }
+        if (source is { } s) query = query.Where(x => x.SourceType == s);
+        return await Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => x.Id), cursor, pageSize, async ids =>
+        {
+            var traces = await matchCheck.TraceAsync(ids, null, cancellationToken);
+            return (IReadOnlyList<ImageTrace>)ids.Where(traces.ContainsKey).Select(id => traces[id]).ToList();
+        }, cancellationToken, maxPageSize: 50);
+    }
+
     /// <summary>Where the image came from and the recipe and UMF it carries (Match check), to confirm its chemistry link.</summary>
     [HttpGet("{imageId:guid}/trace")]
     public async Task<ActionResult<ImageTrace>> Trace(Guid imageId, CancellationToken cancellationToken) =>
