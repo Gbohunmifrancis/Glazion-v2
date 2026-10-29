@@ -15,7 +15,7 @@ internal static class TestChemistry
     public static readonly KeyValuePair<string, double>[] Oxides =
     [
         new("SiO2", 60.0843), new("Al2O3", 101.961), new("CaO", 56.077), new("K2O", 94.196), new("Na2O", 61.979), new("MgO", 40.304), new("Fe2O3", 159.687),
-        new("B2O3", 69.62), new("ZnO", 81.38), new("PbO", 223.2), new("FeO", 71.84)  // test-only weights
+        new("B2O3", 69.62), new("ZnO", 81.38), new("PbO", 223.2), new("FeO", 71.84), new("V2O5", 181.88)  // test-only weights
     ];
 
     public static (string, IReadOnlyList<KeyValuePair<string, JsonElement>>, double?) M(string name, object analysis, double? loi = null) =>
@@ -233,13 +233,28 @@ public sealed class GlazeChemistryTests
     [Fact]
     public void Calculator_umf_is_accepted_by_the_vector_schema_with_outside_oxides_reported()
     {
-        var data = new ChemistryData(TestChemistry.Oxides, [TestChemistry.M("Iron Feldspar", new Dictionary<string, double> { ["SiO2"] = 65, ["Al2O3"] = 18, ["K2O"] = 12, ["FeO"] = 2 })], []);
-        var umf = GlazeChemistry.CalculateRecipe([TestChemistry.Row("Iron Feldspar", 100)], data)!.Chem.Umf;
+        var data = new ChemistryData(TestChemistry.Oxides, [TestChemistry.M("Vanadium Feldspar", new Dictionary<string, double> { ["SiO2"] = 65, ["Al2O3"] = 18, ["K2O"] = 12, ["V2O5"] = 2 })], []);
+        var umf = GlazeChemistry.CalculateRecipe([TestChemistry.Row("Vanadium Feldspar", 100)], data)!.Chem.Umf;
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(umf));
         var validation = ChemistrySchema.ValidateUmf(doc.RootElement);
         Assert.True(validation.IsValid, string.Join(",", validation.Errors));
-        Assert.Contains("oxide_outside_vector_schema:FeO", validation.Warnings);
+        Assert.Contains("oxide_outside_vector_schema:V2O5", validation.Warnings);
+        Assert.DoesNotContain("V2O5", validation.Umf.Keys);
+    }
+
+    [Fact]
+    public void Ferrous_iron_counts_as_iron_in_the_vector_schema()
+    {
+        // Iron Oxide Black: FeO beside Fe2O3. Two FeO carry the iron of one Fe2O3.
+        using var doc = JsonDocument.Parse("""{"CaO":0.7,"K2O":0.3,"Al2O3":0.4,"SiO2":3.2,"Fe2O3":0.04,"FeO":0.02}""");
+        var validation = ChemistrySchema.ValidateUmf(doc.RootElement);
+        Assert.True(validation.IsValid, string.Join(",", validation.Errors));
+        Assert.Equal(0.05m, validation.Umf["Fe2O3"]);
         Assert.DoesNotContain("FeO", validation.Umf.Keys);
+        Assert.Empty(validation.Warnings);
+
+        using var ferrousOnly = JsonDocument.Parse("""{"CaO":1,"SiO2":3,"FeO":0.1}""");
+        Assert.Equal(0.05m, ChemistrySchema.ValidateUmf(ferrousOnly.RootElement).Umf["Fe2O3"]);
     }
 
     [Fact]

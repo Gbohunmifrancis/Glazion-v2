@@ -34,21 +34,43 @@ A saved search run is the one thing tied to a person: it is read back by whoever
 | `recipe` | `recipeId`, or a lab code in `recipeCode` (`A03-B2-009`) | Any active recipe, whoever created it (recipes are system scoped). Uses its newest calculation snapshot; with none, its chemistry is calculated from its own material rows for this search, nothing is stored, and `warnings` carries `calculated_for_this_search`. No snapshot and no usable rows → `422 recipe_chemistry_unavailable`. Unknown or inactive → `404 recipe_not_found`. |
 | `raw_recipe` | `materials: [{rawName, amount, unit}]` (or `materialId` from the materials dropdown) | **The main way to search: the materials of a recipe.** Calculated with the ported client calculator ([umf-calculator.md](../umf-calculator.md)) into a UMF, and its stains read off separately (§2.1). Every row must resolve to a material in the list, otherwise `422 materials_unresolved` lists each row's status and suggestions; rows are never dropped silently (R2I-02, UMF-02). Mixed units are rejected. |
 
-### 2.1 Stains and other materials without an oxide analysis
+### 2.1 Colorants: metallic oxides and stains
 
 A stain such as Mason 6001 has no oxide analysis in the materials list, so it adds nothing to a UMF: base +
 2.5% Alpine Rose, base + 10% Alpine Rose and the plain base have exactly the same UMF. In the production
 corpus that is 318 variations of `P01-B1` on one chemistry vector. The UMF alone cannot pick the right tile.
 
-So every query and every tile also carries its **colourant mix**: each material with no analysis and its
-amount per 100 parts of the analysed materials (base 100 + 2.5 stain → 2.5), read from the calculator's lines
-(`Colourants`, `colourants-v1`). It is compared as a weighted Jaccard (Σ min / Σ max per material): the same
-stain at the same amount scores 1, 2.5% against 5% scores 0.5, another stain or none scores 0, and two
-glazes with no such material score 1. It is its own ranker dimension (§4).
+So every query and every tile also carries its **stain mix**: each stain (or colorant whose analysis is
+missing) and its amount per 100 parts of the analysed materials (base 100 + 2.5 stain → 2.5), read from the
+calculator's lines (`Colourants`, `colourants-v2`). Version 1 counted every material with no analysis;
+version 2 counts only the stain and colorant categories, so a data gap such as Marblewhite Whiting is no
+longer compared as if it were a stain.
 
-845 of the 2,830 shipped materials have no analysis. 333 of them are stains; the rest are data gaps (for
-example Marblewhite Whiting). Each such material in a query adds a warning
-`no_oxide_analysis:<name>`, because the UMF the search shows leaves it out.
+Metallic oxides are in the UMF, but the whole-UMF comparison (§4.1) cannot see them: 0.03 of cobalt is lost
+next to 3 of silica, so a copper green scored as close to an iron recipe as another iron tile did. Since
+ranker 1.2.0 both kinds are compared together as one **colorant** dimension (`ColorantMatch`,
+`colorant-match-v1`):
+
+- **Metallic oxides** are read from each UMF as sent or stored: Fe₂O₃ (FeO counted as Fe₂O₃, two FeO to one
+  Fe₂O₃), CoO, CuO, Cr₂O₃, MnO, NiO, V₂O₅ and TiO₂.
+- **Stains** join only when both sides know them (not for a `umf` query, nor a tile with no recorded
+  materials).
+- Each amount is counted in **tints**, the amount that gives a light but clear colour in a typical glaze:
+  1% Fe₂O₃, 0.1% CoO, 0.5% CuO, 0.2% Cr₂O₃, 1% MnO, 0.5% NiO, 2% V₂O₅, 3% TiO₂ (as UMF amounts in a glaze of
+  about 280 g per unity), and 1 part of stain per 100 of base. So 0.1% cobalt weighs as much as 1% iron.
+- Less than a quarter of a tint counts as none, which ignores the iron and titanium clays and feldspars carry.
+- The two glazes are compared as overlap with one tint of slack: (Σ min + 1) / (Σ max + 1) over oxides and
+  stains. The same colorants in the same amounts score 1, and so do two glazes with none. Double the amount of
+  the same colorant scores about 0.6, and a different colorant about 0.1–0.25.
+
+845 of the 2,830 shipped materials have no analysis. 333 of them are stains; the rest are data gaps.
+Each such material in a query adds a warning `no_oxide_analysis:<name>`, because the UMF the search shows
+leaves it out.
+
+Recipe rows stored with a name potters use rather than the material's own (the catalog's aliases, such as
+"Shell Pink 6000" for Stain 6000 or "RIO" for Iron Oxide Red) are pointed at that material before they are
+calculated (`UmfCalculationService.WithAliases`). Before, the calculator skipped them, so such a stain read as
+no stain at all.
 
 A lab-coded variation becomes searchable by its code once `POST /api/v2/recipes/by-code/{code}/calculate`
 has stored its snapshot; before that, searching by its code returns `recipe_chemistry_unavailable`.
@@ -85,9 +107,10 @@ The response adds, without changing `items`:
 |-------|---------|
 | `query.umf` | The UMF the search used: calculated from the materials for `raw_recipe`, the snapshot's for `recipe`. |
 | `query.colourants` | `[{ materialId, name, percentOfBase }]`; null for a `umf` query (unknown). |
+| `query.colorantMaterials` | Every colorant in the recipe, for showing: `[{ materialId, name, kind, percentOfBase }]`, `kind` `metallic_oxide` or `stain` (the material's category), per 100 parts of the rest of the recipe, largest first. Null for a `umf` query. `colourants` stays the stain mix the ranking compares (§2.1). |
 | `closestMatch` | The best image (same object as `items[0]`). |
 | `similar` | Other recipes, one image each, best first; may include recipes beyond `topK`. Feedback is accepted on them. |
-| `scoreBreakdown.colourantSimilarity` | §2.1; null when either side's stains are unknown. |
+| `scoreBreakdown.colourantSimilarity` | The colorant dimension, both kinds (§2.1); null only when the tile has no chemistry. |
 
 Image KNN (step 5) runs only for image queries, which this release does not accept.
 
@@ -95,15 +118,19 @@ If one modality's vector query fails, search continues on the other and adds
 `chemistry_search_unavailable` or `text_search_unavailable` to `warnings`. If both fail the
 response is `503 vector_index_unavailable`.
 
-## 4. Ranker `hybrid-ranker-1.1.0`
+## 4. Ranker `hybrid-ranker-1.2.0`
 
 ```
 finalScore = Σ wᵢ·sᵢ / Σ wᵢ   over available dimensions
-             w = chemistry 0.55, firing 0.20, labelOrText 0.15, image 0.10, colourant 0.30   (Retrieval:Weights)
+             w = chemistry 0.55, firing 0.20, labelOrText 0.15, image 0.10, colourant 0.45   (Retrieval:Weights)
 ```
 
-1.1.0 adds the colourant dimension (§2.1). It is dropped for a `umf` query, whose stains are unknown, and for
-a tile whose materials are not recorded (a supplied-UMF import); those results say so in `limitations`.
+1.1.0 added a stain dimension. 1.2.0 makes it the colorant dimension, both kinds (§2.1), and raises its weight
+from 0.30 to 0.45: the colour is what a person sees first. It is dropped only for a tile with no chemistry. A
+`umf` query still takes part with its metallic oxides; stains are left out when either side's are unknown, and
+the result says so in `limitations`. A colorant similarity below 0.5 lowers the confidence band by one (a
+clearly different colour is not a close match, however close the base glaze), and below 0.8 the result says
+"Colorants differ: you searched …; this tile has …".
 
 Unavailable dimensions are dropped and the rest renormalised (PRD §5.6). Weights, thresholds,
 and every version are written into the run snapshot.
@@ -256,6 +283,13 @@ which 60 tiles of another stain share the query's exact UMF; the 2.5% tile still
 stain is the first suggestion, then the other stain and the plain base, and a saved search returns the same.
 End to end on PostgreSQL 16 with the in-memory index, then again after switching to Pinecone stand-ins
 (22- and 256-dimension indexes): all 63 images were re-sent at startup and the search gave the same results.
+
+Colorants (2026-10-27, ranker 1.2.0): unit tests cover the tint arithmetic, stains joining only when both
+sides know them, FeO counted as iron, aliases in recipe rows, and data gaps no longer counted as stains. A
+search for base + 1.5% red iron oxide ranks the iron tiles first, then the plain base, then copper and
+chrome greens of the same base with a lower band; a UMF typed by hand ranks the same way. A before/after run
+of 7 searches over a real cone 6 base with 12 colour variations (real materials and calculator) is written up
+in the matching report of 27 October 2026.
 
 Unit tests cover the firing table, chemistry comparison, renormalisation, bands, hard filters,
 stale and rejected vector exclusion, `no_reliable_match`, idempotency, re-authorisation on read,

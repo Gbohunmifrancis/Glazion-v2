@@ -41,9 +41,14 @@ public sealed record RecipeImageSearchResponse(
     IReadOnlyList<SearchResultItem> Items, IReadOnlyList<string> Warnings, DateTimeOffset CreatedAt,
     SearchResultItem? ClosestMatch = null, IReadOnlyList<SearchResultItem>? Similar = null);
 
-/// <summary><c>umf</c> is the chemistry the search used (calculated from the materials for raw_recipe); <c>colourants</c> the stains it found (null when unknown, e.g. a UMF query).</summary>
+/// <summary>
+/// <c>umf</c> is the chemistry the search used (calculated from the materials for raw_recipe); <c>colourants</c> the
+/// stains it compared (null when unknown, e.g. a UMF query); <c>colorantMaterials</c> every colorant in the recipe, metallic
+/// oxides and stains, with its amount, for showing (null when the materials are unknown).
+/// </summary>
 public sealed record SearchQuerySummary(string Type, string InputHash, string? CalculationProfile, string? RecipeCode,
-    IReadOnlyDictionary<string, decimal>? Umf = null, IReadOnlyList<Glazion.Api.Chemistry.Colourant>? Colourants = null);
+    IReadOnlyDictionary<string, decimal>? Umf = null, IReadOnlyList<Glazion.Api.Chemistry.Colourant>? Colourants = null,
+    IReadOnlyList<Glazion.Api.Chemistry.ColorantMaterial>? ColorantMaterials = null);
 public sealed record SearchRankerSummary(string Version, int CandidateCount, int ReturnedCount, double MinimumConfidence);
 
 public sealed record SearchResultItem(
