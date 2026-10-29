@@ -77,6 +77,9 @@ public sealed class BaseGlaze
     public Recipe? PromotedFromRecipe { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>How its tiles are fired: cone ("6", "06") and atmosphere (oxidation, reduction, neutral). Its variations inherit them.</summary>
+    public string? Cone { get; set; }
+    public string? Atmosphere { get; set; }
     /// <summary>Last edit of the name, description, change note or formulation (null: never edited).</summary>
     public DateTimeOffset? UpdatedAt { get; set; }
     public Guid? UpdatedBy { get; set; }
@@ -142,6 +145,13 @@ public sealed class Recipe
     public string? Code { get; set; }
     /// <summary>Additions on top of the base formulation as material rows [{ rawName, amount, unit }].</summary>
     public string AdditionsJson { get; set; } = "[]";
+    /// <summary>A firing of its own, when it differs from its base's; null takes the base's (or none, for a recipe outside the register).</summary>
+    public string? Cone { get; set; }
+    public string? Atmosphere { get; set; }
+    /// <summary>The cone the tile is fired to: its own, else its base's.</summary>
+    public string? FiringCone => Cone ?? BaseGlaze?.Cone;
+    /// <summary>The atmosphere the tile is fired in: its own, else its base's.</summary>
+    public string? FiringAtmosphere => Atmosphere ?? BaseGlaze?.Atmosphere;
     /// <summary>Free-text outcome ("failed: crawled", "keeper") recorded against the number that stays assigned to this test.</summary>
     public string? OutcomeNote { get; set; }
     public bool IsActive { get; set; } = true;

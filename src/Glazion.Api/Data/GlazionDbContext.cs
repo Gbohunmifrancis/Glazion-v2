@@ -51,6 +51,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<BaseGlaze>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.Cone).HasMaxLength(8);
+            entity.Property(x => x.Atmosphere).HasMaxLength(16);
             entity.Property(x => x.ParticipantCode).HasMaxLength(8).IsRequired();
             entity.Property(x => x.Code).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
@@ -91,6 +93,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<Recipe>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.Cone).HasMaxLength(8);
+            entity.Property(x => x.Atmosphere).HasMaxLength(16);
             entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
             entity.Property(x => x.RecipeJson).HasColumnType("jsonb");
             entity.Property(x => x.SourceType).HasConversion<string>().HasMaxLength(16);

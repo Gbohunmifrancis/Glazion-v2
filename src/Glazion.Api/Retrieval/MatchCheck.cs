@@ -253,7 +253,8 @@ public sealed class MatchCheckService(GlazionDbContext db, IR2ObjectStorage stor
     {
         var data = chemistry.TryGet(out var loaded, out _) ? loaded : null;
         return new Glazion.Api.Tasks.TaskRecipeDto(string.IsNullOrWhiteSpace(recipe.Description) ? null : recipe.Description, recipe.BaseGlaze?.Code, recipe.BaseGlaze?.Name,
-            recipe.BaseGlaze is null ? [] : Rows(recipe.BaseGlaze.FormulationJson, null, data), Rows(recipe.AdditionsJson, null, data), RecipeMaterials(recipe, data));
+            recipe.BaseGlaze is null ? [] : Rows(recipe.BaseGlaze.FormulationJson, null, data), Rows(recipe.AdditionsJson, null, data), RecipeMaterials(recipe, data),
+            recipe.FiringCone, recipe.FiringAtmosphere);
     }
 
     private IReadOnlyList<MatchCheckMaterial> RecipeMaterials(Recipe recipe, ChemistryData? data)

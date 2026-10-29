@@ -234,7 +234,7 @@ public sealed class TileTaskTests
     public async Task The_participants_list_carries_each_recipe_as_mixed()
     {
         await using var f = await new Fixture().InitAsync();
-        var baseGlaze = new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, ParticipantCode = "A01", BaseNumber = 1, Code = "A01-B1", Name = "Leach",
+        var baseGlaze = new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, ParticipantCode = "A01", BaseNumber = 1, Code = "A01-B1", Name = "Leach", Cone = "6", Atmosphere = "oxidation",
             FormulationJson = """[{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Kaolin","amount":70,"unit":"%"}]""" };
         f.Db.BaseGlazes.Add(baseGlaze);
         var celadon = await f.Db.Recipes.SingleAsync(r => r.Id == f.Celadon.Id);
@@ -258,7 +258,7 @@ public sealed class TileTaskTests
         var list = (IReadOnlyList<TileTaskDto>)((Microsoft.AspNetCore.Mvc.ObjectResult)await controller.List(null, null, null, CancellationToken.None)).Value!;
 
         var recipe = Assert.Single(list).Recipe!;
-        Assert.Equal(("A01-B1", "Leach"), (recipe.BaseCode, recipe.BaseName));
+        Assert.Equal(("A01-B1", "Leach", "6", "oxidation"), (recipe.BaseCode, recipe.BaseName, recipe.Cone, recipe.Atmosphere));
         Assert.Equal(["Silica", "Kaolin"], recipe.Base.Select(m => m.Name));
         Assert.Equal(("Ochre", 2m), (Assert.Single(recipe.Additions).Name, recipe.Additions[0].Amount));
         Assert.Equal(3, recipe.Materials.Count);

@@ -67,7 +67,7 @@ Participant (their own tasks only; cancelled ones never show):
 
 | Call | Endpoint |
 |---|---|
-| list | `GET /api/v2/me/tasks?stage=` → to make and waiting for a photo first (soonest due first), then in review, then approved; a plain array unless `cursor`/`pageSize`. Each task carries `recipe`: `{ description, baseCode, baseName, base, additions, materials }`, rows with their `kind` (`colorant` for a metallic oxide, `stain`, `clay`, …), so the app can show the recipe and swipe through them |
+| list | `GET /api/v2/me/tasks?stage=` → to make and waiting for a photo first (soonest due first), then in review, then approved; a plain array unless `cursor`/`pageSize`. Each task carries `recipe`: `{ description, baseCode, baseName, base, additions, materials, cone, atmosphere }`, rows with their `kind` (`colorant` for a metallic oxide, `stain`, `clay`, …), so the app can show the recipe and swipe through them |
 | one | `GET /api/v2/me/tasks/{id}` (with `recipe`) |
 | done | `POST /api/v2/me/tasks/{id}/done` (saying it twice changes nothing) |
 | undo done | `DELETE /api/v2/me/tasks/{id}/done` (409 `task_photo_sent` once a photo was sent) |

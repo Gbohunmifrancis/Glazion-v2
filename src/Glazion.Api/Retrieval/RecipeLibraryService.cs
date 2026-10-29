@@ -17,10 +17,12 @@ public sealed record RecipeSummaryDto(Guid Id, string? Code, string Name, string
 /// <summary>
 /// One recipe. materials is the complete recipe (base + additions for a lab-coded variation); base is the base it builds
 /// on (null for a recipe outside the register); chemistry is its latest stored UMF, null until it has been calculated.
+/// cone and atmosphere: how its tiles are fired, its own or its base's.
 /// </summary>
 public sealed record RecipeDetailDto(Guid Id, string? Code, string Name, string Description, int? RecipeNumber,
     IReadOnlyList<MaterialRow> Materials, IReadOnlyList<MaterialRow> Additions, string? OutcomeNote,
-    BaseGlazeSummaryDto? Base, RecipeChemistryDto? Chemistry, IReadOnlyList<RecipePhotoDto> Photos, DateTimeOffset CreatedAt);
+    BaseGlazeSummaryDto? Base, RecipeChemistryDto? Chemistry, IReadOnlyList<RecipePhotoDto> Photos, DateTimeOffset CreatedAt,
+    string? Cone = null, string? Atmosphere = null);
 
 public sealed record RecipeChemistryDto(IReadOnlyDictionary<string, decimal> Umf, string CalculationProfile, string CalculationVersion, DateTimeOffset CalculatedAt);
 
@@ -110,7 +112,7 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         var materials = MaterialsOf(recipe);
         if (materials.Count == 0 && recipe.BaseGlaze is not null) materials = LabCodeService.Combine(Rows(recipe.BaseGlaze.FormulationJson), additions);
         return new RecipeDetailDto(recipe.Id, recipe.Code, recipe.Name, recipe.Description, recipe.RecipeNumber, materials, additions, recipe.OutcomeNote,
-            baseSummary, chemistry, photos, recipe.CreatedAt);
+            baseSummary, chemistry, photos, recipe.CreatedAt, recipe.FiringCone, recipe.FiringAtmosphere);
     }
 
     private async Task<IReadOnlyList<RecipeSummaryDto>> SummariesAsync(List<Recipe> recipes)

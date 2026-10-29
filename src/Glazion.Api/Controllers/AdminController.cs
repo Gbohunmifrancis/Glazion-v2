@@ -173,7 +173,11 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     public async Task<ActionResult<RecipeDto>> CreateRecipe(CreateRecipeRequest request, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 180) throw ApiProblems.Validation("name", "A recipe name of at most 180 characters is required.");
-        var entity = new Recipe { Id = Guid.NewGuid(), Name = request.Name.Trim(), Description = request.Description?.Trim() ?? string.Empty, RecipeJson = NormalizeRecipeJson(request.RecipeJson) };
+        var entity = new Recipe
+        {
+            Id = Guid.NewGuid(), Name = request.Name.Trim(), Description = request.Description?.Trim() ?? string.Empty, RecipeJson = NormalizeRecipeJson(request.RecipeJson),
+            Cone = Firing.Apply(null, Firing.NormalizeCone(request.Cone)), Atmosphere = Firing.Apply(null, Firing.NormalizeAtmosphere(request.Atmosphere))
+        };
         db.Recipes.Add(entity);
         await db.SaveChangesAsync(cancellationToken);
         return Created($"/api/v2/admin/recipes/{entity.Id}", Views.Recipe(entity, null));
@@ -194,6 +198,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             recipe.Name = request.Name.Trim();
         }
         if (request.Description is not null) recipe.Description = request.Description.Trim();
+        if (request.Cone is not null || request.Atmosphere is not null) await labCodes.SetRecipeFiringAsync(recipe, new FiringInput(request.Cone, request.Atmosphere), cancellationToken);
         if (request.IsActive is { } active) recipe.IsActive = active;
         recipe.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
@@ -204,12 +209,13 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     public async Task<ActionResult<RecipeDto>> RecipeByCode(string code, CancellationToken cancellationToken) =>
         Ok(Views.Recipe(await labCodes.FindByCodeAsync(code, cancellationToken) ?? throw new ApiProblemException(404, "recipe_code_not_found", "Not found", $"Recipe code '{code}' was not found.")));
 
-    /// <summary>Outcome and active flag only. The number and the formulation of a coded recipe are never edited.</summary>
+    /// <summary>Outcome, active flag and its own firing (until it is in use). The number and the formulation of a coded recipe are never edited.</summary>
     [HttpPatch("recipes/by-code/{code}")]
     public async Task<ActionResult<RecipeDto>> UpdateRecipeOutcome(string code, UpdateRecipeRequest request, CancellationToken cancellationToken)
     {
         var recipe = await labCodes.FindByCodeAsync(code, cancellationToken) ?? throw new ApiProblemException(404, "recipe_code_not_found", "Not found", $"Recipe code '{code}' was not found.");
         if (request.OutcomeNote is not null) recipe.OutcomeNote = request.OutcomeNote.Trim() is { Length: > 0 } note ? (note.Length > 500 ? note[..500] : note) : null;
+        if (request.Cone is not null || request.Atmosphere is not null) await labCodes.SetRecipeFiringAsync(recipe, new FiringInput(request.Cone, request.Atmosphere), cancellationToken);
         if (request.IsActive is { } active) recipe.IsActive = active;
         recipe.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
@@ -246,7 +252,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         if (request.UserId is { } id) owner = await db.Users.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
         else if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) owner = await db.Users.SingleOrDefaultAsync(x => x.ParticipantCode == LabCode.NormalizeParticipant(request.ParticipantCode), cancellationToken);
         if (owner is null) throw new ApiProblemException(400, "participant_not_found", "Participant not found", "Provide the participantCode (e.g. A03) or userId of an existing participant.");
-        var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, User.GetUserId(), cancellationToken);
+        var entity = await labCodes.RegisterBaseAsync(owner, request.Name, request.Description, request.Formulation ?? [], request.DerivedFromBaseCode, request.ChangeNote, User.GetUserId(), cancellationToken,
+            new FiringInput(request.Cone, request.Atmosphere));
         return Created($"/api/v2/admin/base-glazes/{entity.Code}", await Views.BaseAsync(db, entity.Id, includeRecipes: false, cancellationToken));
     }
 
@@ -287,7 +294,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
         var adminId = User.GetUserId();
-        var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote), adminId, cancellationToken);
+        var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote, new FiringInput(request.Cone, request.Atmosphere)), adminId, cancellationToken);
 
         // A stored UMF of the old rows would mislead search and the calculator: recalculate those that had one.
         var rebuiltIds = rebuilt.Select(r => r.Id).ToList();
@@ -308,7 +315,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     {
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
-        var recipe = await labCodes.RegisterVariationAsync(baseGlaze, request.Name, request.Description, request.Additions ?? [], baseGlaze.OwnerUserId, cancellationToken);
+        var recipe = (await labCodes.RegisterVariationsAsync(baseGlaze, [new VariationInput(request.Name, request.Description, request.Additions ?? [], new FiringInput(request.Cone, request.Atmosphere))],
+            baseGlaze.OwnerUserId, cancellationToken))[0];
         return Created($"/api/v2/admin/recipes/by-code/{recipe.Code}", Views.Recipe(recipe, baseGlaze.Code));
     }
 
@@ -358,7 +366,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             if (b.UserId is { } id) owner = await db.Users.SingleOrDefaultAsync(x => x.Id == id, cancellationToken);
             else if (!string.IsNullOrWhiteSpace(b.ParticipantCode)) owner = await db.Users.SingleOrDefaultAsync(x => x.ParticipantCode == LabCode.NormalizeParticipant(b.ParticipantCode), cancellationToken);
             if (owner is null) throw new ApiProblemException(400, "participant_not_found", "Participant not found", "Provide the participantCode (e.g. A03) or userId of an existing participant.");
-            baseGlaze = await labCodes.RegisterBaseAsync(owner, b.Name, b.Description, b.Formulation ?? [], b.DerivedFromBaseCode, b.ChangeNote, User.GetUserId(), cancellationToken);
+            baseGlaze = await labCodes.RegisterBaseAsync(owner, b.Name, b.Description, b.Formulation ?? [], b.DerivedFromBaseCode, b.ChangeNote, User.GetUserId(), cancellationToken,
+                new FiringInput(b.Cone, b.Atmosphere));
         }
         else baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == request.BaseCode!.Trim().ToUpperInvariant(), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {request.BaseCode} does not exist.");
@@ -374,7 +383,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     }
 
     internal static IReadOnlyList<VariationInput> ToInputs(RegisterVariationsRequest request) =>
-        (request.Variations ?? []).Select(v => new VariationInput(v?.Name ?? string.Empty, v?.Description, v?.Additions)).ToList();
+        (request.Variations ?? []).Select(v => new VariationInput(v?.Name ?? string.Empty, v?.Description, v?.Additions, new FiringInput(v?.Cone, v?.Atmosphere))).ToList();
 
     // ---- Capture codes ----
 

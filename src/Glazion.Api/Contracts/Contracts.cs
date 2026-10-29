@@ -29,9 +29,12 @@ public sealed record SetPasswordResponse(int SessionsEnded);
 /// tile tasks, one per clay body at most) are filled on the admin recipes list only.
 /// </summary>
 public sealed record RecipeDto(Guid Id, string Name, string Description, string? RecipeJson, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
-    string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote, string? BaseName = null, IReadOnlyList<Tasks.TileTaskDto>? Tasks = null);
-public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson);
-public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive);
+    string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote, string? BaseName = null, IReadOnlyList<Tasks.TileTaskDto>? Tasks = null,
+    string? Cone = null, string? Atmosphere = null, string? FiringCone = null, string? FiringAtmosphere = null);
+// cone/atmosphere on a recipe: its own firing (null takes its base's). firingCone/firingAtmosphere: what its tiles are fired to, its own or its base's.
+public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson, string? Cone = null, string? Atmosphere = null);
+/// <summary>cone and atmosphere: null leaves them, "" clears them; refused once the recipe is given to someone, made or photographed.</summary>
+public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive, string? Cone = null, string? Atmosphere = null);
 
 public sealed record CaptureCodeDto(Guid Id, string? PlainCode, string MaskedSuffix, Guid AssignedUserId, string? AssignedUsername, string? LabelPrefix, bool IsActive,
     DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, DateTimeOffset? RevokedAt, int RecipeCount);
@@ -125,8 +128,11 @@ public sealed record CompleteImportRecordsResponse(Guid BatchId, IReadOnlyList<I
 public sealed record ImportRecordResponse(Guid Id, string ExternalRecordId, string ObjectKey, ImportRecordStatus Status, string? FailureCode, string? FailureDetail, Guid? ImageId, QualityStatus? QualityStatus, ApprovalStatus? ApprovalStatus, ChemistryStatus? ChemistryStatus, string ChemistryWarningsJson, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt);
 
 // ---- Lab codes: base-glaze register and coded variations ----
-public sealed record RegisterBaseGlazeRequest(string? ParticipantCode, Guid? UserId, string Name, string? Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote);
-public sealed record RegisterVariationRequest(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions);
+/// <summary>cone ("6", "06") and atmosphere (oxidation, reduction, neutral): how its tiles are fired; its variations inherit them.</summary>
+public sealed record RegisterBaseGlazeRequest(string? ParticipantCode, Guid? UserId, string Name, string? Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote,
+    string? Cone = null, string? Atmosphere = null);
+/// <summary>cone and atmosphere: only when this variation is fired differently from its base.</summary>
+public sealed record RegisterVariationRequest(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions, string? Cone = null, string? Atmosphere = null);
 /// <summary>
 /// Several variations of one base in one call (e.g. a stain at 2, 5, 7.5 and 10%). All are numbered together or none
 /// is created. captureCodeId (admin only) also assigns every new recipe to that capture code.
@@ -147,12 +153,14 @@ public sealed record RegisterBaseWithVariationsRequest(RegisterBaseGlazeRequest?
 public sealed record AssignVariationsRequest(Guid AssignedUserId, IReadOnlyCollection<string>? ClayBodies, DateOnly? DueOn, string? Note);
 /// <summary>The base, the variations numbered under it, and the tasks made from them (null when not assigned).</summary>
 public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned);
-public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive);
+/// <summary>cone and atmosphere: the variation's own firing (null leaves it, "" goes back to the base's); refused once it is in use.</summary>
+public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive, string? Cone = null, string? Atmosphere = null);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
-    string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null, IReadOnlyList<string>? FormulationLockedBecause = null);
+    string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null, IReadOnlyList<string>? FormulationLockedBecause = null,
+    string? Cone = null, string? Atmosphere = null);
 
 /// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once any variation is given to someone, made or photographed).</summary>
-public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote);
+public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, string? Cone = null, string? Atmosphere = null);
 
 /// <summary>
 /// variationsRebuilt: variations whose full recipe was rebuilt from the new formulation. recalculated: those whose stored

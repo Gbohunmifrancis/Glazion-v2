@@ -21,10 +21,11 @@ public sealed record TileTaskDto(
 
 /// <summary>
 /// A task's recipe as the participant mixes it: the base's rows, what this variation adds (the colorants, usually), and
-/// the whole. Each row has its kind (colorant for a metallic oxide, stain, clay, …) so colorants can stand out.
+/// the whole. Each row has its kind (colorant for a metallic oxide, stain, clay, …) so colorants can stand out. cone and
+/// atmosphere: how the tile is fired, the variation's own or its base's.
 /// </summary>
 public sealed record TaskRecipeDto(string? Description, string? BaseCode, string? BaseName, IReadOnlyList<MatchCheckMaterial> Base,
-    IReadOnlyList<MatchCheckMaterial> Additions, IReadOnlyList<MatchCheckMaterial> Materials);
+    IReadOnlyList<MatchCheckMaterial> Additions, IReadOnlyList<MatchCheckMaterial> Materials, string? Cone = null, string? Atmosphere = null);
 
 public sealed record TileTaskEventDto(TileTaskEventKind Kind, DateTimeOffset At, Guid ActorUserId, string? ActorUsername,
     Guid? FromUserId, string? FromUsername, Guid? ToUserId, string? ToUsername, string? Note);

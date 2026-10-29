@@ -41,6 +41,10 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
         {
             // The user wrote this lab code on the tile; the API already checked ownership at upload creation.
             await AttachRecipeAsync(asset, declared, null, verified: false, cancellationToken);
+            // The tile was fired as its recipe says (its own firing, else its base's), so the photo carries that firing.
+            var recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleAsync(x => x.Id == declared, cancellationToken);
+            if (Firing.ConeNumber(recipe.FiringCone) is { } cone) asset.ConeMin = asset.ConeMax = cone;
+            asset.Atmosphere = recipe.FiringAtmosphere;
         }
         else
         {
