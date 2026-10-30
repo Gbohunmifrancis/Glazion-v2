@@ -33,7 +33,7 @@ public sealed record RecipeDto(Guid Id, string Name, string Description, string?
     string? Cone = null, string? Atmosphere = null, string? FiringCone = null, string? FiringAtmosphere = null);
 // cone/atmosphere on a recipe: its own firing (null takes its base's). firingCone/firingAtmosphere: what its tiles are fired to, its own or its base's.
 public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson, string? Cone = null, string? Atmosphere = null);
-/// <summary>cone and atmosphere: null leaves them, "" clears them; refused once the recipe is given to someone, made or photographed.</summary>
+/// <summary>cone and atmosphere: null leaves them, "" clears them; refused once someone has started the recipe, made it or photographed it.</summary>
 public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive, string? Cone = null, string? Atmosphere = null);
 
 public sealed record CaptureCodeDto(Guid Id, string? PlainCode, string MaskedSuffix, Guid AssignedUserId, string? AssignedUsername, string? LabelPrefix, bool IsActive,
@@ -169,7 +169,7 @@ public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantC
     string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null, IReadOnlyList<string>? FormulationLockedBecause = null,
     string? Cone = null, string? Atmosphere = null);
 
-/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once any variation is given to someone, made or photographed).</summary>
+/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once any variation has been started, made or photographed).</summary>
 public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, string? Cone = null, string? Atmosphere = null);
 
 /// <summary>

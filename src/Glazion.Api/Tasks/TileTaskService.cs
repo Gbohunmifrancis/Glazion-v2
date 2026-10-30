@@ -9,9 +9,10 @@ using Microsoft.Extensions.Options;
 namespace Glazion.Api.Tasks;
 
 /// <summary>
-/// Tile tasks (docs/tile-tasks.md): an admin gives a participant a recipe to make on a clay body, usually by a date; the
-/// participant marks the tile made and photographs it; the photo goes through the usual review. Reassigning moves a task
-/// that has no photo in review or approved to another participant, keeping its history.
+/// Tile tasks (docs/tile-tasks.md): an admin gives a participant a recipe to make on a clay body, usually by a date. The
+/// participant presses Start (which shows them the recipe and locks it), makes the tile and marks it done; an admin
+/// checks it and approves it for its photo (or returns it); once fired, anyone photographs it by its code, and the photo
+/// goes through the usual review. Reassigning moves a task not yet made to another participant, keeping its history.
 /// </summary>
 public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptions> ingestion, ILogger<TileTaskService> logger)
 {
@@ -49,23 +50,33 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         TileTaskStage.Cancelled => rows.Where(r => r.Task.CancelledAt != null),
         TileTaskStage.Approved => rows.Where(r => r.Task.CancelledAt == null && r.Photo != null && Accepted.Contains(r.Photo.Value)),
         TileTaskStage.InReview => rows.Where(r => r.Task.CancelledAt == null && r.Photo != null && Reviewing.Contains(r.Photo.Value)),
-        TileTaskStage.Done => rows.Where(r => r.Task.CancelledAt == null && (r.Photo == null ? r.Task.DoneAt != null : Retake.Contains(r.Photo.Value))),
-        _ => rows.Where(r => r.Task.CancelledAt == null && r.Photo == null && r.Task.DoneAt == null)
+        TileTaskStage.AwaitingPhoto => rows.Where(r => r.Task.CancelledAt == null && (r.Photo == null ? r.Task.ApprovedAt != null : Retake.Contains(r.Photo.Value))),
+        TileTaskStage.Done => rows.Where(r => r.Task.CancelledAt == null && r.Photo == null && r.Task.ApprovedAt == null && r.Task.DoneAt != null),
+        TileTaskStage.Started => WhereNotMade(rows).Where(r => r.Task.StartedAt != null),
+        _ => WhereNotMade(rows).Where(r => r.Task.StartedAt == null)
     };
 
-    /// <summary>Still with the participant: to make, or made and waiting for a (new) photo.</summary>
-    public static IQueryable<Row> WhereOpen(IQueryable<Row> rows) =>
-        rows.Where(r => r.Task.CancelledAt == null && (r.Photo == null || Retake.Contains(r.Photo.Value)));
+    /// <summary>Still with the participant to make: not started, or started and not yet marked done.</summary>
+    public static IQueryable<Row> WhereNotMade(IQueryable<Row> rows) =>
+        rows.Where(r => r.Task.CancelledAt == null && r.Photo == null && r.Task.ApprovedAt == null && r.Task.DoneAt == null);
 
     public static IQueryable<Row> WhereOverdue(IQueryable<Row> rows, DateOnly today) =>
-        WhereOpen(rows).Where(r => r.Task.DueOn != null && r.Task.DueOn < today);
+        WhereNotMade(rows).Where(r => r.Task.DueOn != null && r.Task.DueOn < today);
 
     public static TileTaskStage StageOf(TileTask task, UploadStatus? photo) =>
         task.CancelledAt is not null ? TileTaskStage.Cancelled
         : photo is { } p && Accepted.Contains(p) ? TileTaskStage.Approved
         : photo is { } q && Reviewing.Contains(q) ? TileTaskStage.InReview
-        : photo is not null || task.DoneAt is not null ? TileTaskStage.Done
+        : photo is not null || task.ApprovedAt is not null ? TileTaskStage.AwaitingPhoto
+        : task.DoneAt is not null ? TileTaskStage.Done
+        : task.StartedAt is not null ? TileTaskStage.Started
         : TileTaskStage.Assigned;
+
+    /// <summary>The participant's own list order: to make first, then ready to photograph, waiting for a check, in review, approved.</summary>
+    public static IQueryable<Row> OrderedForParticipant(IQueryable<Row> rows) => rows
+        .OrderBy(r => r.Photo != null ? (Retake.Contains(r.Photo.Value) ? 1 : Reviewing.Contains(r.Photo.Value) ? 3 : 4)
+            : r.Task.ApprovedAt != null ? 1 : r.Task.DoneAt != null ? 2 : 0)
+        .ThenBy(r => r.Task.DueOn == null).ThenBy(r => r.Task.DueOn).ThenBy(r => r.Task.CreatedAt).ThenBy(r => r.Task.Id);
 
     public static DateOnly Today => DateOnly.FromDateTime(DateTime.UtcNow);
 
@@ -84,7 +95,9 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
             await WhereStage(rows, TileTaskStage.InReview).CountAsync(cancellationToken),
             await WhereStage(rows, TileTaskStage.Approved).CountAsync(cancellationToken),
             await WhereStage(rows, TileTaskStage.Cancelled).CountAsync(cancellationToken),
-            await WhereOverdue(rows, Today).CountAsync(cancellationToken));
+            await WhereOverdue(rows, Today).CountAsync(cancellationToken),
+            await WhereStage(rows, TileTaskStage.Started).CountAsync(cancellationToken),
+            await WhereStage(rows, TileTaskStage.AwaitingPhoto).CountAsync(cancellationToken));
     }
 
     public async Task<TileTaskDto> GetAsync(Guid taskId, Guid? assignedTo, bool withHistory, CancellationToken cancellationToken)
@@ -121,7 +134,7 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
             var user = users.GetValueOrDefault(t.AssignedUserId);
             var photo = photos.GetValueOrDefault(t.Id)?.FirstOrDefault(p => p.CreatedAt >= t.AssignedAt);
             var stage = StageOf(t, row.Photo);
-            var retake = stage == TileTaskStage.Done && photo is not null && Retake.Contains(photo.Status)
+            var retake = stage == TileTaskStage.AwaitingPhoto && photo is not null && Retake.Contains(photo.Status)
                 ? photo.Status == UploadStatus.Rejected ? photo.ReviewNote ?? "The photo was rejected." : photo.FailureReason ?? "The photo did not pass the quality checks."
                 : null;
             var history = withHistory
@@ -129,9 +142,10 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
                 : null;
             return new TileTaskDto(t.Id, t.RecipeId, recipe?.Code, recipe?.Name ?? "Recipe", recipe?.BaseGlaze?.Code, t.ClayBody,
                 t.AssignedUserId, user?.Username ?? "unknown", string.IsNullOrWhiteSpace(user?.DisplayName) ? null : user.DisplayName, user?.ParticipantCode,
-                stage, stage is TileTaskStage.Assigned or TileTaskStage.Done && t.DueOn < today, t.DueOn, t.Note,
+                stage, stage is TileTaskStage.Assigned or TileTaskStage.Started && t.DueOn < today, t.DueOn, t.Note,
                 t.AssignedAt, t.DoneAt, t.CancelledAt, t.CreatedAt, t.UpdatedAt,
-                photo?.Id, photo?.Status, retake, t.ConcurrencyStamp, history);
+                photo?.Id, photo?.Status, retake, t.ConcurrencyStamp, history,
+                StartedAt: t.StartedAt, ApprovedAt: t.ApprovedAt, ReturnNote: stage == TileTaskStage.Started ? t.ReturnNote : null);
         }).ToList();
     }
 
@@ -204,7 +218,7 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         foreach (var id in ids)
         {
             var row = rows.FirstOrDefault(r => r.Task.Id == id);
-            var why = row is null ? "not_found" : WhyLocked(row) ?? (row.Task.AssignedUserId == participant.Id ? "same_participant" : null);
+            var why = row is null ? "not_found" : WhyNotMovable(row) ?? (row.Task.AssignedUserId == participant.Id ? "same_participant" : null);
             if (single && why is not null) throw Refusal(why, participant);
             if (single && version is { } v && v != row!.Task.ConcurrencyStamp) throw Changed();
             if (why is not null) { skipped.Add(new SkippedTaskDto(id, why)); continue; }
@@ -213,7 +227,12 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
             db.TileTaskEvents.Add(Event(task, TileTaskEventKind.Reassigned, adminId, now, fromUserId: task.AssignedUserId, toUserId: participant.Id, note: note));
             task.AssignedUserId = participant.Id;
             task.AssignedAt = now;
-            task.DoneAt = null; // the new participant says for themselves when the tile is made
+            // The new participant starts afresh: presses Start, makes it, says when it is made, and it is checked again.
+            task.StartedAt = null;
+            task.DoneAt = null;
+            task.ApprovedAt = null;
+            task.ApprovedBy = null;
+            task.ReturnNote = null;
             if (due is not null) task.DueOn = due;
             Touch(task, now);
             moved.Add(row);
@@ -265,15 +284,116 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         return await GetAsync(taskId, null, true, cancellationToken);
     }
 
+    // ---- admin: checking made tiles ----
+
+    /// <summary>Approves made tiles (stage Done) for their photo: each can then be fired and photographed. The rest are skipped, with why.</summary>
+    public async Task<TileTaskBatchResponse> ApproveAsync(IReadOnlyCollection<Guid>? taskIds, Guid adminId, CancellationToken cancellationToken)
+    {
+        var (rows, skipped) = await PickAsync(taskIds, (_, stage) => stage == TileTaskStage.Done ? null : Reason(stage), cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var row in rows)
+        {
+            row.Task.ApprovedAt = now;
+            row.Task.ApprovedBy = adminId;
+            db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.CompositionApproved, adminId, now));
+            Touch(row.Task, now);
+        }
+        await SaveAsync(cancellationToken);
+        logger.LogInformation("Admin {AdminId} approved {Count} made tiles ({Skipped} skipped)", adminId, rows.Count, skipped.Count);
+        return new TileTaskBatchResponse(await FreshAsync(rows, cancellationToken), skipped);
+    }
+
+    /// <summary>
+    /// Sends made tiles back to their participant to make again, with the reason they see. Also undoes an approval while
+    /// no photo has been sent. A reason is required. The recipe stays locked: they have started it.
+    /// </summary>
+    public async Task<TileTaskBatchResponse> ReturnAsync(IReadOnlyCollection<Guid>? taskIds, string? reason, Guid adminId, CancellationToken cancellationToken)
+    {
+        var note = Note(reason, "reason") ?? throw ApiProblems.Validation("reason", "Say what needs to change, so the participant knows.");
+        var (rows, skipped) = await PickAsync(taskIds, (row, stage) =>
+            stage == TileTaskStage.Done || (stage == TileTaskStage.AwaitingPhoto && row.Photo is null) ? null : Reason(stage), cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var row in rows)
+        {
+            row.Task.DoneAt = null;
+            row.Task.ApprovedAt = null;
+            row.Task.ApprovedBy = null;
+            row.Task.StartedAt ??= now;
+            row.Task.ReturnNote = note;
+            db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.Returned, adminId, now, note: note));
+            Touch(row.Task, now);
+        }
+        await SaveAsync(cancellationToken);
+        logger.LogInformation("Admin {AdminId} returned {Count} made tiles ({Skipped} skipped)", adminId, rows.Count, skipped.Count);
+        return new TileTaskBatchResponse(await FreshAsync(rows, cancellationToken), skipped);
+    }
+
+    private async Task<(List<Row> Rows, List<SkippedTaskDto> Skipped)> PickAsync(IReadOnlyCollection<Guid>? taskIds, Func<Row, TileTaskStage, string?> whyNot,
+        CancellationToken cancellationToken)
+    {
+        var ids = (taskIds ?? []).Distinct().ToList();
+        if (ids.Count == 0) throw ApiProblems.Validation("taskIds", "Choose at least one task.");
+        if (ids.Count > MaxTasksPerReassign) throw ApiProblems.Validation("taskIds", $"Choose at most {MaxTasksPerReassign} tasks at a time.");
+        var found = await Rows(db.TileTasks.Where(t => ids.Contains(t.Id))).ToListAsync(cancellationToken);
+        var picked = new List<Row>();
+        var skipped = new List<SkippedTaskDto>();
+        foreach (var id in ids)
+        {
+            var row = found.FirstOrDefault(r => r.Task.Id == id);
+            var why = row is null ? "not_found" : whyNot(row, StageOf(row.Task, row.Photo));
+            if (why is null) picked.Add(row!);
+            else skipped.Add(new SkippedTaskDto(id, why));
+        }
+        return (picked, skipped);
+    }
+
+    private async Task<IReadOnlyList<TileTaskDto>> FreshAsync(List<Row> rows, CancellationToken cancellationToken)
+    {
+        var ids = rows.Select(r => r.Task.Id).ToList();
+        var fresh = await Rows(db.TileTasks.AsNoTracking().Where(t => ids.Contains(t.Id))).ToListAsync(cancellationToken);
+        return await MapAsync(Ordered(fresh.AsQueryable()).ToList(), false, cancellationToken);
+    }
+
+    /// <summary>A stage as a skipped-task reason: not_started, not_done, done, awaiting_photo, in_review, approved, cancelled.</summary>
+    private static string Reason(TileTaskStage stage) => stage switch
+    {
+        TileTaskStage.Assigned => "not_started",
+        TileTaskStage.Started => "not_done",
+        TileTaskStage.Done => "done",
+        TileTaskStage.AwaitingPhoto => "awaiting_photo",
+        TileTaskStage.InReview => "in_review",
+        TileTaskStage.Approved => "approved",
+        _ => "cancelled"
+    };
+
     // ---- participant ----
 
+    /// <summary>Shows the participant the recipe and locks it, so nobody changes it while they mix. Saying it twice changes nothing.</summary>
+    public async Task<TileTaskDto> StartAsync(Guid userId, Guid taskId, CancellationToken cancellationToken)
+    {
+        var row = await MineAsync(userId, taskId, cancellationToken);
+        if (row.Task.StartedAt is null)
+        {
+            var now = DateTimeOffset.UtcNow;
+            row.Task.StartedAt = now;
+            db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.Started, userId, now));
+            Touch(row.Task, now);
+            await SaveAsync(cancellationToken);
+        }
+        return await GetAsync(taskId, userId, false, cancellationToken);
+    }
+
+    /// <summary>The tile is made: it goes to an admin to check. Only after Start. Saying it twice changes nothing.</summary>
     public async Task<TileTaskDto> MarkDoneAsync(Guid userId, Guid taskId, CancellationToken cancellationToken)
     {
         var row = await MineAsync(userId, taskId, cancellationToken);
-        if (row.Task.DoneAt is null && row.Photo is null)
+        if (row.Task.StartedAt is null && row.Task.DoneAt is null)
+            throw ApiProblems.Conflict("task_not_started", "Press Start and make the tile before marking it done.");
+        if (row.Task.DoneAt is null && row.Task.ApprovedAt is null && row.Photo is null)
         {
             var now = DateTimeOffset.UtcNow;
             row.Task.DoneAt = now;
+            row.Task.ReturnNote = null;
             db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.MarkedDone, userId, now));
             Touch(row.Task, now);
             await SaveAsync(cancellationToken);
@@ -281,11 +401,12 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         return await GetAsync(taskId, userId, false, cancellationToken);
     }
 
-    /// <summary>"I tapped Done by mistake": only while no photo has been sent for it.</summary>
+    /// <summary>"I tapped Done by mistake": only until an admin has checked it.</summary>
     public async Task<TileTaskDto> UndoDoneAsync(Guid userId, Guid taskId, CancellationToken cancellationToken)
     {
         var row = await MineAsync(userId, taskId, cancellationToken);
         if (row.Photo is not null) throw ApiProblems.Conflict("task_photo_sent", "A photo of this tile has already been sent, so it stays done.");
+        if (row.Task.ApprovedAt is not null) throw ApiProblems.Conflict("task_approved_for_photo", "Your admin has already checked this tile, so it stays done.");
         if (row.Task.DoneAt is not null)
         {
             var now = DateTimeOffset.UtcNow;
@@ -298,10 +419,10 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
     }
 
     /// <summary>
-    /// The task a new photo belongs to. With an id: it must be live and not already in review or approved; its recipe
-    /// and clay body are the photo's. Its maker may photograph it any time (that marks it done); anyone else, participant
-    /// or admin, once it is marked done (capture by code). Without an id: the caller's open task for the same recipe and
-    /// clay body, if there is one, so photos taken the old way (picking the recipe) still count.
+    /// The task a new photo belongs to. With an id: it must be live, checked and approved by an admin (stage
+    /// AwaitingPhoto, which includes a retake after a rejected photo); its recipe and clay body are the photo's. Anyone,
+    /// participant or admin, may then photograph it by its code. Without an id: the caller's task for the same recipe
+    /// and clay body, so photos taken the old way (picking the recipe) still count, under the same rule.
     /// </summary>
     public async Task<TileTask?> ForUploadAsync(Guid userId, Guid? taskId, Recipe? recipe, string? clayBody, DateTimeOffset now, CancellationToken cancellationToken)
     {
@@ -310,9 +431,7 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         {
             row = await Rows(db.TileTasks.Where(t => t.Id == id && t.CancelledAt == null)).SingleOrDefaultAsync(cancellationToken)
                 ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "This tile task does not exist, or it was cancelled.");
-            if (WhyLocked(row) is { } why) throw Refusal(why, null);
-            if (row.Task.AssignedUserId != userId && StageOf(row.Task, row.Photo) != TileTaskStage.Done)
-                throw ApiProblems.Conflict("task_not_done", "This tile isn't marked done yet. It can be photographed once its maker marks it done.");
+            if (WhyNotPhotographable(row) is { } why) throw Refusal(why, null);
             // The photo is of the task's recipe, loaded here so the upload links to it.
             row.Task.Recipe = await db.Recipes.Include(r => r.BaseGlaze).SingleAsync(r => r.Id == row.Task.RecipeId, cancellationToken);
             if (recipe is not null && recipe.Id != row.Task.RecipeId)
@@ -323,14 +442,13 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         else
         {
             if (recipe is null || clayBody is null) return null;
-            row = await WhereOpen(Rows(db.TileTasks.Where(t => t.RecipeId == recipe.Id && t.ClayBody == clayBody && t.AssignedUserId == userId)))
+            row = await Rows(db.TileTasks.Where(t => t.RecipeId == recipe.Id && t.ClayBody == clayBody && t.AssignedUserId == userId && t.CancelledAt == null))
                 .SingleOrDefaultAsync(cancellationToken);
             if (row is null) return null;
-        }
-        if (row.Task.DoneAt is null)
-        {
-            row.Task.DoneAt = now;
-            db.TileTaskEvents.Add(Event(row.Task, TileTaskEventKind.MarkedDone, userId, now, note: "Photographed"));
+            // Not checked yet: the photo would skip the admin's check. In review or approved: a further photo, not the task's.
+            var why = WhyNotPhotographable(row);
+            if (why is "not_started" or "not_done" or "not_approved") throw Refusal(why, null);
+            if (why is not null) return null;
         }
         // Touched on every photo, so two people photographing the same tile at once can't both send one.
         Touch(row.Task, now);
@@ -338,8 +456,8 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
     }
 
     /// <summary>
-    /// The tiles made of one recipe, for capture by code: each live task with its clay body, maker and whether the
-    /// caller can photograph it now (marked done, or theirs to make). A rejected photo makes it ready again.
+    /// The tiles made of one recipe, for capture by code: each live task with its clay body, maker and whether it can be
+    /// photographed now (checked and approved by an admin). A rejected photo makes it ready again.
     /// </summary>
     public async Task<IReadOnlyList<CaptureTileDto>> TilesForCaptureAsync(Guid userId, Guid recipeId, CancellationToken cancellationToken)
     {
@@ -347,15 +465,15 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
             .OrderBy(r => r.Task.ClayBody).ThenBy(r => r.Task.AssignedAt).ToListAsync(cancellationToken);
         return (await MapAsync(rows, false, cancellationToken)).Select(t =>
         {
-            var mine = t.AssignedUserId == userId;
             var status = t.Stage switch
             {
-                TileTaskStage.Done => "ready",
-                TileTaskStage.Assigned => mine ? "ready" : "not_done",
+                TileTaskStage.AwaitingPhoto => "ready",
+                TileTaskStage.Assigned or TileTaskStage.Started => "not_done",
+                TileTaskStage.Done => "not_approved",
                 TileTaskStage.InReview => "in_review",
                 _ => "approved"
             };
-            return new CaptureTileDto(t.Id, t.ClayBody, t.Stage, status, t.AssignedUsername, mine, t.DoneAt, t.RetakeReason);
+            return new CaptureTileDto(t.Id, t.ClayBody, t.Stage, status, t.AssignedUsername, t.AssignedUserId == userId, t.DoneAt, t.RetakeReason);
         }).ToList();
     }
 
@@ -369,7 +487,7 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         await Rows(db.TileTasks.Where(t => t.Id == taskId && t.AssignedUserId == userId && t.CancelledAt == null)).SingleOrDefaultAsync(cancellationToken)
         ?? throw TaskNotFound();
 
-    /// <summary>Why a task can no longer be moved, cancelled or photographed again; null while it is open.</summary>
+    /// <summary>Why a task can no longer be cancelled; null until a photo of it is in review or approved.</summary>
     private static string? WhyLocked(Row row) => StageOf(row.Task, row.Photo) switch
     {
         TileTaskStage.Cancelled => "cancelled",
@@ -378,12 +496,35 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         _ => null
     };
 
+    /// <summary>Only tiles not yet made (not started, or started) move to someone else; a made one is returned first.</summary>
+    private static string? WhyNotMovable(Row row) => StageOf(row.Task, row.Photo) switch
+    {
+        TileTaskStage.Assigned or TileTaskStage.Started => null,
+        TileTaskStage.Done => "done",
+        TileTaskStage.AwaitingPhoto => "awaiting_photo",
+        _ => WhyLocked(row)
+    };
+
+    /// <summary>A photo only once an admin has checked the made tile and approved it.</summary>
+    private static string? WhyNotPhotographable(Row row) => StageOf(row.Task, row.Photo) switch
+    {
+        TileTaskStage.AwaitingPhoto => null,
+        TileTaskStage.Assigned => "not_started",
+        TileTaskStage.Started => "not_done",
+        TileTaskStage.Done => "not_approved",
+        _ => WhyLocked(row)
+    };
+
     private static ApiProblemException Refusal(string why, AppUser? participant) => why switch
     {
         "not_found" => TaskNotFound(),
         "cancelled" => ApiProblems.Conflict("task_cancelled", "This task was cancelled."),
         "in_review" => ApiProblems.Conflict("task_in_review", "A photo of this tile is waiting for review. Approve or reject it first."),
         "approved" => ApiProblems.Conflict("task_approved", "This tile's photo is already approved."),
+        "not_started" or "not_done" => ApiProblems.Conflict("task_not_done", "This tile isn't made yet. It can be photographed once it is made and an admin has checked it."),
+        "not_approved" => ApiProblems.Conflict("task_not_approved", "This tile is waiting for an admin to check it. It can be photographed once it is approved."),
+        "done" => ApiProblems.Conflict("task_done", "This tile is already made. Return it first if it should be made again by someone else."),
+        "awaiting_photo" => ApiProblems.Conflict("task_awaiting_photo", "This tile is made and approved, waiting for its photo, so it stays with whoever made it."),
         _ => ApiProblems.Validation("assignedUserId", $"This task is already with {participant?.Username ?? "that participant"}.")
     };
 

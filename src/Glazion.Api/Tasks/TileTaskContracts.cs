@@ -6,10 +6,11 @@ namespace Glazion.Api.Tasks;
 // Shapes match @glazion/types (TileTask, TileTaskEvent, AssignTileTasks*, ReassignTileTasks*). docs/tile-tasks.md.
 
 /// <summary>
-/// stage: Assigned (to make), Done (made, waiting for its photo; also after a photo was rejected), InReview (photo sent,
-/// waiting for an admin), Approved (photo in the library), Cancelled. overdue: dueOn has passed and no photo is in review or
-/// approved. photo*: the latest photo sent for the current assignment. version: send it back to reject stale changes.
-/// recipe: on the participant's own tasks only, the recipe as they mix it.
+/// stage: Assigned (not started), Started (being made; recipe shown and locked), Done (made, waiting for an admin to
+/// check it), AwaitingPhoto (approved: fire and photograph it; also after a photo was rejected), InReview (photo sent),
+/// Approved (photo in the library), Cancelled. overdue: dueOn has passed and it isn't made yet. photo*: the latest photo
+/// sent for the current assignment. version: send it back to reject stale changes. recipe: on the participant's own
+/// tasks only, once they have pressed Start. returnNote: why an admin sent the made tile back (stage Started).
 /// </summary>
 public sealed record TileTaskDto(
     Guid Id, Guid RecipeId, string? RecipeCode, string RecipeName, string? BaseCode, string ClayBody,
@@ -17,7 +18,8 @@ public sealed record TileTaskDto(
     TileTaskStage Stage, bool Overdue, DateOnly? DueOn, string? Note,
     DateTimeOffset AssignedAt, DateTimeOffset? DoneAt, DateTimeOffset? CancelledAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     Guid? PhotoUploadId, UploadStatus? PhotoStatus, string? RetakeReason, Guid Version,
-    IReadOnlyList<TileTaskEventDto>? History = null, TaskRecipeDto? Recipe = null);
+    IReadOnlyList<TileTaskEventDto>? History = null, TaskRecipeDto? Recipe = null,
+    DateTimeOffset? StartedAt = null, DateTimeOffset? ApprovedAt = null, string? ReturnNote = null);
 
 /// <summary>
 /// A task's recipe as the participant mixes it: the base's rows, what this variation adds (the colorants, usually), and
@@ -35,9 +37,9 @@ public sealed record CaptureLookupDto(Guid RecipeId, string? Code, string Name, 
     IReadOnlyList<CaptureTileDto> Tiles);
 
 /// <summary>
-/// status: ready (marked done, or yours to make: photograph it now), not_done (its maker hasn't marked it done yet),
-/// in_review (a photo is waiting for an admin), approved (its photo is in the library). retakeReason: why the last
-/// photo was turned down, when it was.
+/// status: ready (made and checked by an admin: photograph it now), not_done (not made yet), not_approved (made,
+/// waiting for an admin to check it), in_review (a photo is waiting for an admin), approved (its photo is in the
+/// library). retakeReason: why the last photo was turned down, when it was.
 /// </summary>
 public sealed record CaptureTileDto(Guid TaskId, string ClayBody, TileTaskStage Stage, string Status, string MadeByUsername, bool Mine,
     DateTimeOffset? DoneAt, string? RetakeReason);
@@ -45,8 +47,14 @@ public sealed record CaptureTileDto(Guid TaskId, string ClayBody, TileTaskStage 
 public sealed record TileTaskEventDto(TileTaskEventKind Kind, DateTimeOffset At, Guid ActorUserId, string? ActorUsername,
     Guid? FromUserId, string? FromUsername, Guid? ToUserId, string? ToUsername, string? Note);
 
-/// <summary>Counts for the admin's stage tabs. overdue overlaps assigned and done.</summary>
-public sealed record TileTaskSummaryDto(int Assigned, int Done, int InReview, int Approved, int Cancelled, int Overdue);
+/// <summary>Counts for the admin's stage tabs. overdue overlaps assigned and started.</summary>
+public sealed record TileTaskSummaryDto(int Assigned, int Done, int InReview, int Approved, int Cancelled, int Overdue, int Started = 0, int AwaitingPhoto = 0);
+
+/// <summary>Approve or return made tiles. reason is required to return: the participant sees it.</summary>
+public sealed record ReviewTileTasksRequest(IReadOnlyCollection<Guid>? TaskIds, string? Reason);
+
+/// <summary>updated: the tasks changed; skipped: the rest, with why (not_started, not_done, done, awaiting_photo, in_review, approved, cancelled, not_found).</summary>
+public sealed record TileTaskBatchResponse(IReadOnlyList<TileTaskDto> Updated, IReadOnlyList<SkippedTaskDto> Skipped);
 
 /// <summary>One task per recipe and clay body. clayBodies: porcelain, stoneware, red_body (all three when omitted).</summary>
 public sealed record AssignTileTasksRequest(IReadOnlyCollection<Guid>? RecipeIds, IReadOnlyCollection<string>? ClayBodies, Guid AssignedUserId, DateOnly? DueOn, string? Note);
