@@ -611,3 +611,15 @@ public sealed class ChatFeedback
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+/// <summary>
+/// A setting an admin changes from the dashboard, by key (e.g. "search.strictFiring"). A missing row means the default,
+/// so a new setting needs no migration of its own.
+/// </summary>
+public sealed class AppSetting
+{
+    public string Key { get; set; } = string.Empty;
+    public string Value { get; set; } = string.Empty;
+    public Guid? UpdatedBy { get; set; }
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+}

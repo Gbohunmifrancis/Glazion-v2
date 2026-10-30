@@ -115,6 +115,8 @@ public sealed class RecipeImageSearchServiceTests
 
         public RecipeImageSearchService Service() => new(Db, Index, Embeddings, new FakeStorage(), Options.Create(Retrieval), Options.Create(new IngestionOptions()), new ChemistryDataProvider(TestChemistry.Data()), NullLogger<RecipeImageSearchService>.Instance);
         public SearchRequester AsUser => new(User.Id, false);
+        /// <summary>The admin setting (on by default): every search with a cone keeps only tiles within ±1 cone.</summary>
+        public Task StrictFiringAsync(bool on) => SearchSettings.UpdateAsync(Db, new UpdateSearchSettingsRequest(on), Admin.Id, CancellationToken.None);
 
         public async Task InitAsync() { Db.Users.AddRange(Admin, User); await Db.SaveChangesAsync(); }
 
@@ -153,6 +155,7 @@ public sealed class RecipeImageSearchServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var blue = await f.AddImageAsync(BlueUmf);
         var matte = await f.AddImageAsync(MatteUmf, cone: 10, atmosphere: "reduction", labels: """{"surface":"matte","colourFamily":"brown"}""");
+        await f.StrictFiringAsync(false); // ranks the far-fired tile below instead of hiding it
 
         var response = await f.Service().SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, ["glossy"], null, null)), f.AsUser, null, CancellationToken.None);
 
@@ -237,8 +240,9 @@ public sealed class RecipeImageSearchServiceTests
         var strict = await service.SearchAsync(UmfQuery(BlueUmf, firing: new SearchFiringInput(5, 7, "oxidation", true), filters: new SearchFiltersInput(["white"], null, null, null)), f.AsUser, null, CancellationToken.None);
         Assert.Equal([white6.Id], strict.Items.Select(x => x.ImageId).ToArray());
 
-        // Without the variant filter, the white and pink cone-6 tiles match chemistry and firing exactly and outrank the
-        // rest; they differ only in text similarity (their canonical text names different tile variants).
+        // With strict firing turned off and without the variant filter, the white and pink cone-6 tiles match chemistry and
+        // firing exactly and outrank the rest; they differ only in text similarity (their canonical text names different tile variants).
+        await f.StrictFiringAsync(false);
         var soft = await service.SearchAsync(UmfQuery(BlueUmf, firing: new SearchFiringInput(6, 6, "oxidation", false)), f.AsUser, null, CancellationToken.None);
         Assert.Equal(new[] { white6.Id, pink6.Id }.OrderBy(x => x), soft.Items.Take(2).Select(x => x.ImageId).OrderBy(x => x));
         Assert.All(soft.Items.Take(2), x => { Assert.Equal(1.0, x.ScoreBreakdown.ChemistrySimilarity); Assert.Equal(1.0, x.ScoreBreakdown.FiringCompatibility); });
@@ -247,6 +251,47 @@ public sealed class RecipeImageSearchServiceTests
         var outOfRange = soft.Items.Single(x => x.ImageId == white10.Id);
         Assert.Equal(0.30, outOfRange.ScoreBreakdown.FiringCompatibility);
         Assert.True(outOfRange.Score < soft.Items[0].Score);
+    }
+
+    [Fact]
+    public async Task Firing_is_strict_by_default_within_one_cone_and_an_admin_can_turn_it_off()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        var six = await f.AddImageAsync(BlueUmf, cone: 6);
+        var seven = await f.AddImageAsync(BlueUmf, cone: 7);
+        var eight = await f.AddImageAsync(BlueUmf, cone: 8);
+        var reduction = await f.AddImageAsync(BlueUmf, cone: 6, atmosphere: "reduction");
+        var noCone = await f.AddImageAsync(BlueUmf, cone: null);
+        var cone01 = await f.AddImageAsync(BlueUmf, cone: -1);
+        var cone02 = await f.AddImageAsync(BlueUmf, cone: -2);
+        var service = f.Service();
+        async Task<Guid[]> Found(decimal cone) => (await service.SearchAsync(UmfQuery(BlueUmf, firing: new SearchFiringInput(cone, cone, "oxidation", false)), f.AsUser, null, CancellationToken.None))
+            .Items.Select(x => x.ImageId).OrderBy(x => x).ToArray();
+
+        // Meeting 2026-10-29: only ±1 cone, the same atmosphere, and never a tile whose cone wasn't recorded.
+        Assert.True((await SearchSettings.GetAsync(f.Db, CancellationToken.None)).StrictFiring);
+        Assert.Equal(new[] { six.Id, seven.Id }.OrderBy(x => x), await Found(6));
+        // There is no cone 0, so cone 01 is next to cone 1, and 02 is two away.
+        Assert.Equal([cone01.Id], await Found(1));
+        Assert.Equal(new[] { cone01.Id, cone02.Id }.OrderBy(x => x), await Found(-1));
+
+        await f.StrictFiringAsync(false);
+        var all = await Found(6);
+        Assert.Contains(eight.Id, all); Assert.Contains(reduction.Id, all); Assert.Contains(noCone.Id, all);
+        // Turned off, a search can still ask for strict itself.
+        var asked = await service.SearchAsync(UmfQuery(BlueUmf, firing: new SearchFiringInput(6, 6, "oxidation", true)), f.AsUser, null, CancellationToken.None);
+        Assert.Equal(new[] { six.Id, seven.Id }.OrderBy(x => x), asked.Items.Select(x => x.ImageId).OrderBy(x => x));
+    }
+
+    [Fact]
+    public void Cone_steps_skip_the_missing_cone_zero()
+    {
+        Assert.Equal(1m, HybridRanker.ConeSteps(-1, 1));
+        Assert.Equal(3m, HybridRanker.ConeSteps(-2, 2));
+        Assert.Equal(1m, HybridRanker.ConeSteps(5, 6));
+        Assert.Equal((-1m, 2m), HybridRanker.ConeWindow(1, 1, 1));
+        Assert.Equal((-10m, -8m), HybridRanker.ConeWindow(-9, -9, 1));
+        Assert.Equal((-2m, 1m), HybridRanker.ConeWindow(-1, -1, 1));
     }
 
     [Fact]

@@ -78,7 +78,7 @@ public sealed class RecipeImageSearchService(
         var queryText = CanonicalTextBuilder.Build(new CanonicalTextInput(query.CalculationProfile, query.Umf, query.Firing.ConeMin, query.Firing.ConeMax, query.Firing.Atmosphere,
             query.TileVariants.Count == 1 ? query.TileVariants[0] : string.Empty, labels));
 
-        var filter = BuildVectorFilter(query);
+        var filter = BuildVectorFilter(query, _options.ConeTolerance);
         var poolSize = Math.Min(_options.MaxCandidates, Math.Max(_options.MinCandidates, query.TopK * _options.CandidateMultiplier));
         var chemistryNamespace = VectorNamespaces.ImageChemistry(ChemistrySchema.Version);
         var textNamespace = VectorNamespaces.ImageText(embeddings.Version);
@@ -148,7 +148,7 @@ public sealed class RecipeImageSearchService(
             // A match from a namespace with no live manifest row is a stale vector (superseded or never confirmed).
             var live = liveNamespaces.GetValueOrDefault(asset.Id);
             if (live is null || !matchedIn[asset.Id].Any(live.Contains)) { staleOrInaccessible++; continue; }
-            if (!PassesHardFilters(asset, query)) { staleOrInaccessible++; continue; }
+            if (!PassesHardFilters(asset, query, _options.ConeTolerance)) { staleOrInaccessible++; continue; }
             eligible.Add(asset);
         }
 
@@ -290,8 +290,9 @@ public sealed class RecipeImageSearchService(
         if (firing?.ConeMin is { } cmin && firing.ConeMax is { } cmax && cmin > cmax) errors["firing.cone"] = ["coneMin must not exceed coneMax."];
         var coneMin = firing?.ConeMin ?? firing?.ConeMax;
         var coneMax = firing?.ConeMax ?? firing?.ConeMin;
-        var strict = firing?.Strict == true;
-        if (strict && coneMin is null && atmosphere is null) errors["firing.strict"] = ["Strict firing requires a cone or an atmosphere."];
+        if (firing?.Strict == true && coneMin is null && atmosphere is null) errors["firing.strict"] = ["Strict firing requires a cone or an atmosphere."];
+        // Strict unless an admin has turned it off (SearchSettings); a search with no cone or atmosphere has nothing to filter on.
+        var strict = (firing?.Strict == true || await SearchSettings.StrictFiringAsync(db, cancellationToken)) && (coneMin is not null || atmosphere is not null);
 
         var variants = Normalise(request.Filters?.TileVariantKeys);
         var unknownVariants = variants.Where(v => !_ingestion.AllowedTileVariants.Contains(v)).ToList();
@@ -450,7 +451,7 @@ public sealed class RecipeImageSearchService(
 
     // ---- Filters (plan §11.6) ----
 
-    private static VectorFilter BuildVectorFilter(CanonicalQuery query)
+    private static VectorFilter BuildVectorFilter(CanonicalQuery query, decimal coneTolerance)
     {
         var parts = new List<VectorFilter>
         {
@@ -461,11 +462,12 @@ public sealed class RecipeImageSearchService(
         if (query.ClayBodies.Count > 0) parts.Add(VectorFilter.AnyOf(VectorMetadataKeys.ClayBody, query.ClayBodies));
         if (query.Strict)
         {
-            // Ranges overlap: image.coneMin <= query.coneMax AND image.coneMax >= query.coneMin. Unrecorded cones fail strict filters.
+            // The tile's range overlaps the searched cones ±1: image.coneMin <= high AND image.coneMax >= low. Unrecorded cones fail strict filters.
             if (query.Firing.ConeMin is { } min && query.Firing.ConeMax is { } max)
             {
-                parts.Add(VectorFilter.Lte(VectorMetadataKeys.ConeMin, (double)max));
-                parts.Add(VectorFilter.Gte(VectorMetadataKeys.ConeMax, (double)min));
+                var (low, high) = HybridRanker.ConeWindow(min, max, coneTolerance);
+                parts.Add(VectorFilter.Lte(VectorMetadataKeys.ConeMin, (double)high));
+                parts.Add(VectorFilter.Gte(VectorMetadataKeys.ConeMax, (double)low));
             }
             if (query.Firing.Atmosphere is { } atm) parts.Add(VectorFilter.Eq(VectorMetadataKeys.Atmosphere, atm));
         }
@@ -473,7 +475,7 @@ public sealed class RecipeImageSearchService(
     }
 
     /// <summary>The same hard filters re-applied to authoritative PostgreSQL values, so stale vector metadata cannot leak a result.</summary>
-    private static bool PassesHardFilters(ImageAsset asset, CanonicalQuery query)
+    private static bool PassesHardFilters(ImageAsset asset, CanonicalQuery query, decimal coneTolerance)
     {
         if (query.TileVariants.Count > 0 && !query.TileVariants.Contains(asset.TileVariantKey, StringComparer.OrdinalIgnoreCase)) return false;
         if (query.ClayBodies.Count > 0 && (asset.ClayBody is null || !query.ClayBodies.Contains(asset.ClayBody, StringComparer.Ordinal))) return false;
@@ -482,7 +484,8 @@ public sealed class RecipeImageSearchService(
         {
             var cMin = asset.ConeMin ?? asset.ConeMax;
             var cMax = asset.ConeMax ?? asset.ConeMin;
-            if (cMin is null || cMax is null || cMin > max || cMax < min) return false;
+            var (low, high) = HybridRanker.ConeWindow(min, max, coneTolerance);
+            if (cMin is null || cMax is null || cMin > high || cMax < low) return false;
         }
         if (query.Firing.Atmosphere is { } atm && !string.Equals(asset.Atmosphere, atm, StringComparison.OrdinalIgnoreCase)) return false;
         return true;

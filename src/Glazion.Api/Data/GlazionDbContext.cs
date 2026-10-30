@@ -28,6 +28,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<MaterialOverride> MaterialOverrides => Set<MaterialOverride>();
     public DbSet<TileTask> TileTasks => Set<TileTask>();
     public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
+    public DbSet<AppSetting> AppSettings => Set<AppSetting>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -370,6 +371,13 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.ToTable(t => t.HasCheckConstraint("CK_ChatFeedback_Value", "\"Feedback\" IN ('helpful', 'not_helpful')"));
             entity.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<AppSetting>(entity =>
+        {
+            entity.HasKey(x => x.Key);
+            entity.Property(x => x.Key).HasMaxLength(100);
+            entity.Property(x => x.Value).HasMaxLength(1000).IsRequired();
         });
 
         modelBuilder.Entity<MaterialOverride>(entity =>
