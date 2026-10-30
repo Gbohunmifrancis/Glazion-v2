@@ -40,6 +40,17 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         Write clearly and briefly for a studio potter: short paragraphs or numbered steps, metric amounts, cones as written.
         """;
 
+    /// <summary>
+    /// For a regular user (meeting 2026-10-29): Glazion shows matching tiles, not how it finds them, and keeps the
+    /// chemistry of its stored recipes and tiles to itself.
+    /// </summary>
+    public const string UserRules = """
+        This user is not an admin. Never explain how Glazion finds or ranks matching tiles: do not say it compares chemistry,
+        UMF, oxides or scores, and do not give the chemistry (UMF or oxide values) of Glazion's stored recipes or tiles. If
+        asked how matches are found, say Glazion compares each tile's recipe and firing with theirs. General glaze chemistry
+        questions you may answer as usual.
+        """;
+
     // ---- conversations ----
 
     public Task<PagedResult<ConversationSummaryDto>> ListAsync(Guid userId, string? cursor, int? pageSize, CancellationToken cancellationToken) =>
@@ -119,6 +130,7 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
 
         var matches = await knowledge.SearchAsync(question, cancellationToken);
         var turns = new List<ChatTurn> { new("system", SystemPrompt) };
+        if (!requester.IsAdmin) turns.Add(new("system", UserRules));
         if (matches.Count > 0) turns.Add(new("system", KnowledgeBlock(matches)));
         foreach (var m in history)
         {
@@ -138,7 +150,7 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
             for (var round = 0; ; round++)
             {
                 var allowTools = round < _options.MaxToolRounds;
-                reply = await model.CompleteAsync(turns, allowTools ? ChatTools.Specs : [], cancellationToken);
+                reply = await model.CompleteAsync(turns, allowTools ? ChatTools.SpecsFor(requester) : [], cancellationToken);
                 if (reply.ToolCalls.Count == 0 || !allowTools)
                 {
                     answer = reply.Content?.Trim();

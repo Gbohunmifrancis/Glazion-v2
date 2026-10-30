@@ -14,8 +14,12 @@ namespace Glazion.Api.Controllers;
 [Authorize]
 public sealed class ChemistryController(UmfCalculationService umf, GlazionDbContext db) : ControllerBase
 {
-    /// <summary>Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored.</summary>
+    /// <summary>
+    /// Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored. Admins only,
+    /// like every view of a glaze's chemistry (meeting 2026-10-29: users see matches, not the chemistry behind them).
+    /// </summary>
     [HttpPost("umf/calculate")]
+    [Authorize(Roles = "Admin")]
     public ActionResult<UmfCalculateResponse> Calculate(UmfCalculateRequest request)
     {
         try { return Ok(umf.Calculate(request)); }
@@ -25,6 +29,7 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
     /// <summary>Target UMF ranges (glaze-limits.json) for a cone, or every range without one. Only cones 06, 6, 9 and 10 have ranges.</summary>
     [HttpGet("umf/limits")]
     [HttpGet("glaze-limits")]
+    [Authorize(Roles = "Admin")]
     public ActionResult<IReadOnlyList<GlazeLimit>> Limits([FromQuery] string? cone)
     {
         try { return Ok(GlazeChemistry.LimitsForCone(umf.RequireData(), cone)); }
@@ -52,6 +57,7 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
 
     /// <summary>Calculate a stored recipe and keep the snapshot (UMF-01 "save"). 201 for a new snapshot, 200 when the same inputs were already calculated.</summary>
     [HttpPost("recipes/{recipeId:guid}/calculate")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<RecipeCalculationResponse>> CalculateRecipe(Guid recipeId, CancellationToken cancellationToken)
     {
         var recipe = await db.Recipes.SingleOrDefaultAsync(x => x.Id == recipeId && x.IsActive, cancellationToken);
@@ -59,6 +65,7 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
     }
 
     [HttpPost("recipes/by-code/{code}/calculate")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<RecipeCalculationResponse>> CalculateRecipeByCode(string code, CancellationToken cancellationToken)
     {
         var normalized = LabCode.NormalizeRecipe(code);

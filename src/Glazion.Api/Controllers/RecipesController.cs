@@ -1,3 +1,4 @@
+using Glazion.Api.Infrastructure;
 using Glazion.Api.Contracts;
 using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authorization;
@@ -18,11 +19,14 @@ public sealed class RecipesController(RecipeLibraryService library) : Controller
     public Task<PagedResult<RecipeSummaryDto>> Recipes([FromQuery] string? search, [FromQuery] string? baseCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken) =>
         library.ListRecipesAsync(search, baseCode, cursor, pageSize, cancellationToken);
 
+    /// <summary>The recipe with its materials, base and photos. Its chemistry (UMF) only for admins.</summary>
     [HttpGet("recipes/{recipeId:guid}")]
-    public Task<RecipeDetailDto> Recipe(Guid recipeId, CancellationToken cancellationToken) => library.GetRecipeAsync(recipeId, cancellationToken);
+    public async Task<RecipeDetailDto> Recipe(Guid recipeId, CancellationToken cancellationToken) => ForViewer(await library.GetRecipeAsync(recipeId, cancellationToken));
 
     [HttpGet("recipes/by-code/{code}")]
-    public Task<RecipeDetailDto> RecipeByCode(string code, CancellationToken cancellationToken) => library.GetRecipeByCodeAsync(code, cancellationToken);
+    public async Task<RecipeDetailDto> RecipeByCode(string code, CancellationToken cancellationToken) => ForViewer(await library.GetRecipeByCodeAsync(code, cancellationToken));
+
+    private RecipeDetailDto ForViewer(RecipeDetailDto recipe) => User.IsAdmin() ? recipe : recipe with { Chemistry = null };
 
     [HttpGet("base-glazes")]
     public Task<PagedResult<BaseGlazeSummaryDto>> Bases([FromQuery] string? search, [FromQuery] string? participantCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken) =>

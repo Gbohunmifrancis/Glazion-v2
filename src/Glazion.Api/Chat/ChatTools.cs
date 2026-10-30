@@ -51,8 +51,27 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             Schema(new JsonObject { ["name"] = Str("Material name, e.g. Nepheline Syenite") }, "name"))
     ];
 
+    /// <summary>The tools a requester may use: a regular user gets no UMF calculator and no search by UMF (SearchVisibility).</summary>
+    public static IReadOnlyList<ToolSpec> SpecsFor(SearchRequester requester) => requester.IsAdmin ? Specs : UserSpecs;
+
+    private static readonly IReadOnlyList<ToolSpec> UserSpecs = Specs.Where(s => s.Name != "calculate_umf").Select(s => s.Name == "search_recipe_images"
+        ? s with
+        {
+            Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as A03-B2-009), or raw materials.",
+            Parameters = Without(s.Parameters, "umf")
+        }
+        : s.Name == "get_recipe" ? s with { Description = "Look up a stored glaze recipe with its materials, additions and outcome notes." } : s).ToList();
+
+    private static JsonObject Without(JsonObject schema, string property)
+    {
+        var copy = (JsonObject)schema.DeepClone();
+        (copy["properties"] as JsonObject)?.Remove(property);
+        return copy;
+    }
+
     public async Task<ToolOutcome> RunAsync(string name, string argumentsJson, SearchRequester requester, CancellationToken cancellationToken)
     {
+        if (!requester.IsAdmin && name == "calculate_umf") return Failed(name, "The UMF calculator isn't available to you.");
         JsonObject args;
         try { args = JsonNode.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson) as JsonObject ?? []; }
         catch (JsonException) { return Failed(name, "The tool arguments were not valid JSON."); }
@@ -107,7 +126,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var materials = (args["materials"] as JsonArray ?? [])
             .Select(r => new RawMaterialInput(r?["rawName"]?.GetValue<string>() ?? r?["material"]?.GetValue<string>(), r?["amount"]?.GetValue<decimal>(), r?["unit"]?.GetValue<string>()))
             .Where(r => !string.IsNullOrWhiteSpace(r.RawName)).ToList();
-        var umfInput = args["umf"] is JsonObject u ? JsonSerializer.SerializeToElement(u, Json) : (JsonElement?)null;
+        var umfInput = requester.IsAdmin && args["umf"] is JsonObject u ? JsonSerializer.SerializeToElement(u, Json) : (JsonElement?)null;
         var type = recipeId is not null || recipeCode is not null ? "recipe" : materials.Count > 0 ? "raw_recipe" : umfInput is not null ? "umf" : null;
         if (type is null) return Failed("search_recipe_images", "Give a recipe (id or code), raw materials, or a UMF to search with.");
 
@@ -158,7 +177,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         {
             recipe.Id, recipe.Code, recipe.Name, recipe.Description, baseGlaze = recipe.BaseGlaze?.Code, materials,
             additions = JsonNode.Parse(string.IsNullOrWhiteSpace(recipe.AdditionsJson) ? "[]" : recipe.AdditionsJson),
-            recipe.OutcomeNote, umf = snapshot is null ? null : JsonNode.Parse(snapshot.UmfJson)
+            recipe.OutcomeNote, umf = snapshot is null || !requester.IsAdmin ? null : JsonNode.Parse(snapshot.UmfJson)
         }, $"Looked up recipe {label}",
         [new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240))]);
     }

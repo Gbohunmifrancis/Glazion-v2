@@ -485,3 +485,30 @@ public sealed class SearchVisibilityTests
         Assert.Same(response, admin); // admins see it all
     }
 }
+
+public sealed class UmfSearchAccessTests
+{
+    private static Glazion.Api.Controllers.RecipeImageController Controller(bool admin)
+    {
+        var claims = new List<System.Security.Claims.Claim> { new(System.Security.Claims.ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) };
+        if (admin) claims.Add(new(System.Security.Claims.ClaimTypes.Role, "Admin"));
+        return new Glazion.Api.Controllers.RecipeImageController(null!, Options.Create(new FeatureOptions { RecipeImageRetrieval = true }))
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext { User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(claims, "test")) }
+            }
+        };
+    }
+
+    [Fact]
+    public async Task Only_admins_search_by_umf()
+    {
+        var request = new RecipeImageSearchRequest(new SearchQueryInput("umf", JsonDocument.Parse("""{"SiO2":3}""").RootElement, null, null, null, null, null, null, null), null, null, 3, false);
+
+        var refused = (await Controller(admin: false).Search(request, null, CancellationToken.None)).Result as Microsoft.AspNetCore.Mvc.ObjectResult;
+
+        Assert.Equal(403, refused!.StatusCode);
+        Assert.Contains("umf_search_not_available", System.Text.Json.JsonSerializer.Serialize(refused.Value));
+    }
+}
