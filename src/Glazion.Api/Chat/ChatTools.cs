@@ -117,7 +117,8 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             new SearchQueryInput(type, umfInput, null, null, null, recipeId, recipeCode, null, materials.Count > 0 ? materials : null),
             firing, null, topK, true), requester, null, cancellationToken);
 
-        var items = response.Items.Take(topK).ToList();
+        // The assistant is told only what the user may see, so it can't explain the match by its chemistry either.
+        var items = SearchVisibility.ForViewer(response, requester.IsAdmin).Items.Take(topK).ToList();
         var sources = items.Take(3).Select(i => new ChatSourceDto(i.ImageId.ToString(), "image",
             $"Tile #{i.Rank}{(i.Source.RecipeCode is null ? "" : $" · {i.Source.RecipeCode}")}",
             $"{Firing(i.Firing)}{(i.Tile.Surface is null ? "" : $", {i.Tile.Surface}")}{(i.Tile.ColourFamily is null ? "" : $", {i.Tile.ColourFamily}")} · {i.ConfidenceBand} match ({i.Score:0.00})")).ToList();

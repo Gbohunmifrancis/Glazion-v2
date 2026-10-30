@@ -452,3 +452,36 @@ public sealed class RecipeImageSearchServiceTests
         Assert.Equal([("unresolved", "no-such-material"), ("resolved", Id("Silica"))], resolutions.Select(r => (r.Status, r.RawName)));
     }
 }
+
+public sealed class SearchVisibilityTests
+{
+    private static SearchResultItem Item() => new(1, "real_image", Guid.NewGuid(), null, null, 0.91, "high",
+        new SearchScoreBreakdown(0.95, 1, 0.6, null, 0.97, 0.04, 1, 0.5, 0.7, 0.9),
+        ["silica", "alumina", "fluxBalance", "cone", "atmosphere", "colourants"],
+        new SearchTileSummary("white", "glossy", null, "blue"), new SearchFiringSummary(6, 6, "oxidation"),
+        new SearchSourceSummary("recipe", null, "A01-B1-001", "full"),
+        ["Tile chemistry is a supplied UMF, not calculated from verified materials.", "Firing atmosphere was not recorded for this tile.",
+         "Tile chemistry does not report Li2O from the query; unmeasured is not treated as zero."]);
+
+    private static RecipeImageSearchResponse Response(SearchResultItem item) => new(Guid.NewGuid(),
+        new SearchQuerySummary("raw_recipe", "sha256:x", "p", null, new Dictionary<string, decimal> { ["SiO2"] = 3.2m }),
+        new SearchRankerSummary("v", 10, 1, 0.5), [item], [], DateTimeOffset.UtcNow, item, []);
+
+    [Fact]
+    public void A_regular_user_sees_the_match_but_not_the_chemistry_behind_it()
+    {
+        var response = Response(Item());
+
+        var user = SearchVisibility.ForViewer(response, isAdmin: false);
+        var admin = SearchVisibility.ForViewer(response, isAdmin: true);
+
+        var tile = Assert.Single(user.Items);
+        Assert.Equal((0.91, "high", "A01-B1-001"), (tile.Score, tile.ConfidenceBand, tile.Source.RecipeCode)); // the match itself stays
+        Assert.Null(user.Query.Umf);
+        Assert.All(new double?[] { tile.ScoreBreakdown.ChemistrySimilarity, tile.ScoreBreakdown.ChemistryCosine, tile.ScoreBreakdown.FiringCompatibility }, Assert.Null);
+        Assert.Equal(["cone", "atmosphere", "colourants"], tile.MatchedFields);
+        Assert.Equal(["Firing atmosphere was not recorded for this tile."], tile.Limitations);
+        Assert.Null(user.ClosestMatch!.ScoreBreakdown.ChemistrySimilarity);
+        Assert.Same(response, admin); // admins see it all
+    }
+}

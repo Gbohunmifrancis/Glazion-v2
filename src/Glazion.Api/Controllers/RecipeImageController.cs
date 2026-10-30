@@ -20,7 +20,8 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     public async Task<ActionResult<RecipeImageSearchResponse>> Search(RecipeImageSearchRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken cancellationToken)
     {
         if (Disabled()) return FeatureDisabled();
-        try { return Ok(await search.SearchAsync(request, Requester(), idempotencyKey, cancellationToken)); }
+        // A regular user sees the matches, not how they were worked out (SearchVisibility).
+        try { return Ok(SearchVisibility.ForViewer(await search.SearchAsync(request, Requester(), idempotencyKey, cancellationToken), User.IsAdmin())); }
         catch (ApiProblemException ex) { return ToProblem(ex); }
     }
 
@@ -29,7 +30,8 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     {
         if (Disabled()) return FeatureDisabled();
         var result = await search.GetAsync(searchId, Requester(), cancellationToken);
-        return result is null ? ToProblem(new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you.")) : Ok(result);
+        return result is null ? ToProblem(new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you."))
+            : Ok(SearchVisibility.ForViewer(result, User.IsAdmin()));
     }
 
     [HttpPost("feedback")]
