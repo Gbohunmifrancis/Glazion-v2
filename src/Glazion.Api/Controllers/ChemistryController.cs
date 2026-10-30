@@ -15,11 +15,10 @@ namespace Glazion.Api.Controllers;
 public sealed class ChemistryController(UmfCalculationService umf, GlazionDbContext db) : ControllerBase
 {
     /// <summary>
-    /// Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored. Admins only,
-    /// like every view of a glaze's chemistry (meeting 2026-10-29: users see matches, not the chemistry behind them).
+    /// Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored. Open to every
+    /// user: it only works out the chemistry of the recipe they type, not of Glazion's stored recipes.
     /// </summary>
     [HttpPost("umf/calculate")]
-    [Authorize(Roles = "Admin")]
     public ActionResult<UmfCalculateResponse> Calculate(UmfCalculateRequest request)
     {
         try { return Ok(umf.Calculate(request)); }
@@ -29,7 +28,6 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
     /// <summary>Target UMF ranges (glaze-limits.json) for a cone, or every range without one. Only cones 06, 6, 9 and 10 have ranges.</summary>
     [HttpGet("umf/limits")]
     [HttpGet("glaze-limits")]
-    [Authorize(Roles = "Admin")]
     public ActionResult<IReadOnlyList<GlazeLimit>> Limits([FromQuery] string? cone)
     {
         try { return Ok(GlazeChemistry.LimitsForCone(umf.RequireData(), cone)); }

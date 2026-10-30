@@ -51,10 +51,13 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             Schema(new JsonObject { ["name"] = Str("Material name, e.g. Nepheline Syenite") }, "name"))
     ];
 
-    /// <summary>The tools a requester may use: a regular user gets no UMF calculator and no search by UMF (SearchVisibility).</summary>
+    /// <summary>
+    /// The tools a requester may use: a regular user gets no search by UMF and no UMF of a stored recipe (SearchVisibility).
+    /// The UMF calculator stays, as it only works on the recipe they give.
+    /// </summary>
     public static IReadOnlyList<ToolSpec> SpecsFor(SearchRequester requester) => requester.IsAdmin ? Specs : UserSpecs;
 
-    private static readonly IReadOnlyList<ToolSpec> UserSpecs = Specs.Where(s => s.Name != "calculate_umf").Select(s => s.Name == "search_recipe_images"
+    private static readonly IReadOnlyList<ToolSpec> UserSpecs = Specs.Select(s => s.Name == "search_recipe_images"
         ? s with
         {
             Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as A03-B2-009), or raw materials.",
@@ -71,7 +74,6 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
 
     public async Task<ToolOutcome> RunAsync(string name, string argumentsJson, SearchRequester requester, CancellationToken cancellationToken)
     {
-        if (!requester.IsAdmin && name == "calculate_umf") return Failed(name, "The UMF calculator isn't available to you.");
         JsonObject args;
         try { args = JsonNode.Parse(string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson) as JsonObject ?? []; }
         catch (JsonException) { return Failed(name, "The tool arguments were not valid JSON."); }

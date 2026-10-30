@@ -175,7 +175,7 @@ public sealed class ChatServiceTests
         var chat = f.Service(model);
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsAdmin, conversation.Id, "What is the UMF of my recipe?", null, CancellationToken.None);
+        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "What is the UMF of my recipe?", null, CancellationToken.None);
 
         var call = Assert.Single(reply.AssistantMessage.ToolCalls!);
         Assert.Equal("calculate_umf", call.Name);
@@ -188,25 +188,24 @@ public sealed class ChatServiceTests
     }
 
     [Fact]
-    public async Task A_regular_user_gets_no_chemistry_tools_and_the_model_keeps_the_matching_to_itself()
+    public async Task A_regular_user_gets_no_stored_chemistry_and_the_model_keeps_the_matching_to_itself()
     {
         await using var f = new Fixture(); await f.InitAsync();
         await f.AddIndexedTileAsync("P01-B1-009");
         var model = new ScriptedModel(
-            Tool("calculate_umf", new { rows = TestChemistry.Leach.Select(r => new { material = r.Material, amount = r.Amount }) }),
             Tool("get_recipe", new { code = "P01-B1-009" }),
             Text("It is a blue celadon."));
         var chat = f.Service(model);
         var conversation = await chat.CreateAsync(f.Potter.Id, null, CancellationToken.None);
 
-        var reply = await chat.SendAsync(f.AsPotter, conversation.Id, "What's the chemistry of P01-B1-009?", null, CancellationToken.None);
+        await chat.SendAsync(f.AsPotter, conversation.Id, "What's the chemistry of P01-B1-009?", null, CancellationToken.None);
 
+        // The calculator stays (it works on the user's own recipe); search by UMF and a stored recipe's UMF don't.
         var tools = model.Requests[0].Tools;
-        Assert.DoesNotContain(tools, t => t.Name == "calculate_umf");
+        Assert.Contains(tools, t => t.Name == "calculate_umf");
         Assert.False((tools.Single(t => t.Name == "search_recipe_images").Parameters["properties"] as System.Text.Json.Nodes.JsonObject)!.ContainsKey("umf"));
         Assert.Contains(model.Requests[0].Turns, t => t.Role == "system" && t.Content!.Contains("Never explain how Glazion finds or ranks matching tiles"));
-        Assert.Contains("The UMF calculator isn't available to you", reply.AssistantMessage.ToolCalls![0].Summary);
-        var recipe = model.Requests[2].Turns.Last(t => t.Role == "tool").Content!;
+        var recipe = model.Requests[1].Turns.Last(t => t.Role == "tool").Content!;
         Assert.Contains("\"umf\":null", recipe.Replace(" ", ""));
     }
 

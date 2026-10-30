@@ -47,8 +47,8 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
     public const string UserRules = """
         This user is not an admin. Never explain how Glazion finds or ranks matching tiles: do not say it compares chemistry,
         UMF, oxides or scores, and do not give the chemistry (UMF or oxide values) of Glazion's stored recipes or tiles. If
-        asked how matches are found, say Glazion compares each tile's recipe and firing with theirs. General glaze chemistry
-        questions you may answer as usual.
+        asked how matches are found, say Glazion compares each tile's recipe and firing with theirs. You may work out the UMF
+        of a recipe the user gives you, and answer general glaze chemistry questions as usual.
         """;
 
     // ---- conversations ----
