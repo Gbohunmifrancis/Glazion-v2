@@ -1068,7 +1068,7 @@ namespace Glazion.Api.Data.Migrations
 
                     b.ToTable("Recipes", "glazion", t =>
                         {
-                            t.HasCheckConstraint("CK_Recipes_CodedTriple", "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 999 AND \"Code\" IS NOT NULL)");
+                            t.HasCheckConstraint("CK_Recipes_CodedTriple", "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 2000 AND \"Code\" IS NOT NULL)");
                         });
                 });
 
@@ -1305,6 +1305,12 @@ namespace Glazion.Api.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
+                    b.Property<DateTimeOffset?>("ApprovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ApprovedBy")
+                        .HasColumnType("uuid");
+
                     b.Property<DateTimeOffset>("AssignedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1341,6 +1347,13 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<Guid>("RecipeId")
                         .HasColumnType("uuid");
+
+                    b.Property<string>("ReturnNote")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<DateTimeOffset?>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTimeOffset>("UpdatedAt")
                         .HasColumnType("timestamp with time zone");

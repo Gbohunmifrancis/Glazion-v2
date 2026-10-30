@@ -25,8 +25,13 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 /// Where a tile task is (docs/tile-tasks.md). Only Cancelled and the participant's "done" are stored; InReview and Approved
 /// are read from the task's latest photo, and a rejected or failed photo puts the task back to Done (take it again).
 /// </summary>
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Done, InReview, Approved, Cancelled }
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled }
+/// <summary>
+/// Assigned (not started: the recipe is hidden and still editable), Started (being made; the recipe is locked), Done
+/// (made, waiting for an admin to check it), AwaitingPhoto (checked and approved: fire it and photograph it, also after a
+/// rejected photo), InReview (photo sent), Approved (photo approved), Cancelled. Meeting 2026-10-29.
+/// </summary>
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Started, Done, AwaitingPhoto, InReview, Approved, Cancelled }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled, Started, CompositionApproved, Returned }
 
 public sealed class AppUser
 {
@@ -139,7 +144,7 @@ public sealed class Recipe
     /// <summary>Base this variation builds on. Set together with RecipeNumber and Code.</summary>
     public Guid? BaseGlazeId { get; set; }
     public BaseGlaze? BaseGlaze { get; set; }
-    /// <summary>1..999 within the base; never reused, even for failed tests.</summary>
+    /// <summary>1..2000 within the base (shown as 001 … 999, then 1000 … 2000); never reused, even for failed tests.</summary>
     public int? RecipeNumber { get; set; }
     /// <summary>"{Participant}-B{Base}-{RecipeNumber:000}", e.g. "A03-B2-009". Unique. The short identifier written on the tile.</summary>
     public string? Code { get; set; }
@@ -234,8 +239,15 @@ public sealed class TileTask
     public DateOnly? DueOn { get; set; }
     /// <summary>The admin's instructions for the participant.</summary>
     public string? Note { get; set; }
-    /// <summary>When the current participant said the tile is made (or first photographed it). Cleared on reassignment.</summary>
+    /// <summary>When the current participant pressed Start: from then the recipe is shown to them and locked. Cleared on reassignment.</summary>
+    public DateTimeOffset? StartedAt { get; set; }
+    /// <summary>When the current participant said the tile is made. Cleared on reassignment and when an admin returns it.</summary>
     public DateTimeOffset? DoneAt { get; set; }
+    /// <summary>When an admin checked the made tile and approved it for its photo. Only then can it be photographed.</summary>
+    public DateTimeOffset? ApprovedAt { get; set; }
+    public Guid? ApprovedBy { get; set; }
+    /// <summary>Why an admin sent the made tile back (shown to the participant until they mark it done again).</summary>
+    public string? ReturnNote { get; set; }
     public DateTimeOffset? CancelledAt { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;

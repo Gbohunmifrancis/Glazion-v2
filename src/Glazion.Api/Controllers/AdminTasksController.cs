@@ -17,8 +17,8 @@ namespace Glazion.Api.Controllers;
 public sealed class AdminTasksController(GlazionDbContext db, TileTaskService tasks, IOptions<IngestionOptions> ingestion) : ControllerBase
 {
     /// <summary>
-    /// Tasks, soonest due first. stage: Assigned, Done, InReview, Approved, Cancelled (all but Cancelled when omitted).
-    /// overdue=true: past their due date with no photo in review or approved. q matches the recipe's code or name and the
+    /// Tasks, soonest due first. stage: Assigned, Started, Done, AwaitingPhoto, InReview, Approved, Cancelled (all but
+    /// Cancelled when omitted). overdue=true: past their due date and not made yet. q matches the recipe's code or name and the
     /// participant's username.
     /// </summary>
     [HttpGet]
@@ -71,6 +71,16 @@ public sealed class AdminTasksController(GlazionDbContext db, TileTaskService ta
     [HttpPost("reassign")]
     public Task<ReassignTileTasksResponse> ReassignMany(ReassignTileTasksRequest request, CancellationToken cancellationToken) =>
         tasks.ReassignAsync(request.TaskIds ?? [], request.AssignedUserId, request.DueOn, request.Reason, null, single: false, User.GetUserId(), cancellationToken);
+
+    /// <summary>Approves made tiles (stage Done) after checking them: each can then be fired and photographed. The rest are skipped, with why.</summary>
+    [HttpPost("approve")]
+    public Task<TileTaskBatchResponse> Approve(ReviewTileTasksRequest request, CancellationToken cancellationToken) =>
+        tasks.ApproveAsync(request.TaskIds, User.GetUserId(), cancellationToken);
+
+    /// <summary>Sends made tiles back to their participant to make again, with a reason they see (required).</summary>
+    [HttpPost("return")]
+    public Task<TileTaskBatchResponse> Return(ReviewTileTasksRequest request, CancellationToken cancellationToken) =>
+        tasks.ReturnAsync(request.TaskIds, request.Reason, User.GetUserId(), cancellationToken);
 
     /// <summary>Withdraws the task. Only while no photo of it is in review or approved; the tile can then be assigned again.</summary>
     [HttpPost("{taskId:guid}/cancel")]

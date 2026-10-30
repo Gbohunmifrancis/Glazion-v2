@@ -14,7 +14,10 @@ namespace Glazion.Api.Controllers;
 [Authorize]
 public sealed class ChemistryController(UmfCalculationService umf, GlazionDbContext db) : ControllerBase
 {
-    /// <summary>Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored.</summary>
+    /// <summary>
+    /// Stateless calculation; same rows in, same chem out as the client's calculateRecipe. Nothing is stored. Open to every
+    /// user: it only works out the chemistry of the recipe they type, not of Glazion's stored recipes.
+    /// </summary>
     [HttpPost("umf/calculate")]
     public ActionResult<UmfCalculateResponse> Calculate(UmfCalculateRequest request)
     {
@@ -52,6 +55,7 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
 
     /// <summary>Calculate a stored recipe and keep the snapshot (UMF-01 "save"). 201 for a new snapshot, 200 when the same inputs were already calculated.</summary>
     [HttpPost("recipes/{recipeId:guid}/calculate")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<RecipeCalculationResponse>> CalculateRecipe(Guid recipeId, CancellationToken cancellationToken)
     {
         var recipe = await db.Recipes.SingleOrDefaultAsync(x => x.Id == recipeId && x.IsActive, cancellationToken);
@@ -59,6 +63,7 @@ public sealed class ChemistryController(UmfCalculationService umf, GlazionDbCont
     }
 
     [HttpPost("recipes/by-code/{code}/calculate")]
+    [Authorize(Roles = "Admin")]
     public async Task<ActionResult<RecipeCalculationResponse>> CalculateRecipeByCode(string code, CancellationToken cancellationToken)
     {
         var normalized = LabCode.NormalizeRecipe(code);

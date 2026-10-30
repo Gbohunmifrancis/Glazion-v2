@@ -51,6 +51,27 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             Schema(new JsonObject { ["name"] = Str("Material name, e.g. Nepheline Syenite") }, "name"))
     ];
 
+    /// <summary>
+    /// The tools a requester may use: a regular user gets no search by UMF and no UMF of a stored recipe (SearchVisibility).
+    /// The UMF calculator stays, as it only works on the recipe they give.
+    /// </summary>
+    public static IReadOnlyList<ToolSpec> SpecsFor(SearchRequester requester) => requester.IsAdmin ? Specs : UserSpecs;
+
+    private static readonly IReadOnlyList<ToolSpec> UserSpecs = Specs.Select(s => s.Name == "search_recipe_images"
+        ? s with
+        {
+            Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as A03-B2-009), or raw materials.",
+            Parameters = Without(s.Parameters, "umf")
+        }
+        : s.Name == "get_recipe" ? s with { Description = "Look up a stored glaze recipe with its materials, additions and outcome notes." } : s).ToList();
+
+    private static JsonObject Without(JsonObject schema, string property)
+    {
+        var copy = (JsonObject)schema.DeepClone();
+        (copy["properties"] as JsonObject)?.Remove(property);
+        return copy;
+    }
+
     public async Task<ToolOutcome> RunAsync(string name, string argumentsJson, SearchRequester requester, CancellationToken cancellationToken)
     {
         JsonObject args;
@@ -107,7 +128,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var materials = (args["materials"] as JsonArray ?? [])
             .Select(r => new RawMaterialInput(r?["rawName"]?.GetValue<string>() ?? r?["material"]?.GetValue<string>(), r?["amount"]?.GetValue<decimal>(), r?["unit"]?.GetValue<string>()))
             .Where(r => !string.IsNullOrWhiteSpace(r.RawName)).ToList();
-        var umfInput = args["umf"] is JsonObject u ? JsonSerializer.SerializeToElement(u, Json) : (JsonElement?)null;
+        var umfInput = requester.IsAdmin && args["umf"] is JsonObject u ? JsonSerializer.SerializeToElement(u, Json) : (JsonElement?)null;
         var type = recipeId is not null || recipeCode is not null ? "recipe" : materials.Count > 0 ? "raw_recipe" : umfInput is not null ? "umf" : null;
         if (type is null) return Failed("search_recipe_images", "Give a recipe (id or code), raw materials, or a UMF to search with.");
 
@@ -117,7 +138,8 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             new SearchQueryInput(type, umfInput, null, null, null, recipeId, recipeCode, null, materials.Count > 0 ? materials : null),
             firing, null, topK, true), requester, null, cancellationToken);
 
-        var items = response.Items.Take(topK).ToList();
+        // The assistant is told only what the user may see, so it can't explain the match by its chemistry either.
+        var items = SearchVisibility.ForViewer(response, requester.IsAdmin).Items.Take(topK).ToList();
         var sources = items.Take(3).Select(i => new ChatSourceDto(i.ImageId.ToString(), "image",
             $"Tile #{i.Rank}{(i.Source.RecipeCode is null ? "" : $" · {i.Source.RecipeCode}")}",
             $"{Firing(i.Firing)}{(i.Tile.Surface is null ? "" : $", {i.Tile.Surface}")}{(i.Tile.ColourFamily is null ? "" : $", {i.Tile.ColourFamily}")} · {i.ConfidenceBand} match ({i.Score:0.00})")).ToList();
@@ -157,7 +179,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         {
             recipe.Id, recipe.Code, recipe.Name, recipe.Description, baseGlaze = recipe.BaseGlaze?.Code, materials,
             additions = JsonNode.Parse(string.IsNullOrWhiteSpace(recipe.AdditionsJson) ? "[]" : recipe.AdditionsJson),
-            recipe.OutcomeNote, umf = snapshot is null ? null : JsonNode.Parse(snapshot.UmfJson)
+            recipe.OutcomeNote, umf = snapshot is null || !requester.IsAdmin ? null : JsonNode.Parse(snapshot.UmfJson)
         }, $"Looked up recipe {label}",
         [new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240))]);
     }

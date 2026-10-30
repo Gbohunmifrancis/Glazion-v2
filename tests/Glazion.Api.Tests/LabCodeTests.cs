@@ -12,12 +12,18 @@ namespace Glazion.Api.Tests;
 public sealed class LabCodeFormatTests
 {
     [Fact]
-    public void Formats_participant_base_and_three_digit_recipe()
+    public void Formats_participant_base_and_three_digit_recipe_then_four_past_999()
     {
         Assert.Equal("A03-B1", LabCode.Base("A03", 1));
         Assert.Equal("A03-B2-009", LabCode.Recipe("A03", 2, 9));
         Assert.Equal("B02-B12-045", LabCode.Recipe("B02", 12, 45));
         Assert.Equal("A03-B1-999", LabCode.Recipe("A03", 1, 999));
+        Assert.Equal("A03-B999-1000", LabCode.Recipe("A03", 999, 1000));
+        Assert.Equal("A03-B1-2000", LabCode.Recipe("A03", 1, 2000));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A03", 1, 2001));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Base("A03", 1000));
+        Assert.Equal(["A03-B2-1500", null, null, null],
+            new[] { "a03-b2-1500", "A03-B2-0009", "A03-B2-2001", "A03-B1000-001" }.Select(LabCode.NormalizeRecipe));
     }
 
     [Theory]
@@ -39,7 +45,7 @@ public sealed class LabCodeFormatTests
         Assert.Equal(12, baseNumber);
         foreach (var bad in new[] { "A03-B2-9", "A03-B2-0009", "A03-B0-001", "A03-B2-000", "A03-2-001", "A03B2-001", "", "A03-B2-001-x" })
             Assert.False(LabCode.TryParseRecipe(bad, out _, out _, out _), bad);
-        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A03", 1, 1000));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A03", 1, 2001));
     }
 }
 
@@ -91,15 +97,30 @@ public sealed class LabCodeServiceTests
     }
 
     [Fact]
-    public async Task Base_is_full_at_999_variations()
+    public async Task Base_is_full_at_2000_variations()
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
         var owner = await UserAsync(db, "A03");
         var b1 = await service.RegisterBaseAsync(owner, "Base", null, Base, null, null, owner.Id, CancellationToken.None);
-        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "last", BaseGlazeId = b1.Id, RecipeNumber = 999, Code = "A03-B1-999" }); await db.SaveChangesAsync();
+        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "999th", BaseGlazeId = b1.Id, RecipeNumber = 999, Code = "A03-B1-999" }); await db.SaveChangesAsync();
+        var thousandth = await service.RegisterVariationAsync(b1, "1000th", null, [], owner.Id, CancellationToken.None);
+        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "last", BaseGlazeId = b1.Id, RecipeNumber = 2000, Code = "A03-B1-2000" }); await db.SaveChangesAsync();
         var ex = await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterVariationAsync(b1, "overflow", null, [], owner.Id, CancellationToken.None));
+        Assert.Equal("A03-B1-1000", thousandth.Code);
         Assert.Equal(("base_full", 409), (ex.Code, ex.StatusCode));
+    }
+
+    [Fact]
+    public async Task A_participant_has_at_most_999_bases()
+    {
+        await using var db = NewDb();
+        var service = new LabCodeService(db);
+        var owner = await UserAsync(db, "A03");
+        db.BaseGlazes.Add(new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = owner.Id, ParticipantCode = "A03", BaseNumber = 999, Code = "A03-B999", Name = "last", FormulationJson = "[]" });
+        await db.SaveChangesAsync();
+        var ex = await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "one more", null, Base, null, null, owner.Id, CancellationToken.None));
+        Assert.Equal(("participant_full", 409), (ex.Code, ex.StatusCode));
     }
 
     [Fact]
@@ -240,7 +261,7 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
-    public async Task Giving_a_variation_to_someone_locks_the_materials_and_cancelling_before_it_is_made_frees_them()
+    public async Task Starting_a_variation_locks_the_materials_and_cancelling_before_it_is_made_frees_them()
     {
         await using var f = new Fixture();
         var (_, variations) = await f.InitAsync();
@@ -249,12 +270,17 @@ public sealed class BaseGlazeEditTests
         await f.Db.SaveChangesAsync();
         MaterialRow[] changed = [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 25, "%"), new("Kaolin", 5, "%")];
 
-        // Assigned, not made yet: the participant may already be mixing it, so it no longer changes under them.
+        // Assigned but not started: the participant hasn't seen the recipe yet, so it can still be corrected.
+        Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
+
+        // Started: the participant may be mixing it now, so it no longer changes under them.
+        task.StartedAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
         var base1 = await f.GetAsync("A01-B1");
-        Assert.Equal((false, "A01-B1-001 is given to @ada"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
+        Assert.Equal((false, "A01-B1-001 has been started by @ada"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
         var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null)));
         Assert.Equal("base_in_use", refused.Code);
-        Assert.Contains("A01-B1-001 is given to @ada", refused.Message);
+        Assert.Contains("A01-B1-001 has been started by @ada", refused.Message);
 
         // Cancelled before the tile was made: free again.
         task.CancelledAt = DateTimeOffset.UtcNow;
@@ -293,7 +319,7 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
-    public async Task The_firing_locks_with_the_materials_once_a_variation_is_given_to_someone()
+    public async Task The_firing_locks_with_the_materials_once_a_variation_is_started()
     {
         await using var f = new Fixture();
         var (_, variations) = await f.InitAsync();
@@ -303,11 +329,11 @@ public sealed class BaseGlazeEditTests
         await f.Db.SaveChangesAsync();
         Assert.Equal(("11", "reduction"), (variations[1].FiringCone, variations[1].FiringAtmosphere));
 
-        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id });
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, StartedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
         Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "6", null)))).Code);
         Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("", null), CancellationToken.None))).Code);
-        await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // not given to anyone: still free
+        await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // not started by anyone: still free
         Assert.Equal("9", variations[0].Cone);
     }
 

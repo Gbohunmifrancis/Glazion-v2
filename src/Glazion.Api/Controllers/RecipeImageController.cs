@@ -20,7 +20,11 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     public async Task<ActionResult<RecipeImageSearchResponse>> Search(RecipeImageSearchRequest request, [FromHeader(Name = "Idempotency-Key")] string? idempotencyKey, CancellationToken cancellationToken)
     {
         if (Disabled()) return FeatureDisabled();
-        try { return Ok(await search.SearchAsync(request, Requester(), idempotencyKey, cancellationToken)); }
+        // Searching by oxide values is for admins: users search with a recipe and see matches, not chemistry (SearchVisibility).
+        if (!User.IsAdmin() && string.Equals(request.Query?.Type?.Trim(), "umf", StringComparison.OrdinalIgnoreCase))
+            return ToProblem(new ApiProblemException(403, "umf_search_not_available", "Search by UMF isn't available", "Search with your recipe's materials instead."));
+        // A regular user sees the matches, not how they were worked out (SearchVisibility).
+        try { return Ok(SearchVisibility.ForViewer(await search.SearchAsync(request, Requester(), idempotencyKey, cancellationToken), User.IsAdmin())); }
         catch (ApiProblemException ex) { return ToProblem(ex); }
     }
 
@@ -29,7 +33,8 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
     {
         if (Disabled()) return FeatureDisabled();
         var result = await search.GetAsync(searchId, Requester(), cancellationToken);
-        return result is null ? ToProblem(new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you.")) : Ok(result);
+        return result is null ? ToProblem(new ApiProblemException(404, "search_not_found", "Search not found", "No search with this ID is visible to you."))
+            : Ok(SearchVisibility.ForViewer(result, User.IsAdmin()));
     }
 
     [HttpPost("feedback")]

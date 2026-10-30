@@ -231,6 +231,23 @@ recipe, the source is `image_only`.
 `source.baseCode` is the base the recipe builds on (`P01-B1` for `P01-B1-005`), null for a recipe outside the
 base register. It is always read from the recipe as it is now. Results open the recipe section (§4.7).
 
+### 4.6.1 What a regular user sees of the match
+
+Meeting 2026-10-29: users see the tiles a search found, each with its score, confidence band, firing and labels, but
+not how the match was worked out. For a non-admin, `POST /recipe-image/search` and `GET /recipe-image/search/{id}`
+return `scoreBreakdown` with every value null, `query.umf` null, `matchedFields` without the chemistry fields
+(`fluxBalance`, `silica`, `alumina`, `boron`, `silicaAluminaRatio`), and `limitations` without the notes about the
+chemistry comparison. The assistant's tile search is given the same view. Admins get the full response, and Match check
+keeps everything (`SearchVisibility`).
+
+Strictly, nothing else shows a regular user chemistry either: search by UMF (`query.type: "umf"`) is refused with
+403 `umf_search_not_available`; `POST /recipes/{id}/calculate` is admin only; `GET /recipes/{id}` and
+`/recipes/by-code/{code}` return `chemistry: null`; and the assistant has no search by UMF, no UMF in `get_recipe`, and
+is told never to explain how matches are found. The UMF calculator (`POST /umf/calculate`, `GET /umf/limits`,
+`GET /glaze-limits`, and the assistant's `calculate_umf`) stays open to everyone: it only works out the chemistry of the
+recipe the user types. The materials list (and a material's own analysis) stays open too: it is what a recipe is typed
+with. No user-facing response carries another person's username.
+
 ### 4.7 Recipe section
 
 Read-only and system scoped, like search: any signed-in account sees every active recipe and every base. Editing

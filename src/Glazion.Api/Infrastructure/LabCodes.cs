@@ -12,15 +12,18 @@ namespace Glazion.Api.Infrastructure;
 /// <summary>
 /// The lab code system: {Group}{Participant}-B{Base}-{Recipe:000}, e.g. A03-B2-009.
 /// A03 = group A, participant 03; B2 = that participant's second registered base glaze; 009 = ninth variation under it.
+/// Up to 999 bases per participant and 2,000 variations per base (meeting 2026-10-29): variation numbers keep three
+/// digits up to 999, so codes already written on tiles never change, and run on as A03-B2-1000 … A03-B2-2000.
 /// The code identifies a record; the database holds the complete formulation.
 /// </summary>
 public static partial class LabCode
 {
-    public const int MaxRecipeNumber = 999;
+    public const int MaxRecipeNumber = 2000;
+    public const int MaxBaseNumber = 999;
 
     [GeneratedRegex("^[A-Z][0-9]{2}$")] private static partial Regex ParticipantPattern();
-    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]*)$")] private static partial Regex BasePattern();
-    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]*)-([0-9]{3})$")] private static partial Regex RecipePattern();
+    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]{0,2})$")] private static partial Regex BasePattern();
+    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]{0,2})-([0-9]{3}|[1-9][0-9]{3})$")] private static partial Regex RecipePattern();
 
     public static bool IsValidParticipant(string? code) => code is not null && ParticipantPattern().IsMatch(code);
     public static string NormalizeParticipant(string code) => code.Trim().ToUpperInvariant();
@@ -28,13 +31,13 @@ public static partial class LabCode
     public static string Base(string participant, int baseNumber)
     {
         if (!IsValidParticipant(participant)) throw new ArgumentException("Participant code must be a letter followed by two digits, e.g. A03.", nameof(participant));
-        if (baseNumber < 1) throw new ArgumentOutOfRangeException(nameof(baseNumber));
+        if (baseNumber is < 1 or > MaxBaseNumber) throw new ArgumentOutOfRangeException(nameof(baseNumber), "Base numbers run from 1 to 999.");
         return $"{participant}-B{baseNumber.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public static string Recipe(string participant, int baseNumber, int recipeNumber)
     {
-        if (recipeNumber is < 1 or > MaxRecipeNumber) throw new ArgumentOutOfRangeException(nameof(recipeNumber), "Recipe numbers run from 001 to 999.");
+        if (recipeNumber is < 1 or > MaxRecipeNumber) throw new ArgumentOutOfRangeException(nameof(recipeNumber), "Recipe numbers run from 001 to 2000.");
         return $"{Base(participant, baseNumber)}-{recipeNumber.ToString("000", CultureInfo.InvariantCulture)}";
     }
 
@@ -58,7 +61,7 @@ public static partial class LabCode
         participant = match.Groups[1].Value;
         baseNumber = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
         recipeNumber = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
-        return recipeNumber >= 1;
+        return recipeNumber is >= 1 and <= MaxRecipeNumber;
     }
 
     /// <summary>Canonical upper-case form of a recipe code, or null when the input is not a recipe code.</summary>
@@ -159,6 +162,8 @@ public sealed class LabCodeService(GlazionDbContext db)
         for (var attempt = 1; ; attempt++)
         {
             var next = (await db.BaseGlazes.Where(x => x.OwnerUserId == owner.Id).MaxAsync(x => (int?)x.BaseNumber, cancellationToken) ?? 0) + 1;
+            if (next > LabCode.MaxBaseNumber)
+                throw new LabCodeException(409, "participant_full", $"{owner.ParticipantCode} already has {LabCode.MaxBaseNumber} base glazes, the most a participant can have.");
             var entity = new BaseGlaze
             {
                 Id = Guid.CreateVersion7(),
@@ -187,7 +192,7 @@ public sealed class LabCodeService(GlazionDbContext db)
 
     /// <summary>
     /// Corrects a base. Name, description and change note can always change. A new formulation is accepted only while
-    /// none of its variations is in use (given to a participant, made, photographed or in the library): every variation's
+    /// none of its variations is in use (started by a participant, made, photographed or in the library): every variation's
     /// stored rows are then rebuilt as the new base plus its own additions. Once one is in use the formulation stays, so
     /// nobody's tile changes under them, and a changed base is registered as a new base derived from this one (meeting
     /// 2026-10-29). Returns the variations whose rows were rebuilt.
@@ -261,7 +266,7 @@ public sealed class LabCodeService(GlazionDbContext db)
     }
 
     /// <summary>
-    /// Why the base's materials can no longer change, one line per variation in use, in number order: given to a
+    /// Why the base's materials can no longer change, one line per variation in use, in number order: started by a
     /// participant (a live task), made (a cancelled task whose tile was already made), photographed, or in the library.
     /// Empty while the base can still be corrected; cancelling a task before its tile is made frees it.
     /// </summary>
@@ -274,7 +279,7 @@ public sealed class LabCodeService(GlazionDbContext db)
 
     /// <summary>
     /// A recipe's firing, edited: null leaves a value, "" clears it (a variation then fires as its base). Refused with
-    /// 409 recipe_in_use once the recipe is given to someone, made or photographed.
+    /// 409 recipe_in_use once someone has started the recipe, made it or photographed it.
     /// </summary>
     public async Task SetRecipeFiringAsync(Recipe recipe, FiringInput firing, CancellationToken cancellationToken)
     {
@@ -291,7 +296,8 @@ public sealed class LabCodeService(GlazionDbContext db)
     private static async Task<IReadOnlyList<string>> InUseAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
     {
         var tasks = await db.TileTasks.AsNoTracking()
-            .Where(t => (t.CancelledAt == null || t.DoneAt != null) && variations.Any(v => v.Id == t.RecipeId))
+            // A task locks its recipe once its participant presses Start (meeting 2026-10-29); a cancelled one only if the tile was made.
+            .Where(t => (t.CancelledAt == null ? t.StartedAt != null || t.DoneAt != null : t.DoneAt != null) && variations.Any(v => v.Id == t.RecipeId))
             .Select(t => new { t.RecipeId, Live = t.CancelledAt == null, t.ClayBody, t.AssignedUser.Username })
             .ToListAsync(cancellationToken);
         var photographed = await variations
@@ -304,7 +310,7 @@ public sealed class LabCodeService(GlazionDbContext db)
         return named.Select(r =>
         {
             var live = tasks.Where(t => t.RecipeId == r.Id && t.Live).Select(t => $"@{t.Username}").Distinct().ToList();
-            if (live.Count > 0) return $"{r.Label} is given to {string.Join(", ", live)}";
+            if (live.Count > 0) return $"{r.Label} has been started by {string.Join(", ", live)}";
             return photographed.Contains(r.Id) ? $"{r.Label} has been photographed" : $"{r.Label} has been made";
         }).ToList();
     }

@@ -108,7 +108,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => x.OwnerUserId);
             entity.HasOne(x => x.BaseGlaze).WithMany(x => x.Recipes).HasForeignKey(x => x.BaseGlazeId).OnDelete(DeleteBehavior.Restrict);
             entity.ToTable(t => t.HasCheckConstraint("CK_Recipes_CodedTriple",
-                "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 999 AND \"Code\" IS NOT NULL)"));
+                "(\"BaseGlazeId\" IS NULL AND \"RecipeNumber\" IS NULL AND \"Code\" IS NULL) OR (\"BaseGlazeId\" IS NOT NULL AND \"RecipeNumber\" BETWEEN 1 AND 2000 AND \"Code\" IS NOT NULL)"));
         });
 
         modelBuilder.Entity<CodeRecipe>(entity =>
@@ -143,6 +143,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
         modelBuilder.Entity<TileTask>(entity =>
         {
             entity.HasKey(x => x.Id);
+            entity.Property(x => x.ReturnNote).HasMaxLength(500);
             entity.Property(x => x.ClayBody).HasMaxLength(32).IsRequired();
             entity.Property(x => x.Note).HasMaxLength(500);
             entity.Property(x => x.ConcurrencyStamp).IsConcurrencyToken();

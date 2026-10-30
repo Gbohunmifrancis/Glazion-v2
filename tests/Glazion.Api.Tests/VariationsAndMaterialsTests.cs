@@ -97,13 +97,13 @@ public sealed class VariationPromotionTests
     }
 
     [Fact]
-    public async Task A_run_that_would_pass_999_is_refused_with_the_room_left()
+    public async Task A_run_that_would_pass_2000_is_refused_with_the_room_left()
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
         var p01 = await UserAsync(db, "P01");
         var b1 = await service.RegisterBaseAsync(p01, "Base 1", null, Base, null, null, p01.Id, CancellationToken.None);
-        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "n", BaseGlazeId = b1.Id, RecipeNumber = 997, Code = "P01-B1-997" });
+        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "n", BaseGlazeId = b1.Id, RecipeNumber = 1998, Code = "P01-B1-1998" });
         await db.SaveChangesAsync();
 
         var three = Enumerable.Range(1, 3).Select(i => new VariationInput($"v{i}", null, [])).ToList();
