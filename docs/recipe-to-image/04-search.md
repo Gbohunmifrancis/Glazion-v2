@@ -76,6 +76,13 @@ A lab-coded variation becomes searchable by its code once `POST /api/v2/recipes/
 has stored its snapshot; before that, searching by its code returns `recipe_chemistry_unavailable`.
 
 `firing` takes `coneMin`, `coneMax`, `atmosphere`, `strict`. Negative cones are 0x cones (`-6` is cone 06).
+
+Firing is strict by default (meeting 2026-10-29): a search with a cone shows only tiles fired within ±1 cone of it
+(cone 09 shows 010, 09 and 08), and a search with an atmosphere only tiles fired in it. A tile whose cone wasn't
+recorded never shows in a cone search. There is no cone 0, so 01 and 1 are neighbours. An admin can turn this off
+from the dashboard (`GET`/`PUT /api/v2/admin/settings/search`, `{ "strictFiring": false }`); then firing only
+lowers a tile's score unless the search sends `strict: true`. `GET /api/v2/recipe-image/settings` tells any signed-in
+app whether it is on.
 `filters.tileVariantKeys` is a hard filter. `filters.surface`, `opacity` and `colourFamily` are soft
 preferences. `topK` defaults to 12, maximum 50.
 
@@ -84,7 +91,7 @@ preferences. `topK` defaults to 12, maximum 50.
 ```
 1  validate + canonicalise            → canonical UMF (fixed oxide order), firing, sorted filters, input hash
 2  hard filters                       → approvalStatus = approved AND indexable = true
-                                        [+ tileVariant IN …] [+ strict: cone ranges overlap, atmosphere =]
+                                        [+ tileVariant IN …] [+ strict: cone ranges overlap ±1, atmosphere =]
 3  chemistry KNN   ┐ in parallel      → images-chemistry-oxide-vector-v1, topK = clamp(max(50, 8·topK), …, 400)
 3b same-stain KNN  │                  → the same chemistry query, only tiles whose `colourants` hold every one of the query's
 3c unstained KNN   │                    (3b) or tiles with `stained = false` (3c); without them, hundreds of tiles on one

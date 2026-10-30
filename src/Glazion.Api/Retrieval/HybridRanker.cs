@@ -139,6 +139,19 @@ public static class HybridRanker
     /// which never reaches the ranker because hard filters remove those candidates.
     /// Extensions for cases the table does not list are documented in docs/recipe-to-image/04-search.md §4.2.
     /// </summary>
+    /// <summary>Cones apart, from a lower cone to a higher one. There is no cone 0, so 01 (-1) and 1 are one apart.</summary>
+    public static decimal ConeSteps(decimal low, decimal high) => low < 0 && high > 0 ? high - low - 1 : high - low;
+
+    /// <summary>The cones within <paramref name="tolerance"/> of a searched range, stepping over the missing cone 0.</summary>
+    public static (decimal Min, decimal Max) ConeWindow(decimal min, decimal max, decimal tolerance)
+    {
+        var low = min - tolerance;
+        if (min > 0 && low <= 0) low -= 1;
+        var high = max + tolerance;
+        if (max < 0 && high >= 0) high += 1;
+        return (low, high);
+    }
+
     public static FiringResult Firing(FiringQuery query, decimal? coneMin, decimal? coneMax, string? atmosphere, decimal coneTolerance)
     {
         if (query.IsEmpty) return new FiringResult(null, ConeMatch.NotRequested, AtmosphereMatch.NotRequested);
@@ -156,7 +169,7 @@ public static class HybridRanker
                 if (cMin == qMin && cMax == qMax) cone = ConeMatch.Exact;
                 else
                 {
-                    var gap = cMax < qMin ? qMin - cMax : cMin > qMax ? cMin - qMax : 0m; // 0 when ranges overlap
+                    var gap = cMax < qMin ? ConeSteps(cMax, qMin) : cMin > qMax ? ConeSteps(qMax, cMin) : 0m; // 0 when ranges overlap
                     cone = gap <= coneTolerance ? ConeMatch.Compatible : ConeMatch.Conflict;
                 }
             }

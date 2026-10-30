@@ -100,6 +100,28 @@ namespace Glazion.Api.Data.Migrations
                     b.ToTable("AiImageCopies", "glazion");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.AppSetting", b =>
+                {
+                    b.Property<string>("Key")
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Value")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.HasKey("Key");
+
+                    b.ToTable("AppSettings", "glazion");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.AppUser", b =>
                 {
                     b.Property<Guid>("Id")

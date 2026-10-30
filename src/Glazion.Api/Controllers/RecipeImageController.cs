@@ -1,5 +1,6 @@
 using Glazion.Api.Infrastructure;
 using Glazion.Api.Contracts;
+using Glazion.Api.Data;
 using Glazion.Api.Retrieval;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
@@ -53,3 +54,14 @@ public sealed class RecipeImageController(RecipeImageSearchService search, IOpti
 
     private ObjectResult ToProblem(ApiProblemException ex) => ApiProblems.ToResult(HttpContext, ex);
 }
+
+/// <summary>Whether search is strict about firing (SearchSettings), so the search form can say so instead of offering the choice.</summary>
+[ApiController]
+[Route("api/v2/recipe-image/settings")]
+[Authorize]
+public sealed class SearchSettingsController(GlazionDbContext db) : ControllerBase
+{
+    [HttpGet]
+    public Task<SearchSettingsDto> Get(CancellationToken cancellationToken) => SearchSettings.GetAsync(db, cancellationToken);
+}
+

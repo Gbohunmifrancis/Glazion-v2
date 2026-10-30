@@ -19,7 +19,11 @@ public sealed record SearchQueryInput(
 /// <summary>A recipe row. <c>materialId</c> (from the materials dropdown) wins over <c>rawName</c> when both are given.</summary>
 public sealed record RawMaterialInput(string? RawName, decimal? Amount, string? Unit, string? MaterialId = null);
 
-/// <summary>Strict = hard filter on cone overlap and atmosphere (plan §11.6). Otherwise firing only affects the score.</summary>
+/// <summary>
+/// Strict = hard filter: only tiles fired within ±1 cone and in the atmosphere asked for (plan §11.6). Searches are
+/// strict whenever the admin setting is on (the default, SearchSettings); then Strict false changes nothing.
+/// Otherwise firing only affects the score.
+/// </summary>
 public sealed record SearchFiringInput(decimal? ConeMin, decimal? ConeMax, string? Atmosphere, bool? Strict);
 
 /// <summary>

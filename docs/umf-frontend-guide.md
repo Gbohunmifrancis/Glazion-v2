@@ -165,8 +165,9 @@ Idempotency-Key: 3f1c…   (optional: a retry with the same key returns the same
 - **Stricter than the calculator.** Search won't drop a row: an unknown material returns
   `422 materials_unresolved` with a `resolutions` list (`position`, `rawName`, `status`, `suggestions`). Show the
   suggestions so the user can fix the row and search again. A recipe with no flux returns `422 zero_flux`.
-- **Firing:** with `strict: false` (default) the cone and atmosphere only affect the score. `strict: true` filters
-  out tiles that don't match.
+- **Firing:** strict by default: only tiles within ±1 cone and in the same atmosphere show, and tiles with no cone
+  recorded are left out. An admin can turn this off (`GET /api/v2/recipe-image/settings` says which); then the cone
+  and atmosphere only affect the score, unless the search sends `strict: true`.
 - **Filters:** `clayBodies` (`porcelain`, `stoneware`, `red_body`) and `tileVariantKeys` are hard filters.
   `surface`, `opacity` and `colourFamily` are preferences that only raise the score.
 - **Other query types:** `"umf"` (send a UMF object directly) and `"recipe"` (a saved recipe by `recipeId` or lab
