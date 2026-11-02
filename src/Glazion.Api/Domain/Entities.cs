@@ -638,3 +638,65 @@ public sealed class AppSetting
     public Guid? UpdatedBy { get; set; }
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
 }
+
+/// <summary>
+/// A cup experiment (meeting 2026-11-02, "Glaze Research Matrix"): one participant mixes a base glaze into CupCount cups
+/// and adds materials in stages, dipping tiles after every change, so a little glaze yields many recipes. Stage 1 varies
+/// by cup; later stages are constant (one step) or variable (one step per level). Every step makes one recipe per cup,
+/// and its dipped tiles wait for an admin's check like any other. Amounts are % of the dry base still in the cup, which
+/// Glazion tracks from the weight the participant enters after each dip (ExperimentMath).
+/// </summary>
+public sealed class Experiment
+{
+    public Guid Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public Guid BaseGlazeId { get; set; }
+    public BaseGlaze BaseGlaze { get; set; } = null!;
+    public Guid ParticipantUserId { get; set; }
+    public AppUser Participant { get; set; } = null!;
+    public int CupCount { get; set; }
+    /// <summary>Dry base glaze and water put in each cup at the start, in grams (100 and 60 by default).</summary>
+    public double DryGrams { get; set; }
+    public double WaterGrams { get; set; }
+    /// <summary>Tiles dipped after every change, and the clay bodies they are (one tile task per distinct clay body).</summary>
+    public int TilesPerStep { get; set; }
+    public string ClayBodiesJson { get; set; } = "[]";
+    /// <summary>A cup with less wet glaze than this after the next dip asks for fresh glaze.</summary>
+    public double MinReserveGrams { get; set; }
+    /// <summary>The stages as JSON (ExperimentStage). A stage can change until its first step is started.</summary>
+    public string StagesJson { get; set; } = "[]";
+    /// <summary>Each cup now (ExperimentCup): what is in it, in grams.</summary>
+    public string CupsJson { get; set; } = "[]";
+    public Guid CreatedBy { get; set; }
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset? DeletedAt { get; set; }
+    public ICollection<ExperimentStep> Steps { get; set; } = new List<ExperimentStep>();
+}
+
+/// <summary>
+/// What happened in an experiment, in order: a mix step (materials added to every cup, then tiles dipped and one cup
+/// weighed) or a refill (fresh glaze added to a cup that ran low, with the earlier materials).
+/// </summary>
+public sealed class ExperimentStep
+{
+    public Guid Id { get; set; }
+    public Guid ExperimentId { get; set; }
+    public Experiment Experiment { get; set; } = null!;
+    public int Ordinal { get; set; }
+    /// <summary>"mix" or "refill".</summary>
+    public string Kind { get; set; } = "mix";
+    /// <summary>Mix steps: which stage (0-based) and level (1-based).</summary>
+    public int? StageIndex { get; set; }
+    public int? Level { get; set; }
+    public string? Material { get; set; }
+    /// <summary>Per cup: the amounts of this step (mix: target %, grams added, recipe; refill: fresh glaze and grams of each material).</summary>
+    public string CupsJson { get; set; } = "[]";
+    public Guid ActorUserId { get; set; }
+    public DateTimeOffset StartedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>Mix steps: when the tiles were dipped and which cup was weighed after.</summary>
+    public DateTimeOffset? DippedAt { get; set; }
+    public int? WeighedCup { get; set; }
+    public double? WeighedGrams { get; set; }
+    public double? Retention { get; set; }
+}
