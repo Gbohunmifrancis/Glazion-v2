@@ -226,6 +226,7 @@ public sealed class LabCodeService(GlazionDbContext db)
                     $"so its firing stays as it is. Register a new base from {baseGlaze.Code} instead.");
             baseGlaze.Cone = cone;
             baseGlaze.Atmosphere = atmosphere;
+            await MarkMixChangedAsync(baseGlaze.Id, cancellationToken);
         }
 
         var rebuilt = new List<Recipe>();
@@ -246,15 +247,9 @@ public sealed class LabCodeService(GlazionDbContext db)
                 var now = DateTimeOffset.UtcNow;
                 foreach (var variation in variations)
                 {
-                    var additions = JsonSerializer.Deserialize<List<MaterialRow>>(variation.AdditionsJson, Json) ?? [];
-                    // Keep anything else the recipe stores (an import's provenance, say); replace only the rows.
-                    var recipeJson = JsonNode.Parse(string.IsNullOrWhiteSpace(variation.RecipeJson) ? "{}" : variation.RecipeJson) as JsonObject ?? new JsonObject();
-                    recipeJson["baseCode"] = baseGlaze.Code;
-                    recipeJson["baseFormulation"] = JsonSerializer.SerializeToNode(rows, Json);
-                    recipeJson["additions"] = JsonSerializer.SerializeToNode(additions, Json);
-                    recipeJson["full"] = JsonSerializer.SerializeToNode(Combine(rows, additions), Json);
-                    variation.RecipeJson = recipeJson.ToJsonString(Json);
+                    Rebuild(variation, baseGlaze.Code, rows, JsonSerializer.Deserialize<List<MaterialRow>>(variation.AdditionsJson, Json) ?? []);
                     variation.UpdatedAt = now;
+                    variation.MixChangedAt = now;
                     rebuilt.Add(variation);
                 }
             }
@@ -265,10 +260,32 @@ public sealed class LabCodeService(GlazionDbContext db)
         return rebuilt;
     }
 
+    /// <summary>A variation's full recipe from its base's rows and its own additions, keeping anything else it stores (an import's provenance, say).</summary>
+    private static void Rebuild(Recipe variation, string baseCode, IReadOnlyList<MaterialRow> baseRows, IReadOnlyList<MaterialRow> additions)
+    {
+        var recipeJson = JsonNode.Parse(string.IsNullOrWhiteSpace(variation.RecipeJson) ? "{}" : variation.RecipeJson) as JsonObject ?? new JsonObject();
+        recipeJson["baseCode"] = baseCode;
+        recipeJson["baseFormulation"] = JsonSerializer.SerializeToNode(baseRows, Json);
+        recipeJson["additions"] = JsonSerializer.SerializeToNode(additions, Json);
+        recipeJson["full"] = JsonSerializer.SerializeToNode(Combine(baseRows, additions), Json);
+        variation.RecipeJson = recipeJson.ToJsonString(Json);
+    }
+
+    /// <summary>What goes into every variation of the base has changed (its firing): participants who started one are told.</summary>
+    private async Task MarkMixChangedAsync(Guid baseId, CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseId).ToListAsync(cancellationToken))
+        {
+            variation.MixChangedAt = now;
+            variation.UpdatedAt = now;
+        }
+    }
+
     /// <summary>
-    /// Why the base's materials can no longer change, one line per variation in use, in number order: started by a
-    /// participant (a live task), made (a cancelled task whose tile was already made), photographed, or in the library.
-    /// Empty while the base can still be corrected; cancelling a task before its tile is made frees it.
+    /// Why the base's materials can no longer change, one line per variation in use, in number order: a tile of it an
+    /// admin has checked and approved, or a photo of it. Until the admin approves, everything stays editable even while
+    /// a participant is mixing it (meeting 2026-11-02); they are told the recipe changed.
     /// </summary>
     public static Task<IReadOnlyList<string>> FormulationLocksAsync(GlazionDbContext db, Guid baseId, CancellationToken cancellationToken) =>
         InUseAsync(db, db.Recipes.Where(r => r.BaseGlazeId == baseId), cancellationToken);
@@ -279,7 +296,7 @@ public sealed class LabCodeService(GlazionDbContext db)
 
     /// <summary>
     /// A recipe's firing, edited: null leaves a value, "" clears it (a variation then fires as its base). Refused with
-    /// 409 recipe_in_use once someone has started the recipe, made it or photographed it.
+    /// 409 recipe_in_use once one of its tiles has been checked and approved, or photographed.
     /// </summary>
     public async Task SetRecipeFiringAsync(Recipe recipe, FiringInput firing, CancellationToken cancellationToken)
     {
@@ -291,28 +308,124 @@ public sealed class LabCodeService(GlazionDbContext db)
             throw new LabCodeException(409, "recipe_in_use", $"{locks[0]}, so its firing stays as it is. Make a new variation for a different firing.");
         recipe.Cone = cone;
         recipe.Atmosphere = atmosphere;
+        recipe.MixChangedAt = DateTimeOffset.UtcNow;
+    }
+
+    /// <summary>
+    /// Replaces a variation's additions (the colorants on top of its base) and rebuilds its full recipe; true when they
+    /// changed. Refused with 409 recipe_in_use once one of its tiles has been checked and approved, or photographed.
+    /// </summary>
+    public async Task<bool> SetAdditionsAsync(Recipe recipe, IReadOnlyList<MaterialRow> additions, CancellationToken cancellationToken)
+    {
+        if (recipe.BaseGlazeId is null) throw new LabCodeException(400, "not_a_variation", "Only a variation of a registered base has additions to change.");
+        ValidateRows(additions, "additions", requireAny: false);
+        var rows = Normalize(additions);
+        var json = JsonSerializer.Serialize(rows, Json);
+        if (json == recipe.AdditionsJson) return false;
+        var locks = await RecipeLocksAsync(db, recipe.Id, cancellationToken);
+        if (locks.Count > 0)
+            throw new LabCodeException(409, "recipe_in_use", $"{locks[0]}, so what goes in it stays as it is. Add a new variation to try a change.");
+        var baseGlaze = recipe.BaseGlaze ?? await db.BaseGlazes.SingleAsync(x => x.Id == recipe.BaseGlazeId, cancellationToken);
+        recipe.AdditionsJson = json;
+        Rebuild(recipe, baseGlaze.Code, JsonSerializer.Deserialize<List<MaterialRow>>(baseGlaze.FormulationJson, Json) ?? [], rows);
+        recipe.MixChangedAt = recipe.UpdatedAt = DateTimeOffset.UtcNow;
+        return true;
+    }
+
+    // ---- deleting and restoring (meeting 2026-11-02) ----
+
+    /// <summary>
+    /// Deletes a recipe an admin no longer wants: it becomes inactive and leaves every list, and its open tiles are
+    /// cancelled with it. Its number stays taken; RestoreRecipeAsync brings it back. Refused (409 recipe_in_use) once
+    /// one of its tiles has been checked and approved, or photographed.
+    /// </summary>
+    public async Task DeleteRecipeAsync(Recipe recipe, Guid adminId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (recipe.DeletedAt is not null) return;
+        var locks = await RecipeLocksAsync(db, recipe.Id, cancellationToken);
+        if (locks.Count > 0) throw new LabCodeException(409, "recipe_in_use", $"{locks[0]}, so it stays in the records.");
+        foreach (var task in await db.TileTasks.Where(t => t.RecipeId == recipe.Id && t.CancelledAt == null).ToListAsync(cancellationToken))
+        {
+            task.CancelledAt = now;
+            task.UpdatedAt = now;
+            task.ConcurrencyStamp = Guid.NewGuid();
+            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Cancelled, adminId, now, note: $"{recipe.Code ?? recipe.Name} was deleted"));
+        }
+        recipe.DeletedAt = now;
+        recipe.DeletedBy = adminId;
+        recipe.IsActive = false;
+        recipe.UpdatedAt = now;
+    }
+
+    /// <summary>Brings a deleted recipe back, with the tiles its deletion cancelled (unless the same tile was given out again since).</summary>
+    public async Task RestoreRecipeAsync(Recipe recipe, Guid adminId, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (recipe.DeletedAt is not { } deletedAt) return;
+        var baseGlaze = recipe.BaseGlaze ?? (recipe.BaseGlazeId is { } baseId ? await db.BaseGlazes.SingleAsync(x => x.Id == baseId, cancellationToken) : null);
+        if (baseGlaze?.DeletedAt is not null)
+            throw new LabCodeException(409, "base_deleted", $"{baseGlaze.Code} is deleted. Restore the base first; its variations come back with it.");
+        var tasks = await db.TileTasks.Where(t => t.RecipeId == recipe.Id).ToListAsync(cancellationToken);
+        foreach (var task in tasks.Where(t => t.CancelledAt == deletedAt))
+        {
+            if (tasks.Any(t => t.CancelledAt == null && t.ClayBody == task.ClayBody)) continue;
+            task.CancelledAt = null;
+            task.UpdatedAt = now;
+            task.ConcurrencyStamp = Guid.NewGuid();
+            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Restored, adminId, now, note: $"{recipe.Code ?? recipe.Name} was restored"));
+        }
+        recipe.DeletedAt = null;
+        recipe.DeletedBy = null;
+        recipe.IsActive = true;
+        recipe.UpdatedAt = now;
+    }
+
+    /// <summary>
+    /// Deletes a base with all its variations (and their open tiles). Refused (409 base_in_use) once a tile of any of
+    /// them has been checked and approved, or photographed. Its number stays taken.
+    /// </summary>
+    public async Task DeleteBaseAsync(BaseGlaze baseGlaze, Guid adminId, CancellationToken cancellationToken)
+    {
+        if (baseGlaze.DeletedAt is not null) return;
+        var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
+        if (locks.Count > 0)
+            throw new LabCodeException(409, "base_in_use", $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), so it stays in the records.");
+        var now = DateTimeOffset.UtcNow;
+        foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
+            await DeleteRecipeAsync(variation, adminId, now, cancellationToken);
+        baseGlaze.DeletedAt = now;
+        baseGlaze.DeletedBy = adminId;
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
+    /// <summary>Brings a deleted base back with the variations deleted along with it.</summary>
+    public async Task RestoreBaseAsync(BaseGlaze baseGlaze, Guid adminId, CancellationToken cancellationToken)
+    {
+        if (baseGlaze.DeletedAt is not { } deletedAt) return;
+        baseGlaze.DeletedAt = null;
+        baseGlaze.DeletedBy = null;
+        var now = DateTimeOffset.UtcNow;
+        foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == deletedAt).ToListAsync(cancellationToken))
+        {
+            variation.BaseGlaze = baseGlaze;
+            await RestoreRecipeAsync(variation, adminId, now, cancellationToken);
+        }
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     private static async Task<IReadOnlyList<string>> InUseAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
     {
-        var tasks = await db.TileTasks.AsNoTracking()
-            // A task locks its recipe once its participant presses Start (meeting 2026-10-29); a cancelled one only if the tile was made.
-            .Where(t => (t.CancelledAt == null ? t.StartedAt != null || t.DoneAt != null : t.DoneAt != null) && variations.Any(v => v.Id == t.RecipeId))
-            .Select(t => new { t.RecipeId, Live = t.CancelledAt == null, t.ClayBody, t.AssignedUser.Username })
-            .ToListAsync(cancellationToken);
+        // A tile locks its recipe once an admin has checked it and approved it (meeting 2026-11-02), cancelled since or not.
+        var approved = await db.TileTasks.AsNoTracking()
+            .Where(t => t.ApprovedAt != null && variations.Any(v => v.Id == t.RecipeId))
+            .Select(t => t.RecipeId).Distinct().ToListAsync(cancellationToken);
         var photographed = await variations
             .Where(r => db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status)) || db.RecipeImages.Any(i => i.RecipeId == r.Id))
             .Select(r => r.Id).ToListAsync(cancellationToken);
-        var ids = tasks.Select(t => t.RecipeId).Concat(photographed).ToHashSet();
+        var ids = approved.Concat(photographed).ToHashSet();
         if (ids.Count == 0) return [];
         var named = await variations.Where(r => ids.Contains(r.Id)).OrderBy(r => r.RecipeNumber)
             .Select(r => new { r.Id, Label = r.Code ?? r.Name }).ToListAsync(cancellationToken);
-        return named.Select(r =>
-        {
-            var live = tasks.Where(t => t.RecipeId == r.Id && t.Live).Select(t => $"@{t.Username}").Distinct().ToList();
-            if (live.Count > 0) return $"{r.Label} has been started by {string.Join(", ", live)}";
-            return photographed.Contains(r.Id) ? $"{r.Label} has been photographed" : $"{r.Label} has been made";
-        }).ToList();
+        return named.Select(r => photographed.Contains(r.Id) ? $"{r.Label} has been photographed" : $"{r.Label} has been checked and approved").ToList();
     }
 
     public const int MaxVariationsPerRequest = 100;
@@ -327,6 +440,7 @@ public sealed class LabCodeService(GlazionDbContext db)
     public async Task<IReadOnlyList<Recipe>> RegisterVariationsAsync(BaseGlaze baseGlaze, IReadOnlyList<VariationInput> variations, Guid? ownerUserId, CancellationToken cancellationToken)
     {
         if (variations.Count == 0) throw new LabCodeException(400, "variations_required", "Give at least one variation.");
+        if (baseGlaze.DeletedAt is not null) throw new LabCodeException(409, "base_deleted", $"{baseGlaze.Code} is deleted. Restore it first to add variations.");
         if (variations.Count > MaxVariationsPerRequest) throw new LabCodeException(400, "too_many_variations", $"At most {MaxVariationsPerRequest} variations per request.");
         for (var i = 0; i < variations.Count; i++)
         {

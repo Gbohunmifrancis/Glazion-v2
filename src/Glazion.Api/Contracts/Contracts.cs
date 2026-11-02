@@ -30,11 +30,18 @@ public sealed record SetPasswordResponse(int SessionsEnded);
 /// </summary>
 public sealed record RecipeDto(Guid Id, string Name, string Description, string? RecipeJson, bool IsActive, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     string? Code, string? BaseCode, int? RecipeNumber, string AdditionsJson, string? OutcomeNote, string? BaseName = null, IReadOnlyList<Tasks.TileTaskDto>? Tasks = null,
-    string? Cone = null, string? Atmosphere = null, string? FiringCone = null, string? FiringAtmosphere = null);
+    string? Cone = null, string? Atmosphere = null, string? FiringCone = null, string? FiringAtmosphere = null,
+    DateTimeOffset? DeletedAt = null, DateTimeOffset? MixChangedAt = null, bool? MixEditable = null, IReadOnlyList<string>? MixLockedBecause = null);
 // cone/atmosphere on a recipe: its own firing (null takes its base's). firingCone/firingAtmosphere: what its tiles are fired to, its own or its base's.
+// deletedAt: when an admin deleted it (restorable). mixEditable/mixLockedBecause (one recipe only): whether its additions and
+// firing can still change, and why not (a tile of it checked and approved, or photographed).
 public sealed record CreateRecipeRequest(string Name, string? Description, string? RecipeJson, string? Cone = null, string? Atmosphere = null);
-/// <summary>cone and atmosphere: null leaves them, "" clears them; refused once someone has started the recipe, made it or photographed it.</summary>
-public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive, string? Cone = null, string? Atmosphere = null);
+/// <summary>
+/// cone and atmosphere: null leaves them, "" clears them. additions: a variation's colorants on top of its base, replaced
+/// as a whole. Both refused (409 recipe_in_use) once a tile of it has been checked and approved, or photographed.
+/// </summary>
+public sealed record UpdateRecipeDetailsRequest(string? Name, string? Description, bool? IsActive, string? Cone = null, string? Atmosphere = null,
+    IReadOnlyList<MaterialRow>? Additions = null);
 
 public sealed record CaptureCodeDto(Guid Id, string? PlainCode, string MaskedSuffix, Guid AssignedUserId, string? AssignedUsername, string? LabelPrefix, bool IsActive,
     DateTimeOffset CreatedAt, DateTimeOffset? ExpiresAt, DateTimeOffset? RevokedAt, int RecipeCount);
@@ -167,9 +174,9 @@ public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, 
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive, string? Cone = null, string? Atmosphere = null);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
     string? PromotedFromRecipeCode = null, DateTimeOffset? UpdatedAt = null, bool? FormulationEditable = null, IReadOnlyList<string>? FormulationLockedBecause = null,
-    string? Cone = null, string? Atmosphere = null);
+    string? Cone = null, string? Atmosphere = null, DateTimeOffset? DeletedAt = null);
 
-/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once any variation has been started, made or photographed).</summary>
+/// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once a tile of any variation has been checked and approved, or photographed).</summary>
 public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, string? Cone = null, string? Atmosphere = null);
 
 /// <summary>

@@ -26,12 +26,13 @@ public enum UploadStatus { Created = 0, AwaitingUpload = 1, Uploaded = 2, Valida
 /// are read from the task's latest photo, and a rejected or failed photo puts the task back to Done (take it again).
 /// </summary>
 /// <summary>
-/// Assigned (not started: the recipe is hidden and still editable), Started (being made; the recipe is locked), Done
-/// (made, waiting for an admin to check it), AwaitingPhoto (checked and approved: fire it and photograph it, also after a
-/// rejected photo), InReview (photo sent), Approved (photo approved), Cancelled. Meeting 2026-10-29.
+/// Assigned (not started: the recipe is hidden), Started (being made; the recipe is shown), Done (made, waiting for an
+/// admin to check it), AwaitingPhoto (checked and approved: fire it and photograph it, also after a rejected photo; from
+/// here the recipe is locked), InReview (photo sent), Approved (photo approved), Cancelled (deleted by an admin, who can
+/// restore it). Meetings 2026-10-29 and 2026-11-02.
 /// </summary>
 [JsonConverter(typeof(JsonStringEnumConverter<TileTaskStage>))] public enum TileTaskStage { Assigned, Started, Done, AwaitingPhoto, InReview, Approved, Cancelled }
-[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled, Started, CompositionApproved, Returned }
+[JsonConverter(typeof(JsonStringEnumConverter<TileTaskEventKind>))] public enum TileTaskEventKind { Assigned, Reassigned, MarkedDone, DoneUndone, Updated, Cancelled, Started, CompositionApproved, Returned, Restored }
 
 public sealed class AppUser
 {
@@ -88,6 +89,12 @@ public sealed class BaseGlaze
     /// <summary>Last edit of the name, description, change note or formulation (null: never edited).</summary>
     public DateTimeOffset? UpdatedAt { get; set; }
     public Guid? UpdatedBy { get; set; }
+    /// <summary>
+    /// When an admin deleted it, with its variations (null: not deleted). It leaves every list but can be restored; its
+    /// number stays taken, so a code written on a tile never comes to mean another glaze.
+    /// </summary>
+    public DateTimeOffset? DeletedAt { get; set; }
+    public Guid? DeletedBy { get; set; }
     public ICollection<Recipe> Recipes { get; set; } = new List<Recipe>();
 }
 
@@ -162,6 +169,14 @@ public sealed class Recipe
     public bool IsActive { get; set; } = true;
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>
+    /// When an admin last changed what goes in it (its additions, its base's materials or its firing). A participant who
+    /// pressed Start before then is told the recipe changed.
+    /// </summary>
+    public DateTimeOffset? MixChangedAt { get; set; }
+    /// <summary>When an admin deleted it (null: not deleted). Deleted recipes are inactive; restoring brings them back. The number stays taken.</summary>
+    public DateTimeOffset? DeletedAt { get; set; }
+    public Guid? DeletedBy { get; set; }
     public ICollection<CodeRecipe> Codes { get; set; } = new List<CodeRecipe>();
     public ICollection<RecipeCalculationResult> CalculationResults { get; set; } = new List<RecipeCalculationResult>();
     public ICollection<RecipeImage> Images { get; set; } = new List<RecipeImage>();
@@ -239,7 +254,7 @@ public sealed class TileTask
     public DateOnly? DueOn { get; set; }
     /// <summary>The admin's instructions for the participant.</summary>
     public string? Note { get; set; }
-    /// <summary>When the current participant pressed Start: from then the recipe is shown to them and locked. Cleared on reassignment.</summary>
+    /// <summary>When the current participant pressed Start: from then the recipe is shown to them. Cleared on reassignment.</summary>
     public DateTimeOffset? StartedAt { get; set; }
     /// <summary>When the current participant said the tile is made. Cleared on reassignment and when an admin returns it.</summary>
     public DateTimeOffset? DoneAt { get; set; }
