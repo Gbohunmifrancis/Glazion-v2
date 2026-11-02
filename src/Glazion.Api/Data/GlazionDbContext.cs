@@ -29,6 +29,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<TileTask> TileTasks => Set<TileTask>();
     public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+    public DbSet<Experiment> Experiments => Set<Experiment>();
+    public DbSet<ExperimentStep> ExperimentSteps => Set<ExperimentStep>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -371,6 +373,29 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.ToTable(t => t.HasCheckConstraint("CK_ChatFeedback_Value", "\"Feedback\" IN ('helpful', 'not_helpful')"));
             entity.HasOne(x => x.Message).WithMany().HasForeignKey(x => x.MessageId).OnDelete(DeleteBehavior.Cascade);
             entity.HasOne<AppUser>().WithMany().HasForeignKey(x => x.UserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<Experiment>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Name).HasMaxLength(180).IsRequired();
+            entity.Property(x => x.ClayBodiesJson).HasColumnType("jsonb");
+            entity.Property(x => x.StagesJson).HasColumnType("jsonb");
+            entity.Property(x => x.CupsJson).HasColumnType("jsonb");
+            entity.HasOne(x => x.BaseGlaze).WithMany().HasForeignKey(x => x.BaseGlazeId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasOne(x => x.Participant).WithMany().HasForeignKey(x => x.ParticipantUserId).OnDelete(DeleteBehavior.Restrict);
+            entity.HasIndex(x => x.ParticipantUserId);
+            entity.ToTable(t => t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 20"));
+        });
+
+        modelBuilder.Entity<ExperimentStep>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasMaxLength(16).IsRequired();
+            entity.Property(x => x.Material).HasMaxLength(255);
+            entity.Property(x => x.CupsJson).HasColumnType("jsonb");
+            entity.HasOne(x => x.Experiment).WithMany(x => x.Steps).HasForeignKey(x => x.ExperimentId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasIndex(x => new { x.ExperimentId, x.Ordinal }).IsUnique();
         });
 
         modelBuilder.Entity<AppSetting>(entity =>

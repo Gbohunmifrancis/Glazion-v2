@@ -48,6 +48,7 @@ try
     builder.Services.AddScoped<LabCodeService>();
     builder.Services.AddScoped<TileTaskService>();
 builder.Services.AddScoped<MatchCheckService>();
+builder.Services.AddScoped<Glazion.Api.Experiments.ExperimentService>();
     builder.Services.AddScoped<RecipeImageSearchService>();
     builder.Services.AddScoped<RecipeLibraryService>();
     builder.Services.AddSingleton<ChemistryDataProvider>();

@@ -457,6 +457,131 @@ namespace Glazion.Api.Data.Migrations
                     b.ToTable("Conversations", "glazion");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.Experiment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("BaseGlazeId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ClayBodiesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("CreatedBy")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("CupCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("CupsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("DeletedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("DryGrams")
+                        .HasColumnType("double precision");
+
+                    b.Property<double>("MinReserveGrams")
+                        .HasColumnType("double precision");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(180)
+                        .HasColumnType("character varying(180)");
+
+                    b.Property<Guid>("ParticipantUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("StagesJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("TilesPerStep")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<double>("WaterGrams")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("BaseGlazeId");
+
+                    b.HasIndex("ParticipantUserId");
+
+                    b.ToTable("Experiments", "glazion", t =>
+                        {
+                            t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 20");
+                        });
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.ExperimentStep", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ActorUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("CupsJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb");
+
+                    b.Property<DateTimeOffset?>("DippedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ExperimentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<int?>("Level")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Material")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)");
+
+                    b.Property<int>("Ordinal")
+                        .HasColumnType("integer");
+
+                    b.Property<double?>("Retention")
+                        .HasColumnType("double precision");
+
+                    b.Property<int?>("StageIndex")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTimeOffset>("StartedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("WeighedCup")
+                        .HasColumnType("integer");
+
+                    b.Property<double?>("WeighedGrams")
+                        .HasColumnType("double precision");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExperimentId", "Ordinal")
+                        .IsUnique();
+
+                    b.ToTable("ExperimentSteps", "glazion");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1704,6 +1829,36 @@ namespace Glazion.Api.Data.Migrations
                         .IsRequired();
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.Experiment", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.BaseGlaze", "BaseGlaze")
+                        .WithMany()
+                        .HasForeignKey("BaseGlazeId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Glazion.Api.Domain.AppUser", "Participant")
+                        .WithMany()
+                        .HasForeignKey("ParticipantUserId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("BaseGlaze");
+
+                    b.Navigation("Participant");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.ExperimentStep", b =>
+                {
+                    b.HasOne("Glazion.Api.Domain.Experiment", "Experiment")
+                        .WithMany("Steps")
+                        .HasForeignKey("ExperimentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Experiment");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>
                 {
                     b.HasOne("Glazion.Api.Domain.RecipeCalculationResult", "CalculationResult")
@@ -1908,6 +2063,11 @@ namespace Glazion.Api.Data.Migrations
             modelBuilder.Entity("Glazion.Api.Domain.Conversation", b =>
                 {
                     b.Navigation("Messages");
+                });
+
+            modelBuilder.Entity("Glazion.Api.Domain.Experiment", b =>
+                {
+                    b.Navigation("Steps");
                 });
 
             modelBuilder.Entity("Glazion.Api.Domain.ImageAsset", b =>
