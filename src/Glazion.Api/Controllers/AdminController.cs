@@ -130,9 +130,10 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     [HttpGet("recipes")]
     public Task<PagedResult<RecipeDto>> Recipes([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] bool? activeOnly, [FromQuery] string? search,
         [FromQuery] string? baseCode, [FromQuery] Guid? assignedUserId, [FromQuery] bool? assigned, [FromQuery] TileTaskStage? taskStage, [FromQuery] bool? overdue,
-        [FromServices] TileTaskService tasks, CancellationToken cancellationToken)
+        [FromServices] TileTaskService tasks, CancellationToken cancellationToken, [FromQuery] bool? deleted = null)
     {
-        var query = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).AsQueryable();
+        // Deleted recipes leave the list; deleted=true lists only them, to restore.
+        var query = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => deleted == true ? x.DeletedAt != null : x.DeletedAt == null);
         if (activeOnly == true) query = query.Where(x => x.IsActive);
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -158,7 +159,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             var late = TileTaskService.WhereOverdue(TileTaskService.Rows(db.TileTasks), TileTaskService.Today).Select(r => r.Task.RecipeId);
             query = query.Where(x => late.Contains(x.Id));
         }
-        return Paging.PageAsync(query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id), cursor, pageSize, async rows =>
+        var ordered = deleted == true ? query.OrderByDescending(x => x.DeletedAt).ThenBy(x => x.Id) : query.OrderByDescending(x => x.CreatedAt).ThenBy(x => x.Id);
+        return Paging.PageAsync(ordered, cursor, pageSize, async rows =>
         {
             // The page's live tasks in one go (three queries), not per recipe.
             var ids = rows.Select(x => x.Id).ToList();
@@ -183,15 +185,24 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return Created($"/api/v2/admin/recipes/{entity.Id}", Views.Recipe(entity, null));
     }
 
+    /// <summary>One recipe, with whether what goes in it can still change (mixEditable) and why not.</summary>
     [HttpGet("recipes/{recipeId:guid}")]
-    public async Task<ActionResult<RecipeDto>> GetRecipe(Guid recipeId, CancellationToken cancellationToken) =>
-        Ok(Views.Recipe(await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken) ?? throw ApiProblems.NotFound("Recipe")));
+    public async Task<ActionResult<RecipeDto>> GetRecipe(Guid recipeId, CancellationToken cancellationToken)
+    {
+        var recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken) ?? throw ApiProblems.NotFound("Recipe");
+        var locks = await LabCodeService.RecipeLocksAsync(db, recipeId, cancellationToken);
+        return Ok(Views.Recipe(recipe) with { MixEditable = locks.Count == 0, MixLockedBecause = locks });
+    }
 
-    /// <summary>Name, description and active flag. A coded recipe keeps its number and formulation; only its label and active flag change.</summary>
+    /// <summary>
+    /// Name, description, active flag, and until a tile of it is checked and approved, its firing and (a variation) its
+    /// additions. A changed mix is recalculated where a UMF was stored, and participants who started it are told.
+    /// </summary>
     [HttpPatch("recipes/{recipeId:guid}")]
-    public async Task<ActionResult<RecipeDto>> UpdateRecipeDetails(Guid recipeId, UpdateRecipeDetailsRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<RecipeDto>> UpdateRecipeDetails(Guid recipeId, UpdateRecipeDetailsRequest request, [FromServices] UmfCalculationService umf, CancellationToken cancellationToken)
     {
         var recipe = await db.Recipes.Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken) ?? throw ApiProblems.NotFound("Recipe");
+        if (recipe.DeletedAt is not null) throw ApiProblems.Conflict("recipe_deleted", "This recipe is deleted. Restore it first.");
         if (request.Name is not null)
         {
             if (string.IsNullOrWhiteSpace(request.Name) || request.Name.Trim().Length > 180) throw ApiProblems.Validation("name", "A recipe name of at most 180 characters is required.");
@@ -199,10 +210,49 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         }
         if (request.Description is not null) recipe.Description = request.Description.Trim();
         if (request.Cone is not null || request.Atmosphere is not null) await labCodes.SetRecipeFiringAsync(recipe, new FiringInput(request.Cone, request.Atmosphere), cancellationToken);
+        var additionsChanged = request.Additions is not null && await labCodes.SetAdditionsAsync(recipe, request.Additions, cancellationToken);
         if (request.IsActive is { } active) recipe.IsActive = active;
         recipe.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
+        if (additionsChanged && await db.RecipeCalculationResults.AnyAsync(x => x.RecipeId == recipe.Id, cancellationToken))
+            await RecalculateAsync(umf, [recipe], User.GetUserId(), cancellationToken);
         return Ok(Views.Recipe(recipe));
+    }
+
+    /// <summary>
+    /// Deletes a recipe (meeting 2026-11-02): it leaves every list and its open tiles are cancelled with it. Its code
+    /// stays taken and it can be restored. 409 recipe_in_use once a tile of it is checked and approved, or photographed.
+    /// </summary>
+    [HttpDelete("recipes/{recipeId:guid}")]
+    public async Task<ActionResult<RecipeDto>> DeleteRecipe(Guid recipeId, CancellationToken cancellationToken)
+    {
+        var recipe = await db.Recipes.Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken) ?? throw ApiProblems.NotFound("Recipe");
+        await labCodes.DeleteRecipeAsync(recipe, User.GetUserId(), DateTimeOffset.UtcNow, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Admin {AdminId} deleted recipe {Code}", User.GetUserId(), recipe.Code ?? recipe.Id.ToString());
+        return Ok(Views.Recipe(recipe));
+    }
+
+    /// <summary>Brings a deleted recipe back with the tiles its deletion cancelled.</summary>
+    [HttpPost("recipes/{recipeId:guid}/restore")]
+    public async Task<ActionResult<RecipeDto>> RestoreRecipe(Guid recipeId, CancellationToken cancellationToken)
+    {
+        var recipe = await db.Recipes.Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken) ?? throw ApiProblems.NotFound("Recipe");
+        await labCodes.RestoreRecipeAsync(recipe, User.GetUserId(), DateTimeOffset.UtcNow, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+        return Ok(Views.Recipe(recipe));
+    }
+
+    /// <summary>A stored UMF of old rows would mislead search and the calculator: recalculate it. Failures are returned, not thrown.</summary>
+    private static async Task<List<RecalculationFailure>> RecalculateAsync(UmfCalculationService umf, IEnumerable<Recipe> recipes, Guid adminId, CancellationToken cancellationToken)
+    {
+        var failures = new List<RecalculationFailure>();
+        foreach (var recipe in recipes.OrderBy(r => r.RecipeNumber))
+        {
+            try { await umf.CalculateRecipeAsync(recipe, adminId, true, cancellationToken); }
+            catch (ApiProblemException ex) { failures.Add(new RecalculationFailure(recipe.Code, ex.Code, ex.Message)); }
+        }
+        return failures;
     }
 
     [HttpGet("recipes/by-code/{code}")]
@@ -263,9 +313,11 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     /// </summary>
     [HttpGet("base-glazes")]
     [OptInPaging(typeof(BaseGlazeResponse))]
-    public async Task<IActionResult> BaseGlazes([FromQuery] string? participantCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
+    public async Task<IActionResult> BaseGlazes([FromQuery] string? participantCode, [FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken,
+        [FromQuery] bool? deleted = null)
     {
-        var query = db.BaseGlazes.AsNoTracking().AsQueryable();
+        // Deleted bases leave the register; deleted=true lists only them, to restore.
+        var query = db.BaseGlazes.AsNoTracking().Where(x => deleted == true ? x.DeletedAt != null : x.DeletedAt == null);
         if (!string.IsNullOrWhiteSpace(participantCode)) query = query.Where(x => x.ParticipantCode == LabCode.NormalizeParticipant(participantCode));
         var ordered = query.OrderBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).ThenBy(x => x.Id);
         if (Paging.Requested(cursor, pageSize))
@@ -293,21 +345,41 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     {
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        if (baseGlaze.DeletedAt is not null) throw ApiProblems.Conflict("base_deleted", $"{baseGlaze.Code} is deleted. Restore it first.");
         var adminId = User.GetUserId();
         var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote, new FiringInput(request.Cone, request.Atmosphere)), adminId, cancellationToken);
 
         // A stored UMF of the old rows would mislead search and the calculator: recalculate those that had one.
         var rebuiltIds = rebuilt.Select(r => r.Id).ToList();
         var calculated = await db.RecipeCalculationResults.Where(x => rebuiltIds.Contains(x.RecipeId)).Select(x => x.RecipeId).Distinct().ToListAsync(cancellationToken);
-        var failures = new List<RecalculationFailure>();
-        foreach (var recipe in rebuilt.Where(r => calculated.Contains(r.Id)).OrderBy(r => r.RecipeNumber))
-        {
-            try { await umf.CalculateRecipeAsync(recipe, adminId, true, cancellationToken); }
-            catch (ApiProblemException ex) { failures.Add(new RecalculationFailure(recipe.Code, ex.Code, ex.Message)); }
-        }
+        var failures = await RecalculateAsync(umf, rebuilt.Where(r => calculated.Contains(r.Id)), adminId, cancellationToken);
         logger.LogInformation("Admin {AdminId} edited base {Code}: {Rebuilt} variations rebuilt, {Recalculated} recalculated, {Failed} could not be", adminId, baseGlaze.Code,
             rebuilt.Count, calculated.Count - failures.Count, failures.Count);
         return Ok(new UpdateBaseGlazeResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken), rebuilt.Count, calculated.Count - failures.Count, failures));
+    }
+
+    /// <summary>
+    /// Deletes a base with all its variations and their open tiles (meeting 2026-11-02). Its number stays taken and it
+    /// can be restored. 409 base_in_use once a tile of any variation is checked and approved, or photographed.
+    /// </summary>
+    [HttpDelete("base-glazes/{code}")]
+    public async Task<ActionResult<BaseGlazeResponse>> DeleteBase(string code, CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        await labCodes.DeleteBaseAsync(baseGlaze, User.GetUserId(), cancellationToken);
+        logger.LogInformation("Admin {AdminId} deleted base {Code}", User.GetUserId(), baseGlaze.Code);
+        return Ok(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken));
+    }
+
+    /// <summary>Brings a deleted base back with the variations (and tiles) deleted along with it.</summary>
+    [HttpPost("base-glazes/{code}/restore")]
+    public async Task<ActionResult<BaseGlazeResponse>> RestoreBase(string code, CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        await labCodes.RestoreBaseAsync(baseGlaze, User.GetUserId(), cancellationToken);
+        return Ok(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken));
     }
 
     [HttpPost("base-glazes/{code}/recipes")]

@@ -6,11 +6,12 @@ namespace Glazion.Api.Tasks;
 // Shapes match @glazion/types (TileTask, TileTaskEvent, AssignTileTasks*, ReassignTileTasks*). docs/tile-tasks.md.
 
 /// <summary>
-/// stage: Assigned (not started), Started (being made; recipe shown and locked), Done (made, waiting for an admin to
+/// stage: Assigned (not started), Started (being made; recipe shown), Done (made, waiting for an admin to
 /// check it), AwaitingPhoto (approved: fire and photograph it; also after a photo was rejected), InReview (photo sent),
 /// Approved (photo in the library), Cancelled. overdue: dueOn has passed and it isn't made yet. photo*: the latest photo
 /// sent for the current assignment. version: send it back to reject stale changes. recipe: on the participant's own
 /// tasks only, once they have pressed Start. returnNote: why an admin sent the made tile back (stage Started).
+/// recipeChangedAt: the admin changed the recipe after the participant pressed Start (until it is approved).
 /// </summary>
 public sealed record TileTaskDto(
     Guid Id, Guid RecipeId, string? RecipeCode, string RecipeName, string? BaseCode, string ClayBody,
@@ -19,7 +20,7 @@ public sealed record TileTaskDto(
     DateTimeOffset AssignedAt, DateTimeOffset? DoneAt, DateTimeOffset? CancelledAt, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt,
     Guid? PhotoUploadId, UploadStatus? PhotoStatus, string? RetakeReason, Guid Version,
     IReadOnlyList<TileTaskEventDto>? History = null, TaskRecipeDto? Recipe = null,
-    DateTimeOffset? StartedAt = null, DateTimeOffset? ApprovedAt = null, string? ReturnNote = null);
+    DateTimeOffset? StartedAt = null, DateTimeOffset? ApprovedAt = null, string? ReturnNote = null, DateTimeOffset? RecipeChangedAt = null);
 
 /// <summary>
 /// A task's recipe as the participant mixes it: the base's rows, what this variation adds (the colorants, usually), and
@@ -46,6 +47,14 @@ public sealed record CaptureTileDto(Guid TaskId, string ClayBody, TileTaskStage 
 
 public sealed record TileTaskEventDto(TileTaskEventKind Kind, DateTimeOffset At, Guid ActorUserId, string? ActorUsername,
     Guid? FromUserId, string? FromUsername, Guid? ToUserId, string? ToUsername, string? Note);
+
+/// <summary>
+/// One thing that happened to a participant's work, newest first on their admin page (meeting 2026-11-02). kind: a task
+/// event (Assigned, Started, MarkedDone, CompositionApproved, Returned, Reassigned, Cancelled, Restored...) or PhotoSent
+/// (an upload they sent, with its current status). actorUsername: who did it (the participant or an admin).
+/// </summary>
+public sealed record ParticipantActivityDto(string Kind, DateTimeOffset At, Guid? TaskId, Guid? RecipeId, string? RecipeCode, string? RecipeName, string? ClayBody,
+    string? ActorUsername, string? Note, Guid? UploadId = null, UploadStatus? UploadStatus = null);
 
 /// <summary>Counts for the admin's stage tabs. overdue overlaps assigned and started.</summary>
 public sealed record TileTaskSummaryDto(int Assigned, int Done, int InReview, int Approved, int Cancelled, int Overdue, int Started = 0, int AwaitingPhoto = 0);

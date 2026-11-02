@@ -1,10 +1,11 @@
 # Tile tasks
 
 An admin gives a participant recipes to make, one tile per clay body, usually with a due date. The participant presses
-Start, which shows them the recipe and locks it, makes the tile and marks it done. An admin checks the made tile and
-approves it for its photo, or returns it with a reason. Once fired, anyone photographs it by the code on its back, and
-the photo goes through the usual review; the approved photo is what reaches the tile library. A task whose
-participant does not come in can be moved to someone else. (Meeting 2026-10-29.)
+Start, which shows them the recipe, makes the tile and marks it done. An admin checks the made tile and approves it for
+its photo, or returns it with a reason. Once fired, anyone photographs it by the code on its back, and the photo goes
+through the usual review; the approved photo is what reaches the tile library. A task whose participant does not come
+in can be moved to someone else. Until the admin approves a tile, the admin can change or delete everything about it
+(meetings 2026-10-29 and 2026-11-02).
 
 ## Stages
 
@@ -30,18 +31,22 @@ rejecting a photo puts its task back to `AwaitingPhoto` without anything else to
   cancelled) task per clay body; the database enforces it. Assigning a tile that already has one skips it and says who
   has it, so sending the same assignment twice creates nothing new.
 - Only active participants take tasks, not admins or pending accounts. A due date cannot already be past.
-- An assigned recipe (its base's materials and firing, its own firing) can still be corrected until its participant
-  presses Start. From then it is locked (409 `base_in_use` / `recipe_in_use`, "A03-B1-003 has been started by @ada"):
-  nothing changes while they mix it. Cancelling the task before the tile is made frees it again.
+- An assigned recipe (its base's materials and firing, its own additions and firing) can be corrected until an admin
+  has checked one of its tiles and approved it, even after the participant pressed Start or marked it done (meeting
+  2026-11-02). A participant who started it is told: `recipeChangedAt` on their task (until it is approved). Once a tile
+  is approved, or photographed, the recipe is locked (409 `base_in_use` / `recipe_in_use`, "A03-B1-003 has been
+  checked and approved").
 - "Done" needs Start first (409 `task_not_started`). It can be taken back until an admin has checked it
   (409 `task_approved_for_photo`).
-- Reassigning is allowed while the task is `Assigned` or `Started`; a made tile is returned first (409 `task_done`,
-  `task_awaiting_photo`). It starts the new participant from `Assigned` (their own Start, "done" and check). Cancelling
-  is allowed until a photo is in review or approved. The recipe's code does not change: `A03-B2-009` stays A03's
-  variation whoever makes the tile.
-- A cancelled tile can be assigned again.
+- Reassigning is allowed until an admin has approved the tile (`Assigned`, `Started` or `Done`; 409
+  `task_awaiting_photo` after that). It starts the new participant from `Assigned` (their own Start, "done" and check).
+  Cancelling (deleting) is allowed until a photo is in review or approved. The recipe's code does not change:
+  `A03-B2-009` stays A03's variation whoever makes the tile.
+- A cancelled tile can be assigned again, or the cancelled task restored (409 `task_exists` if the tile was given out
+  again since, `recipe_deleted` while its recipe is deleted).
+- Deleting a recipe or a base cancels its open tasks; restoring it brings those back (lab-code-naming.md).
 - Every change is in the task's history: assigned, reassigned (from, to, reason), started, marked done, done undone,
-  approved, returned (with the reason), updated, cancelled.
+  approved, returned (with the reason), updated, cancelled, restored.
 - Write requests take an optional `version` (from the task). A stale one is refused with 409 `task_changed`.
 
 ## Photos
@@ -94,10 +99,12 @@ Admin (`Admin` role):
 | assign | `POST /api/v2/admin/tasks` `{ recipeIds, clayBodies?, assignedUserId, dueOn?, note? }` → `{ created, skipped, participantCanUpload }`; all three clay bodies when `clayBodies` is omitted; up to 200 recipes |
 | change | `PATCH /api/v2/admin/tasks/{id}` `{ dueOn?, clearDueOn?, note?, version? }` (a blank note removes it) |
 | reassign | `POST /api/v2/admin/tasks/{id}/reassign` `{ assignedUserId, dueOn?, reason?, version? }` |
-| reassign many | `POST /api/v2/admin/tasks/reassign` `{ taskIds, assignedUserId, dueOn?, reason? }` → `{ reassigned, skipped: [{ taskId, reason }], participantCanUpload }` (reasons: `not_found`, `done`, `awaiting_photo`, `cancelled`, `in_review`, `approved`, `same_participant`) |
+| reassign many | `POST /api/v2/admin/tasks/reassign` `{ taskIds, assignedUserId, dueOn?, reason? }` → `{ reassigned, skipped: [{ taskId, reason }], participantCanUpload }` (reasons: `not_found`, `awaiting_photo`, `cancelled`, `in_review`, `approved`, `same_participant`) |
 | approve | `POST /api/v2/admin/tasks/approve` `{ taskIds }` → `{ updated, skipped: [{ taskId, reason }] }`: made tiles (`Done`) checked and approved for their photo; the rest are skipped (`not_started`, `not_done`, `awaiting_photo`, `in_review`, `approved`, `cancelled`, `not_found`) |
 | return | `POST /api/v2/admin/tasks/return` `{ taskIds, reason }` → same shape: made tiles (or approved ones with no photo yet) go back to `Started` with the reason the participant sees (required) |
-| cancel | `POST /api/v2/admin/tasks/{id}/cancel` `{ reason?, version? }` |
+| cancel (delete) | `POST /api/v2/admin/tasks/{id}/cancel` `{ reason?, version? }` |
+| restore | `POST /api/v2/admin/tasks/{id}/restore` → the task, back where it was |
+| participant's activity | `GET /api/v2/admin/tasks/activity/{userId}?limit=` → newest first: `[{ kind, at, taskId, recipeId, recipeCode, recipeName, clayBody, actorUsername, note, uploadId?, uploadStatus? }]`; `kind` is a task event (`Assigned`, `Started`, `MarkedDone`, `CompositionApproved`, `Returned`, `Reassigned`, `Cancelled`, `Restored`…) or `PhotoSent`; up to 500 (default 100) |
 | register and assign | `POST /api/v2/admin/base-glazes/with-variations` `{ base? \| baseCode?, variations?, assign?: { assignedUserId, clayBodies?, dueOn?, note? } }` → `{ base, variations, assigned }`: registers a new base (same fields as `POST /base-glazes`) or uses an existing one, numbers its variations, and assigns them, all in one transaction (if any part is refused nothing is saved) |
 | recipes page | `GET /api/v2/admin/recipes?search=&baseCode=&assignedUserId=&assigned=&taskStage=&overdue=` → each recipe with `baseName` and `tasks` (its live tasks). `search` also matches the base glaze's name; `assigned=false` lists recipes nobody has yet |
 

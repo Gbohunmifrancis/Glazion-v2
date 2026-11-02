@@ -145,7 +145,9 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
                 stage, stage is TileTaskStage.Assigned or TileTaskStage.Started && t.DueOn < today, t.DueOn, t.Note,
                 t.AssignedAt, t.DoneAt, t.CancelledAt, t.CreatedAt, t.UpdatedAt,
                 photo?.Id, photo?.Status, retake, t.ConcurrencyStamp, history,
-                StartedAt: t.StartedAt, ApprovedAt: t.ApprovedAt, ReturnNote: stage == TileTaskStage.Started ? t.ReturnNote : null);
+                StartedAt: t.StartedAt, ApprovedAt: t.ApprovedAt, ReturnNote: stage == TileTaskStage.Started ? t.ReturnNote : null,
+                // The admin changed the recipe after this participant pressed Start: they should check the new amounts.
+                RecipeChangedAt: t.StartedAt is { } started && recipe?.MixChangedAt is { } changed && changed > started && t.ApprovedAt is null ? changed : null);
         }).ToList();
     }
 
@@ -282,6 +284,55 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         await SaveAsync(cancellationToken);
         logger.LogInformation("Admin {AdminId} cancelled tile task {TaskId}", adminId, taskId);
         return await GetAsync(taskId, null, true, cancellationToken);
+    }
+
+    /// <summary>
+    /// Brings a cancelled (deleted) task back to the participant it was with, at the stage it had reached. Refused while
+    /// its recipe is deleted (restore the recipe instead) or once the same tile has been given out again.
+    /// </summary>
+    public async Task<TileTaskDto> RestoreAsync(Guid taskId, Guid adminId, CancellationToken cancellationToken)
+    {
+        var task = await db.TileTasks.Include(t => t.Recipe).SingleOrDefaultAsync(t => t.Id == taskId, cancellationToken) ?? throw TaskNotFound();
+        if (task.CancelledAt is null) return await GetAsync(taskId, null, true, cancellationToken); // restoring twice changes nothing
+        if (task.Recipe.DeletedAt is not null)
+            throw ApiProblems.Conflict("recipe_deleted", $"{task.Recipe.Code ?? task.Recipe.Name} is deleted. Restore the recipe; its tiles come back with it.");
+        if (await db.TileTasks.AnyAsync(t => t.RecipeId == task.RecipeId && t.ClayBody == task.ClayBody && t.CancelledAt == null && t.Id != task.Id, cancellationToken))
+            throw ApiProblems.Conflict("task_exists", "This tile has been given out again since, so this one stays deleted.");
+        var now = DateTimeOffset.UtcNow;
+        task.CancelledAt = null;
+        db.TileTaskEvents.Add(Event(task, TileTaskEventKind.Restored, adminId, now));
+        Touch(task, now);
+        await SaveAsync(cancellationToken);
+        logger.LogInformation("Admin {AdminId} restored tile task {TaskId}", adminId, taskId);
+        return await GetAsync(taskId, null, true, cancellationToken);
+    }
+
+    /// <summary>
+    /// Everything that happened to one participant's work, newest first: their tasks' history (by them or an admin,
+    /// including tasks that went from or to them) and the photos they sent. At most `limit` items.
+    /// </summary>
+    public async Task<IReadOnlyList<ParticipantActivityDto>> ActivityAsync(Guid userId, int? limit, CancellationToken cancellationToken)
+    {
+        var take = Math.Clamp(limit ?? 100, 1, 500);
+        var events = await db.TileTaskEvents.AsNoTracking()
+            .Where(e => e.ActorUserId == userId || e.FromUserId == userId || e.ToUserId == userId || e.TileTask.AssignedUserId == userId)
+            .OrderByDescending(e => e.At).Take(take)
+            .Select(e => new { e.Kind, e.At, e.TileTaskId, e.TileTask.RecipeId, e.TileTask.ClayBody, e.ActorUserId, e.Note })
+            .ToListAsync(cancellationToken);
+        var uploads = await db.Uploads.AsNoTracking().Where(u => u.OwnerUserId == userId && Sent.Contains(u.Status))
+            .OrderByDescending(u => u.CreatedAt).Take(take)
+            .Select(u => new { u.Id, u.CreatedAt, u.TileTaskId, u.RecipeId, u.ClayBody, u.Status, u.ReviewNote })
+            .ToListAsync(cancellationToken);
+        var recipeIds = events.Select(e => (Guid?)e.RecipeId).Concat(uploads.Select(u => u.RecipeId)).OfType<Guid>().Distinct().ToList();
+        var recipes = await db.Recipes.AsNoTracking().Where(r => recipeIds.Contains(r.Id)).ToDictionaryAsync(r => r.Id, r => new { r.Code, r.Name }, cancellationToken);
+        var actorIds = events.Select(e => e.ActorUserId).Append(userId).Distinct().ToList();
+        var names = await db.Users.AsNoTracking().Where(u => actorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.Username, cancellationToken);
+        return events.Select(e => new ParticipantActivityDto(e.Kind.ToString(), e.At, e.TileTaskId, e.RecipeId, recipes.GetValueOrDefault(e.RecipeId)?.Code,
+                recipes.GetValueOrDefault(e.RecipeId)?.Name, e.ClayBody, names.GetValueOrDefault(e.ActorUserId), e.Note))
+            .Concat(uploads.Select(u => new ParticipantActivityDto("PhotoSent", u.CreatedAt, u.TileTaskId, u.RecipeId,
+                u.RecipeId is { } r ? recipes.GetValueOrDefault(r)?.Code : null, u.RecipeId is { } n ? recipes.GetValueOrDefault(n)?.Name : null, u.ClayBody,
+                names.GetValueOrDefault(userId), u.ReviewNote, u.Id, u.Status)))
+            .OrderByDescending(a => a.At).Take(take).ToList();
     }
 
     // ---- admin: checking made tiles ----
@@ -496,11 +547,10 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         _ => null
     };
 
-    /// <summary>Only tiles not yet made (not started, or started) move to someone else; a made one is returned first.</summary>
+    /// <summary>A tile moves to someone else until an admin has checked it (meeting 2026-11-02); the new participant starts afresh.</summary>
     private static string? WhyNotMovable(Row row) => StageOf(row.Task, row.Photo) switch
     {
-        TileTaskStage.Assigned or TileTaskStage.Started => null,
-        TileTaskStage.Done => "done",
+        TileTaskStage.Assigned or TileTaskStage.Started or TileTaskStage.Done => null,
         TileTaskStage.AwaitingPhoto => "awaiting_photo",
         _ => WhyLocked(row)
     };
@@ -545,7 +595,7 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         task.ConcurrencyStamp = Guid.NewGuid();
     }
 
-    private static TileTaskEvent Event(TileTask task, TileTaskEventKind kind, Guid actorId, DateTimeOffset at, Guid? fromUserId = null, Guid? toUserId = null, string? note = null) =>
+    internal static TileTaskEvent Event(TileTask task, TileTaskEventKind kind, Guid actorId, DateTimeOffset at, Guid? fromUserId = null, Guid? toUserId = null, string? note = null) =>
         new() { Id = Guid.CreateVersion7(), TileTaskId = task.Id, Kind = kind, ActorUserId = actorId, FromUserId = fromUserId, ToUserId = toUserId, Note = note, At = at };
 
     /// <summary>Only active participants (not admins, not pending or suspended accounts) take tasks.</summary>

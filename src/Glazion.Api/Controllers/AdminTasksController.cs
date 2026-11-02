@@ -82,10 +82,19 @@ public sealed class AdminTasksController(GlazionDbContext db, TileTaskService ta
     public Task<TileTaskBatchResponse> Return(ReviewTileTasksRequest request, CancellationToken cancellationToken) =>
         tasks.ReturnAsync(request.TaskIds, request.Reason, User.GetUserId(), cancellationToken);
 
-    /// <summary>Withdraws the task. Only while no photo of it is in review or approved; the tile can then be assigned again.</summary>
+    /// <summary>Withdraws (deletes) the task. Only while no photo of it is in review or approved; the tile can then be assigned again, or the task restored.</summary>
     [HttpPost("{taskId:guid}/cancel")]
     public Task<TileTaskDto> Cancel(Guid taskId, CancelTileTaskRequest? request, CancellationToken cancellationToken) =>
         tasks.CancelAsync(taskId, request ?? new CancelTileTaskRequest(null, null), User.GetUserId(), cancellationToken);
+
+    /// <summary>Everything that happened to one participant's work, newest first (tasks and photos). limit: 1..500, default 100.</summary>
+    [HttpGet("activity/{userId:guid}")]
+    public Task<IReadOnlyList<ParticipantActivityDto>> Activity(Guid userId, [FromQuery] int? limit, CancellationToken cancellationToken) =>
+        tasks.ActivityAsync(userId, limit, cancellationToken);
+
+    /// <summary>Brings a cancelled (deleted) task back to the participant it was with, at the stage it had reached.</summary>
+    [HttpPost("{taskId:guid}/restore")]
+    public Task<TileTaskDto> Restore(Guid taskId, CancellationToken cancellationToken) => tasks.RestoreAsync(taskId, User.GetUserId(), cancellationToken);
 
     private IQueryable<TileTask> Scope(Guid? userId, Guid? recipeId, string? clayBody, string? q)
     {

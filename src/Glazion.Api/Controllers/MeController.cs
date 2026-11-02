@@ -55,7 +55,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     public Task<PagedResult<BaseGlazeResponse>> MyBases([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var ordered = db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId).OrderBy(x => x.BaseNumber).Select(x => x.Id);
+        var ordered = db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId && x.DeletedAt == null).OrderBy(x => x.BaseNumber).Select(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, ids => Views.BasesAsync(db, ids, cancellationToken), cancellationToken);
     }
 
@@ -75,7 +75,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     public async Task<ActionResult<BaseGlazeResponse>> MyBase(string code, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
+        var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId && x.DeletedAt == null).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
         if (id is null) throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
         return Ok(await Views.BaseAsync(db, id.Value, includeRecipes: true, cancellationToken));
     }

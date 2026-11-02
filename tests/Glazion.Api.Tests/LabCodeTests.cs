@@ -242,11 +242,12 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
-    public async Task Once_a_tile_is_made_the_formulation_stays_but_name_description_and_note_still_change()
+    public async Task Once_a_tile_is_approved_the_formulation_stays_but_name_description_and_note_still_change()
     {
         await using var f = new Fixture();
         var (b, variations) = await f.InitAsync();
-        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, DoneAt = DateTimeOffset.UtcNow });
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
+            StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
         Assert.False((await f.GetAsync("A01-B1")).FormulationEditable);
 
@@ -261,7 +262,7 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
-    public async Task Starting_a_variation_locks_the_materials_and_cancelling_before_it_is_made_frees_them()
+    public async Task The_admin_can_change_the_materials_until_a_tile_is_approved_and_the_participant_is_told()
     {
         await using var f = new Fixture();
         var (_, variations) = await f.InitAsync();
@@ -270,30 +271,104 @@ public sealed class BaseGlazeEditTests
         await f.Db.SaveChangesAsync();
         MaterialRow[] changed = [new("Custer Feldspar", 40, "%"), new("Silica", 30, "%"), new("Vapenec Whiting", 25, "%"), new("Kaolin", 5, "%")];
 
-        // Assigned but not started: the participant hasn't seen the recipe yet, so it can still be corrected.
-        Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
-
-        // Started: the participant may be mixing it now, so it no longer changes under them.
-        task.StartedAt = DateTimeOffset.UtcNow;
-        await f.Db.SaveChangesAsync();
-        var base1 = await f.GetAsync("A01-B1");
-        Assert.Equal((false, "A01-B1-001 has been started by @ada"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
-        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null)));
-        Assert.Equal("base_in_use", refused.Code);
-        Assert.Contains("A01-B1-001 has been started by @ada", refused.Message);
-
-        // Cancelled before the tile was made: free again.
-        task.CancelledAt = DateTimeOffset.UtcNow;
+        // Meeting 2026-11-02: started and even made, the admin can still correct it, until they have checked and approved the tile.
+        task.StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
+        task.DoneAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         await f.Db.SaveChangesAsync();
         Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
         Assert.Equal(2, (await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null))).VariationsRebuilt);
+        var changedAt = (await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[0].Id)).MixChangedAt;
+        Assert.True(changedAt > task.StartedAt); // the participant who started it is told (TileTaskDto.recipeChangedAt)
 
-        // Made, then cancelled: the tile exists, so the materials stay.
-        task.DoneAt = DateTimeOffset.UtcNow;
+        // Checked and approved: the tile is what it is, so the materials stay, even if the task is cancelled later.
+        task.ApprovedAt = DateTimeOffset.UtcNow;
+        task.CancelledAt = DateTimeOffset.UtcNow;
         await f.Db.SaveChangesAsync();
-        var made = await f.GetAsync("A01-B1");
-        Assert.Equal((false, "A01-B1-001 has been made"), (made.FormulationEditable, Assert.Single(made.FormulationLockedBecause!)));
+        var base1 = await f.GetAsync("A01-B1");
+        Assert.Equal((false, "A01-B1-001 has been checked and approved"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, Leach, null)));
+        Assert.Equal("base_in_use", refused.Code);
+        Assert.Contains("A01-B1-001 has been checked and approved", refused.Message);
     }
+
+    [Fact]
+    public async Task A_variations_colorants_change_until_a_tile_is_approved_and_its_umf_is_recalculated()
+    {
+        await using var f = new Fixture();
+        var (_, variations) = await f.InitAsync();
+        await f.Umf.CalculateRecipeAsync(variations[0], f.Admin.Id, true, CancellationToken.None);
+        var task = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5) };
+        f.Db.TileTasks.Add(task);
+        await f.Db.SaveChangesAsync();
+        var snapshots = await f.Db.RecipeCalculationResults.CountAsync(x => x.RecipeId == variations[0].Id);
+
+        var edited = Unwrap(await f.Controller.UpdateRecipeDetails(variations[0].Id,
+            new UpdateRecipeDetailsRequest("+ 3% ochre, 1% silica", null, null, Additions: [new MaterialRow("Ochre", 3, "%"), new MaterialRow("Silica", 1, "%")]), f.Umf, CancellationToken.None));
+
+        Assert.Equal("+ 3% ochre, 1% silica", edited.Name);
+        Assert.Equal(["Custer Feldspar 40", "Silica 31", "Vapenec Whiting 20", "Kaolin 10", "Ochre 3"], FullRows(await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[0].Id)));
+        Assert.True(edited.MixChangedAt > task.StartedAt);
+        Assert.Equal(snapshots + 1, await f.Db.RecipeCalculationResults.CountAsync(x => x.RecipeId == variations[0].Id)); // the stored UMF follows
+        Assert.True(Unwrap(await f.Controller.GetRecipe(variations[0].Id, CancellationToken.None)).MixEditable);
+
+        task.ApprovedAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        var locked = Unwrap(await f.Controller.GetRecipe(variations[0].Id, CancellationToken.None));
+        Assert.Equal((false, "A01-B1-001 has been checked and approved"), (locked.MixEditable, Assert.Single(locked.MixLockedBecause!)));
+        Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.Controller.UpdateRecipeDetails(variations[0].Id,
+            new UpdateRecipeDetailsRequest(null, null, null, Additions: [new MaterialRow("Ochre", 5, "%")]), f.Umf, CancellationToken.None))).Code);
+    }
+
+    [Fact]
+    public async Task Deleting_a_recipe_cancels_its_tiles_keeps_its_number_and_restoring_brings_both_back()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        var task = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, StartedAt = DateTimeOffset.UtcNow };
+        f.Db.TileTasks.Add(task);
+        await f.Db.SaveChangesAsync();
+
+        var deleted = Unwrap(await f.Controller.DeleteRecipe(variations[1].Id, CancellationToken.None));
+        Assert.NotNull(deleted.DeletedAt);
+        Assert.False(deleted.IsActive);
+        Assert.NotNull((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == task.Id)).CancelledAt);
+        Assert.Equal(["A01-B1-001"], (await f.GetAsync("A01-B1")).Recipes!.Select(r => r.Code));
+        // The number stays taken: the next variation is 003, not 002.
+        Assert.Equal("A01-B1-003", (await f.LabCodes.RegisterVariationAsync(b, "+ 6% ochre", null, [new MaterialRow("Ochre", 6, "%")], f.Ada.Id, CancellationToken.None)).Code);
+
+        var restored = Unwrap(await f.Controller.RestoreRecipe(variations[1].Id, CancellationToken.None));
+        Assert.Equal((null, true), (restored.DeletedAt, restored.IsActive));
+        var back = await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == task.Id);
+        Assert.Null(back.CancelledAt);
+        Assert.NotNull(back.StartedAt); // where it had got to
+        Assert.Equal([TileTaskEventKind.Cancelled, TileTaskEventKind.Restored], await f.Db.TileTaskEvents.Where(e => e.TileTaskId == task.Id).OrderBy(e => e.At).Select(e => e.Kind).ToListAsync());
+
+        // Once a tile of it is checked and approved, it stays.
+        task.ApprovedAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.Controller.DeleteRecipe(variations[1].Id, CancellationToken.None))).Code);
+    }
+
+    [Fact]
+    public async Task Deleting_a_base_takes_its_variations_with_it_and_restoring_brings_them_back()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        Unwrap(await f.Controller.DeleteRecipe(variations[0].Id, CancellationToken.None)); // deleted on its own first
+
+        var deleted = Unwrap(await f.Controller.DeleteBase("A01-B1", CancellationToken.None));
+        Assert.NotNull(deleted.DeletedAt);
+        Assert.All(await f.Db.Recipes.AsNoTracking().Where(r => r.BaseGlazeId == b.Id).ToListAsync(), r => Assert.NotNull(r.DeletedAt));
+        Assert.Equal("base_deleted", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.RegisterVariationAsync(b, "x", null, [], f.Ada.Id, CancellationToken.None))).Code);
+        Assert.Equal("base_deleted", (await Assert.ThrowsAsync<LabCodeException>(() => f.Controller.RestoreRecipe(variations[1].Id, CancellationToken.None))).Code);
+
+        var restored = Unwrap(await f.Controller.RestoreBase("A01-B1", CancellationToken.None));
+        Assert.Null(restored.DeletedAt);
+        // Only what was deleted with the base comes back; the variation deleted before stays deleted.
+        Assert.Equal(["A01-B1-002"], restored.Recipes!.Select(r => r.Code));
+    }
+
+    private static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
 
     [Fact]
     public async Task A_base_sets_the_firing_its_variations_follow_unless_one_fires_differently()
@@ -319,7 +394,7 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
-    public async Task The_firing_locks_with_the_materials_once_a_variation_is_started()
+    public async Task The_firing_locks_with_the_materials_once_a_tile_is_approved()
     {
         await using var f = new Fixture();
         var (_, variations) = await f.InitAsync();
@@ -329,11 +404,12 @@ public sealed class BaseGlazeEditTests
         await f.Db.SaveChangesAsync();
         Assert.Equal(("11", "reduction"), (variations[1].FiringCone, variations[1].FiringAtmosphere));
 
-        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id, StartedAt = DateTimeOffset.UtcNow });
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
+            StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
         Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "6", null)))).Code);
         Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("", null), CancellationToken.None))).Code);
-        await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // not started by anyone: still free
+        await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // no tile of it approved: still free
         Assert.Equal("9", variations[0].Cone);
     }
 

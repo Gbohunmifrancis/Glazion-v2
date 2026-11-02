@@ -171,19 +171,46 @@ public sealed class TileTaskTests
         f.Db.ChangeTracker.Clear();
 
         var moved = (await f.Tasks.ReassignAsync([task.Id], f.Ben.Id, TileTaskService.Today.AddDays(2), "Ada did not come in", null, true, f.Admin.Id, CancellationToken.None)).Reassigned[0];
-        var made = await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.ReassignAsync([created[1].Id], f.Ben.Id, null, null, null, true, f.Admin.Id, CancellationToken.None));
+        // A made tile not yet checked moves too (meeting 2026-11-02): Ben makes it afresh.
+        var made = (await f.Tasks.ReassignAsync([created[1].Id], f.Ben.Id, null, null, null, true, f.Admin.Id, CancellationToken.None)).Reassigned[0];
         var detail = await f.GetAsync(task.Id);
 
         // Ben starts from "to make": Ada's start belongs to her assignment
         Assert.Equal((TileTaskStage.Assigned, "ben", (DateTimeOffset?)null, (DateTimeOffset?)null), (moved.Stage, moved.AssignedUsername, moved.StartedAt, moved.DoneAt));
         Assert.Equal(TileTaskService.Today.AddDays(2), moved.DueOn);
-        Assert.Equal((409, "task_done"), (made.Status, made.Code)); // a made tile is returned first
+        Assert.Equal((TileTaskStage.Assigned, (DateTimeOffset?)null), (made.Stage, made.DoneAt));
         Assert.Equal([TileTaskEventKind.Assigned, TileTaskEventKind.Started, TileTaskEventKind.Reassigned], detail.History!.Select(e => e.Kind));
         var reassigned = detail.History![2];
         Assert.Equal(("ada", "ben", "Ada did not come in"), (reassigned.FromUsername, reassigned.ToUsername, reassigned.Note));
         // Ada no longer sees it; Ben does
         await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.StartAsync(f.Ada.Id, task.Id, CancellationToken.None));
         Assert.Equal(TileTaskStage.Done, (await f.MadeAsync(task.Id, f.Ben)).Stage);
+    }
+
+    [Fact]
+    public async Task A_deleted_task_can_be_restored_where_it_was_and_a_started_one_hears_of_recipe_changes()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var task = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain"])).Created[0];
+        await f.Tasks.StartAsync(f.Ada.Id, task.Id, CancellationToken.None);
+
+        // The admin changes the recipe after Ada pressed Start: her task says so, until it is approved.
+        var celadon = await f.Db.Recipes.SingleAsync(r => r.Id == f.Celadon.Id);
+        celadon.MixChangedAt = DateTimeOffset.UtcNow.AddSeconds(1);
+        await f.Db.SaveChangesAsync();
+        Assert.Equal(celadon.MixChangedAt, (await f.GetAsync(task.Id)).RecipeChangedAt);
+
+        await f.Tasks.CancelAsync(task.Id, new CancelTileTaskRequest(null, null), f.Admin.Id, CancellationToken.None);
+        var restored = await f.Tasks.RestoreAsync(task.Id, f.Admin.Id, CancellationToken.None);
+        Assert.Equal((TileTaskStage.Started, (DateTimeOffset?)null), (restored.Stage, restored.CancelledAt));
+        Assert.Equal(TileTaskEventKind.Restored, restored.History!.Last().Kind);
+        // Ada's admin page shows it all, newest first.
+        Assert.Equal(["Restored", "Cancelled", "Started", "Assigned"], (await f.Tasks.ActivityAsync(f.Ada.Id, null, CancellationToken.None)).Select(a => a.Kind));
+
+        // Given out again since: the deleted one stays deleted.
+        await f.Tasks.CancelAsync(task.Id, new CancelTileTaskRequest(null, null), f.Admin.Id, CancellationToken.None);
+        await f.AssignAsync(f.Ben, [f.Celadon.Id], ["porcelain"]);
+        Assert.Equal("task_exists", (await Assert.ThrowsAsync<ApiProblemException>(() => f.Tasks.RestoreAsync(task.Id, f.Admin.Id, CancellationToken.None))).Code);
     }
 
     [Fact]

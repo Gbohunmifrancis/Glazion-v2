@@ -71,7 +71,7 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
     /// <summary>Bases by participant then number. search matches name or code.</summary>
     public Task<PagedResult<BaseGlazeSummaryDto>> ListBasesAsync(string? search, string? participantCode, string? cursor, int? pageSize, CancellationToken cancellationToken)
     {
-        var query = db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).Include(x => x.PromotedFromRecipe).AsQueryable();
+        var query = db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).Include(x => x.PromotedFromRecipe).Where(x => x.DeletedAt == null);
         if (!string.IsNullOrWhiteSpace(participantCode)) query = query.Where(x => x.ParticipantCode == LabCode.NormalizeParticipant(participantCode));
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -86,7 +86,7 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
     {
         var normalized = NormalizeBase(code);
         var entity = normalized is null ? null
-            : await db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).Include(x => x.PromotedFromRecipe).SingleOrDefaultAsync(x => x.Code == normalized, cancellationToken);
+            : await db.BaseGlazes.AsNoTracking().Include(x => x.DerivedFromBase).Include(x => x.PromotedFromRecipe).SingleOrDefaultAsync(x => x.Code == normalized && x.DeletedAt == null, cancellationToken);
         return (await BaseSummariesAsync([entity ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.")]))[0];
     }
 
