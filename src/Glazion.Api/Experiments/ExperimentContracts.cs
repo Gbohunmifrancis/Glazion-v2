@@ -17,8 +17,19 @@ public sealed record ExperimentStageInput(string? Material, string? Mode, double
 public sealed record CreateExperimentRequest(string? Name, string? BaseCode, Guid ParticipantUserId, int? Cups, double? DryGrams, double? WaterGrams,
     int? TilesPerStep, IReadOnlyList<string>? ClayBodies, double? MinReserveGrams, IReadOnlyList<ExperimentStageInput>? Stages);
 
-/// <summary>Only what is sent changes. stages replaces the list; a stage whose first step was started can't change (only gain levels).</summary>
-public sealed record UpdateExperimentRequest(string? Name, IReadOnlyList<ExperimentStageInput>? Stages, int? TilesPerStep, IReadOnlyList<string>? ClayBodies, double? MinReserveGrams);
+/// <summary>
+/// Only what is sent changes. stages replaces the list; a stage whose first step was started can't change (only gain
+/// levels). cups, dryGrams, waterGrams and participantUserId: only before the first step (the cups are mixed then).
+/// </summary>
+public sealed record UpdateExperimentRequest(string? Name, IReadOnlyList<ExperimentStageInput>? Stages, int? TilesPerStep, IReadOnlyList<string>? ClayBodies, double? MinReserveGrams,
+    int? Cups = null, double? DryGrams = null, double? WaterGrams = null, Guid? ParticipantUserId = null);
+
+/// <summary>
+/// The cup experiment registered with a base (the Register base form): each colorant row is a stage. Stage 1 sets the
+/// cups (cups: one per amount, 1–20). The rest as in CreateExperimentRequest; name defaults to the base's name.
+/// </summary>
+public sealed record BaseExperimentRequest(Guid ParticipantUserId, int? Cups, double? DryGrams, double? WaterGrams, int? TilesPerStep, IReadOnlyList<string>? ClayBodies,
+    double? MinReserveGrams, IReadOnlyList<ExperimentStageInput>? Stages, string? Name = null);
 
 /// <summary>After dipping: which cup was weighed and how much wet glaze is left in it, in grams (the cup's own weight taken off).</summary>
 public sealed record DippedRequest(int CupNumber, double WetGrams);

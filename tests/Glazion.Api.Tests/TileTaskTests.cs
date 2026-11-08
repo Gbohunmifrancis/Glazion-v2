@@ -445,6 +445,70 @@ public sealed class TileTaskTests
 public sealed class RegisterBaseWithVariationsTests
 {
     [Fact]
+    public async Task A_base_registered_with_colorant_stages_sets_up_its_cup_experiment_which_goes_and_comes_back_with_the_base()
+    {
+        await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-stages-" + Guid.NewGuid()).Options);
+        var admin = new AppUser { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
+        var ryan = new AppUser { Id = Guid.NewGuid(), Username = "ryan", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P05" };
+        var olivia = new AppUser { Id = Guid.NewGuid(), Username = "olivia", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P04" };
+        db.Users.AddRange(admin, ryan, olivia);
+        await db.SaveChangesAsync();
+        var labCodes = new LabCodeService(db);
+        var tasks = new TileTaskService(db, Options.Create(new IngestionOptions()), NullLogger<TileTaskService>.Instance);
+        var experiments = new Glazion.Api.Experiments.ExperimentService(db, labCodes, Options.Create(new IngestionOptions()), NullLogger<Glazion.Api.Experiments.ExperimentService>.Instance);
+        var controller = new Glazion.Api.Controllers.AdminController(db, null!, labCodes, null!, NullLogger<Glazion.Api.Controllers.AdminController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, admin.Id.ToString()), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")], "test"))
+                }
+            }
+        };
+        // "Cobalt Tit": cobalt 0.5 to 5% (10 cups), then titanium 2 to 6% (5 steps), then 1% chrome in every cup.
+        var stages = new List<Glazion.Api.Experiments.ExperimentStageInput>
+        {
+            new("Cobalt Carbonate", null, 0.5, 0.5, null, null), new("Titanium Dioxide", "variable", 2, 1, 5, null), new("Chrome Oxide", "constant", null, null, null, 1)
+        };
+        var cobaltTit = new RegisterBaseGlazeRequest("P05", null, "Cobalt Tit", null, [new MaterialRow("Alberta Slip", 25, "%"), new MaterialRow("Silica", 75, "%")], null, null, "6", "oxidation");
+        var result = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
+            new RegisterBaseWithVariationsRequest(cobaltTit, null, null, null, new Glazion.Api.Experiments.BaseExperimentRequest(ryan.Id, 10, null, null, null, null, null, stages)),
+            tasks, experiments, CancellationToken.None)).Result!).Value!;
+
+        Assert.Equal("P05-B1", result.Base.Code);
+        Assert.Empty(result.Variations); // the codes are given as each step starts
+        var e = result.Experiment!;
+        Assert.Equal(("Cobalt Tit", "P05-B1", ryan.Id, 10), (e.Name, e.BaseCode, e.ParticipantUserId, e.CupCount));
+        Assert.Equal(["Cobalt Carbonate", "Titanium Dioxide", "Chrome Oxide"], e.Stages.Select(s => s.Material));
+        Assert.Equal((0, 7), (e.Progress.StepsDone, e.Progress.StepsTotal)); // 1 + 5 + 1
+        Assert.Equal(e.Id, Assert.Single(await experiments.ListAsync(null, false, CancellationToken.None, "p05-b1")).Id);
+
+        // Before the first step everything can change, the cups and who mixes them too; after it, the cups stay.
+        e = await experiments.UpdateAsync(e.Id, new(null, null, null, null, null, Cups: 12, DryGrams: 80, WaterGrams: 50, ParticipantUserId: olivia.Id), CancellationToken.None);
+        Assert.Equal((12, 80.0, 50.0, olivia.Id), (e.CupCount, e.DryGrams, e.WaterGrams, e.ParticipantUserId));
+        Assert.Equal(12, e.Cups.Count);
+        Assert.All(e.Cups, c => Assert.Equal(130, c.WetGrams));
+        e = await experiments.StartStepAsync(e.Id, olivia.Id, false, CancellationToken.None);
+        Assert.Equal("experiment_started", (await Assert.ThrowsAsync<ApiProblemException>(() => experiments.UpdateAsync(e.Id, new(null, null, null, null, null, Cups: 10), CancellationToken.None))).Code);
+        await experiments.CancelStepAsync(e.Id, olivia.Id, false, CancellationToken.None);
+
+        // Deleting the base takes its experiment from the participant; restoring brings it back.
+        var baseGlaze = await db.BaseGlazes.SingleAsync(b => b.Code == "P05-B1");
+        await labCodes.DeleteBaseAsync(baseGlaze, admin.Id, CancellationToken.None);
+        Assert.Empty(await experiments.ListAsync(olivia.Id, false, CancellationToken.None));
+        await labCodes.RestoreBaseAsync(baseGlaze, admin.Id, CancellationToken.None);
+        Assert.Single(await experiments.ListAsync(olivia.Id, false, CancellationToken.None));
+
+        // A refused stage refuses the whole form (no transaction in the test store, so only the refusal is checked here).
+        stages[0] = new("Cobalt Carbonate", null, 0.5, 0.5, null, null);
+        var tooMany = new Glazion.Api.Experiments.BaseExperimentRequest(ryan.Id, 21, null, null, null, null, null, stages);
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(
+            new RegisterBaseWithVariationsRequest(cobaltTit with { Name = "Too many cups" }, null, null, null, tooMany), tasks, experiments, CancellationToken.None))).Code);
+    }
+
+    [Fact]
     public async Task The_register_form_makes_the_base_its_series_and_the_tasks_in_one_step()
     {
         await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-flow-" + Guid.NewGuid()).Options);
@@ -453,6 +517,7 @@ public sealed class RegisterBaseWithVariationsTests
         db.Users.AddRange(admin, ada);
         await db.SaveChangesAsync();
         var tasks = new TileTaskService(db, Options.Create(new IngestionOptions()), NullLogger<TileTaskService>.Instance);
+        var experiments = new Glazion.Api.Experiments.ExperimentService(db, new LabCodeService(db), Options.Create(new IngestionOptions()), NullLogger<Glazion.Api.Experiments.ExperimentService>.Instance);
         var controller = new Glazion.Api.Controllers.AdminController(db, null!, new LabCodeService(db), null!, NullLogger<Glazion.Api.Controllers.AdminController>.Instance)
         {
             ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
@@ -464,21 +529,22 @@ public sealed class RegisterBaseWithVariationsTests
                 }
             }
         };
+        var due = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(7); // a due date must not have passed
         static RegisterVariationRequest Iron(decimal pct) => new($"Bamboo + {pct}% Red Iron Oxide", null, [new MaterialRow("Red Iron Oxide", pct, "%")]);
         var bamboo = new RegisterBaseGlazeRequest(null, ada.Id, "Bamboo", null, [new MaterialRow("Silica", 30, "%"), new MaterialRow("EPK", 20, "%"), new MaterialRow("Whiting", 20, "%"), new MaterialRow("Custer Feldspar", 30, "%")], null, null);
 
         var result = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
-            new RegisterBaseWithVariationsRequest(bamboo, null, [Iron(1), Iron(2), Iron(3)], new AssignVariationsRequest(ada.Id, ["porcelain"], new DateOnly(2026, 11, 2), "Dip, two coats")),
-            tasks, CancellationToken.None)).Result!).Value!;
+            new RegisterBaseWithVariationsRequest(bamboo, null, [Iron(1), Iron(2), Iron(3)], new AssignVariationsRequest(ada.Id, ["porcelain"], due, "Dip, two coats")),
+            tasks, experiments, CancellationToken.None)).Result!).Value!;
 
         Assert.Equal("A01-B1", result.Base.Code);
         Assert.Equal(["A01-B1-001", "A01-B1-002", "A01-B1-003"], result.Variations.Select(v => v.Code));
         Assert.Equal(3, result.Assigned!.Created.Count);
-        Assert.All(result.Assigned.Created, t => Assert.Equal(("porcelain", ada.Id, new DateOnly(2026, 11, 2)), (t.ClayBody, t.AssignedUserId, t.DueOn)));
+        Assert.All(result.Assigned.Created, t => Assert.Equal(("porcelain", ada.Id, (DateOnly?)due), (t.ClayBody, t.AssignedUserId, t.DueOn)));
 
         // A second series on the same base, without assigning: numbered on from the first.
         var more = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
-            new RegisterBaseWithVariationsRequest(null, "a01-b1", [Iron(4)], null), tasks, CancellationToken.None)).Result!).Value!;
+            new RegisterBaseWithVariationsRequest(null, "a01-b1", [Iron(4)], null), tasks, experiments, CancellationToken.None)).Result!).Value!;
         Assert.Equal("A01-B1-004", Assert.Single(more.Variations).Code);
         Assert.Null(more.Assigned);
 
@@ -497,7 +563,7 @@ public sealed class RegisterBaseWithVariationsTests
         Assert.Empty((await List(stage: TileTaskStage.Approved)).Items);
 
         // Either a new base or an existing one, and nothing to assign without variations.
-        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(bamboo, "A01-B1", null, null), tasks, CancellationToken.None));
-        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(null, "A01-B1", [], new AssignVariationsRequest(ada.Id, null, null, null)), tasks, CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(bamboo, "A01-B1", null, null), tasks, experiments, CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(null, "A01-B1", [], new AssignVariationsRequest(ada.Id, null, null, null)), tasks, experiments, CancellationToken.None));
     }
 }

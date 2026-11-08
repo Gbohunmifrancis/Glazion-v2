@@ -162,14 +162,16 @@ public sealed record RegisterVariationsRequest(IReadOnlyList<RegisterVariationRe
 public sealed record PromoteVariationRequest(string? Name, string? Description, string? ParticipantCode);
 /// <summary>
 /// The Register base form in one step: register a new base (<c>base</c>) or use an existing one (<c>baseCode</c>), number
-/// its variations (e.g. + iron oxide at 1, 2 … 10%), and give them to a participant as tile tasks. All or nothing.
+/// its variations (e.g. + iron oxide at 1, 2 … 10%), and give them to a participant as tile tasks; or, with
+/// <c>experiment</c>, set up its cup experiment, one stage per colorant (docs/cup-experiments.md). All or nothing.
 /// </summary>
 public sealed record RegisterBaseWithVariationsRequest(RegisterBaseGlazeRequest? Base, string? BaseCode, IReadOnlyList<RegisterVariationRequest>? Variations,
-    AssignVariationsRequest? Assign);
+    AssignVariationsRequest? Assign, Experiments.BaseExperimentRequest? Experiment = null);
 /// <summary>Who makes the new variations: one task per variation per clay body (all three when omitted), with an optional due date and instructions.</summary>
 public sealed record AssignVariationsRequest(Guid AssignedUserId, IReadOnlyCollection<string>? ClayBodies, DateOnly? DueOn, string? Note);
-/// <summary>The base, the variations numbered under it, and the tasks made from them (null when not assigned).</summary>
-public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned);
+/// <summary>The base, the variations numbered under it, the tasks made from them (null when not assigned) and its cup experiment (null when none).</summary>
+public sealed record RegisterBaseWithVariationsResponse(BaseGlazeResponse Base, IReadOnlyList<RecipeDto> Variations, Tasks.AssignTileTasksResponse? Assigned,
+    Experiments.ExperimentDto? Experiment = null);
 /// <summary>cone and atmosphere: the variation's own firing (null leaves it, "" goes back to the base's); refused once it is in use.</summary>
 public sealed record UpdateRecipeRequest(string? OutcomeNote, bool? IsActive, string? Cone = null, string? Atmosphere = null);
 public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantCode, int BaseNumber, string Name, string Description, IReadOnlyList<MaterialRow> Formulation, string? DerivedFromBaseCode, string? ChangeNote, int VariationCount, int? NextRecipeNumber, DateTimeOffset CreatedAt, IReadOnlyList<RecipeDto>? Recipes,
