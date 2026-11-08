@@ -392,6 +392,12 @@ public sealed class LabCodeService(GlazionDbContext db)
         var now = DateTimeOffset.UtcNow;
         foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
             await DeleteRecipeAsync(variation, adminId, now, cancellationToken);
+        // Its cup experiments go with it (the participant stops seeing them) and come back with it.
+        foreach (var experiment in await db.Experiments.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
+        {
+            experiment.DeletedAt = now;
+            experiment.UpdatedAt = now;
+        }
         baseGlaze.DeletedAt = now;
         baseGlaze.DeletedBy = adminId;
         await db.SaveChangesAsync(cancellationToken);
@@ -408,6 +414,11 @@ public sealed class LabCodeService(GlazionDbContext db)
         {
             variation.BaseGlaze = baseGlaze;
             await RestoreRecipeAsync(variation, adminId, now, cancellationToken);
+        }
+        foreach (var experiment in await db.Experiments.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == deletedAt).ToListAsync(cancellationToken))
+        {
+            experiment.DeletedAt = null;
+            experiment.UpdatedAt = now;
         }
         await db.SaveChangesAsync(cancellationToken);
     }

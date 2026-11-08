@@ -3,6 +3,7 @@ using Glazion.Api.Chemistry;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
+using Glazion.Api.Experiments;
 using Glazion.Api.Infrastructure;
 using Glazion.Api.Tasks;
 using Microsoft.AspNetCore.Authorization;
@@ -422,7 +423,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     /// </summary>
     [HttpPost("base-glazes/with-variations")]
     public async Task<ActionResult<RegisterBaseWithVariationsResponse>> RegisterBaseWithVariations(RegisterBaseWithVariationsRequest request, [FromServices] TileTaskService tasks,
-        CancellationToken cancellationToken)
+        [FromServices] ExperimentService experiments, CancellationToken cancellationToken)
     {
         if ((request.Base is null) == string.IsNullOrWhiteSpace(request.BaseCode))
             throw ApiProblems.Validation("base", "Send either a new base to register or the code of an existing base, not both.");
@@ -448,10 +449,14 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         AssignTileTasksResponse? assigned = null;
         if (request.Assign is { } assign)
             assigned = await tasks.AssignAsync(new AssignTileTasksRequest(recipes.Select(r => r.Id).ToList(), assign.ClayBodies, assign.AssignedUserId, assign.DueOn, assign.Note), User.GetUserId(), cancellationToken);
+        ExperimentDto? experiment = null;
+        if (request.Experiment is { } x)
+            experiment = await experiments.CreateAsync(new CreateExperimentRequest(string.IsNullOrWhiteSpace(x.Name) ? (string.IsNullOrWhiteSpace(baseGlaze.Name) ? null : baseGlaze.Name) : x.Name,
+                baseGlaze.Code, x.ParticipantUserId, x.Cups, x.DryGrams, x.WaterGrams, x.TilesPerStep, x.ClayBodies, x.MinReserveGrams, x.Stages), User.GetUserId(), cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return StatusCode(201, new RegisterBaseWithVariationsResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: false, cancellationToken),
-            recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList(), assigned));
+            recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList(), assigned, experiment));
     }
 
     internal static IReadOnlyList<VariationInput> ToInputs(RegisterVariationsRequest request) =>

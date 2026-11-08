@@ -13,10 +13,10 @@ namespace Glazion.Api.Controllers;
 [Authorize(Roles = "Admin")]
 public sealed class AdminExperimentsController(ExperimentService experiments) : ControllerBase
 {
-    /// <summary>Newest first (at most 200). participantUserId: one participant's. deleted=true: the deleted ones, to restore.</summary>
+    /// <summary>Newest first (at most 200). participantUserId: one participant's. baseCode: those of one base (its stages, in the base form). deleted=true: the deleted ones, to restore.</summary>
     [HttpGet]
-    public Task<IReadOnlyList<ExperimentDto>> List([FromQuery] Guid? participantUserId, [FromQuery] bool? deleted, CancellationToken cancellationToken) =>
-        experiments.ListAsync(participantUserId, deleted == true, cancellationToken);
+    public Task<IReadOnlyList<ExperimentDto>> List([FromQuery] Guid? participantUserId, [FromQuery] bool? deleted, CancellationToken cancellationToken, [FromQuery] string? baseCode = null) =>
+        experiments.ListAsync(participantUserId, deleted == true, cancellationToken, baseCode);
 
     [HttpGet("{id:guid}")]
     public Task<ExperimentDto> Get(Guid id, CancellationToken cancellationToken) => experiments.GetAsync(id, null, cancellationToken);
@@ -28,7 +28,7 @@ public sealed class AdminExperimentsController(ExperimentService experiments) : 
         return Created($"/api/v2/admin/experiments/{created.Id}", created);
     }
 
-    /// <summary>Name, the stages not started yet (a started one can only gain levels), the tiles per step and their clay bodies, the reserve.</summary>
+    /// <summary>Name, the stages not started yet (a started one can only gain levels), the tiles per step and their clay bodies, the reserve; before the first step also the cups, the glaze in them and who mixes them.</summary>
     [HttpPatch("{id:guid}")]
     public Task<ExperimentDto> Update(Guid id, UpdateExperimentRequest request, CancellationToken cancellationToken) => experiments.UpdateAsync(id, request, cancellationToken);
 

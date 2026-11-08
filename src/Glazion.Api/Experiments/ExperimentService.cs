@@ -99,6 +99,25 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         if (request.TilesPerStep is not null) experiment.TilesPerStep = TilesPerStep(request.TilesPerStep);
         if (request.ClayBodies is not null) experiment.ClayBodiesJson = JsonSerializer.Serialize(ClayBodies(request.ClayBodies), Json);
         if (request.MinReserveGrams is not null) experiment.MinReserveGrams = Reserve(request.MinReserveGrams);
+
+        // The cups are mixed when the first step starts: until then, how many, how much glaze and who mixes them can change.
+        var cups = request.Cups ?? experiment.CupCount;
+        var dry = request.DryGrams ?? experiment.DryGrams;
+        var water = request.WaterGrams ?? experiment.WaterGrams;
+        var participantId = request.ParticipantUserId ?? experiment.ParticipantUserId;
+        if (cups != experiment.CupCount || dry != experiment.DryGrams || water != experiment.WaterGrams || participantId != experiment.ParticipantUserId)
+        {
+            if (experiment.Steps.Count > 0)
+                throw ApiProblems.Conflict("experiment_started", "The cups were mixed when the first step started, so the number of cups, the glaze in them and who mixes them stay as they are.");
+            if (cups is < 1 or > MaxCups) throw ApiProblems.Validation("cups", $"Use between 1 and {MaxCups} cups.");
+            if (dry <= 0 || dry > 100_000) throw ApiProblems.Validation("dryGrams", "Give the dry glaze per cup in grams, above 0.");
+            if (water < 0 || water > 100_000) throw ApiProblems.Validation("waterGrams", "Give the water per cup in grams, 0 or more.");
+            if (participantId != experiment.ParticipantUserId) experiment.ParticipantUserId = (await ParticipantAsync(participantId, cancellationToken)).Id;
+            experiment.CupCount = cups;
+            experiment.DryGrams = dry;
+            experiment.WaterGrams = water;
+            experiment.CupsJson = JsonSerializer.Serialize(Enumerable.Range(1, cups).Select(n => new ExperimentCup { Number = n, Dry = dry, Water = water }).ToList(), Json);
+        }
         experiment.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         return await GetAsync(id, null, cancellationToken);
@@ -114,10 +133,15 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         return await GetAsync(id, null, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<ExperimentDto>> ListAsync(Guid? participantUserId, bool deleted, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<ExperimentDto>> ListAsync(Guid? participantUserId, bool deleted, CancellationToken cancellationToken, string? baseCode = null)
     {
         var query = db.Experiments.AsNoTracking().Where(x => deleted ? x.DeletedAt != null : x.DeletedAt == null);
         if (participantUserId is { } userId) query = query.Where(x => x.ParticipantUserId == userId);
+        if (!string.IsNullOrWhiteSpace(baseCode))
+        {
+            var code = baseCode.Trim().ToUpperInvariant();
+            query = query.Where(x => x.BaseGlaze.Code == code);
+        }
         var ids = await query.OrderByDescending(x => x.CreatedAt).Select(x => x.Id).Take(200).ToListAsync(cancellationToken);
         var result = new List<ExperimentDto>();
         foreach (var id in ids) result.Add(await GetAsync(id, null, cancellationToken));

@@ -18,6 +18,21 @@ so ten cups and five stages can make a hundred recipes.
 - The admin can change any stage that hasn't started (stage 3 while the participant is on stage 2), and a started
   variable stage can gain levels. Deleting an experiment takes it from the participant; its recipes and tiles stay.
 
+## From the Register base form
+
+Each colorant row in the Register base form is a stage, so registering a base with colorants sets up its cup
+experiment in the same step (`POST /api/v2/admin/base-glazes/with-variations` with `experiment`; all or nothing):
+
+- Stage 1 sets the cups, one per amount: cobalt carbonate 0.5% to 5% in steps of 0.5% is 10 cups (1–20).
+- A later Series row goes up step by step in every cup (titanium dioxide 2% to 6% is five steps: 2, 3, 4, 5, 6%);
+  a Fixed row is one step with the same % in every cup. Each recipe keeps everything added before it.
+- The experiment takes the base's name and shows in Cup experiments and on the participant's phone straight away.
+  The variations are numbered as each step starts, in order.
+
+Edit base is the same form, filled in from the base's experiment (`GET /api/v2/admin/experiments?baseCode=`). Before
+the first step everything can change, the number of cups, the glaze in them and who mixes them too; after it, a
+stage that has started stays as it is. Deleting a base deletes its experiments with it, and restoring it brings them back.
+
 ## The participant's steps
 
 1. **Start** the step: every cup gets the grams of the stage's material to add and its own new recipe code (written on
@@ -46,11 +61,12 @@ so 90.654 g of dry base. 2% titanium dioxide then adds 1.813 g.
 Admin (`/api/v2/admin/experiments`, admin role):
 
 ```text
-GET    ?participantUserId=&deleted=                list, newest first
+GET    ?participantUserId=&baseCode=&deleted=      list, newest first
 POST   { name?, baseCode, participantUserId, cups?, dryGrams?, waterGrams?, tilesPerStep?, clayBodies?, minReserveGrams?,
          stages: [{ material, mode: variable|constant, start?, step?, levels?, constant? }] }
 GET    /{id}
-PATCH  /{id}  { name?, stages?, tilesPerStep?, clayBodies?, minReserveGrams? }   409 stage_started for a started stage
+PATCH  /{id}  { name?, stages?, tilesPerStep?, clayBodies?, minReserveGrams?, cups?, dryGrams?, waterGrams?, participantUserId? }
+       409 stage_started for a started stage; 409 experiment_started for cups/glaze/participant after the first step
 DELETE /{id}  POST /{id}/restore
 POST   /{id}/steps/start | /steps/cancel | /steps/dipped { cupNumber, wetGrams } | /cups/{n}/refill { dryGrams, waterGrams }
 ```
