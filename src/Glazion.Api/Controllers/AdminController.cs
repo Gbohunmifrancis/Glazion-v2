@@ -69,7 +69,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? username : request.DisplayName.Trim();
         if (displayName.Length > 160) throw ApiProblems.Validation("displayName", "Display name must be at most 160 characters.");
         var user = new AppUser { Id = Guid.NewGuid(), Username = username, DisplayName = displayName, Email = email, PasswordHash = passwords.Hash(request.Password), Role = UserRole.User, Status = AccountStatus.Active };
-        if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) await labCodes.AssignParticipantCodeAsync(user, request.ParticipantCode, cancellationToken);
+        // Without a code typed in, the user gets the next free one (meeting 2026-11-09), so they can be given bases straight away.
+        await labCodes.AssignParticipantCodeAsync(user, string.IsNullOrWhiteSpace(request.ParticipantCode) ? await labCodes.NextParticipantCodeAsync(cancellationToken) : request.ParticipantCode, cancellationToken);
         db.Users.Add(user);
         await db.SaveChangesAsync(cancellationToken);
         return Created($"/api/v2/admin/users/{user.Id}", Views.User(user));

@@ -1,9 +1,9 @@
 namespace Glazion.Api.Experiments;
 
 /// <summary>
-/// One stage of a cup experiment. Stage 1 always varies by cup: cup n gets Start + Step × (n − 1) %. A later stage is
-/// constant (Constant % in every cup, one step) or variable (Start, Start + Step, … for Levels steps, the same in every
-/// cup). Each stage adds Material on top of everything added before.
+/// One stage of a cup experiment (meeting 2026-11-09): one round across every cup, then dip. Series (variable): cup n
+/// gets Start + Step × (n − 1) %, so 0.5 to 5 split into 10 places is 0.5, 1 … 5. Fixed (constant): Constant % in every
+/// cup. Each stage adds Material on top of everything added before. Levels is kept for older data and is always 1 now.
 /// </summary>
 public sealed record ExperimentStage(string Material, string Mode, double Start, double Step, int Levels, double Constant)
 {
@@ -39,25 +39,15 @@ public static class ExperimentMath
     public const string Variable = "variable";
     public const string Constant = "constant";
 
-    /// <summary>The steps in order: one for stage 1 (each cup its own amount), then one per level of each later stage.</summary>
-    public static IReadOnlyList<PlannedStep> Plan(IReadOnlyList<ExperimentStage> stages)
-    {
-        var steps = new List<PlannedStep>();
-        for (var i = 0; i < stages.Count; i++)
-        {
-            var levels = i == 0 || !stages[i].Variable ? 1 : stages[i].Levels;
-            for (var level = 1; level <= levels; level++) steps.Add(new PlannedStep(i, level, stages[i].Material));
-        }
-        return steps;
-    }
+    /// <summary>The steps in order: one per stage, every cup at once.</summary>
+    public static IReadOnlyList<PlannedStep> Plan(IReadOnlyList<ExperimentStage> stages) =>
+        stages.Select((s, i) => new PlannedStep(i, 1, s.Material)).ToList();
 
-    /// <summary>The % of the stage's material a cup should hold after this step.</summary>
+    /// <summary>The % of the stage's material a cup should hold after this step: its own place in a series, or the fixed amount.</summary>
     public static double Target(IReadOnlyList<ExperimentStage> stages, PlannedStep step, int cupNumber)
     {
         var stage = stages[step.StageIndex];
-        return Round(step.StageIndex == 0 ? stage.Start + stage.Step * (cupNumber - 1)
-            : stage.Variable ? stage.Start + stage.Step * (step.Level - 1)
-            : stage.Constant);
+        return Round(stage.Variable ? stage.Start + stage.Step * (cupNumber - 1) : stage.Constant);
     }
 
     /// <summary>

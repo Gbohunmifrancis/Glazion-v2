@@ -3,8 +3,9 @@ namespace Glazion.Api.Experiments;
 // Shapes match @glazion/types (Experiment*). docs/cup-experiments.md.
 
 /// <summary>
-/// One stage as set up: material, mode ("variable" or "constant"), and its amounts in % of the dry base. Stage 1 is
-/// always variable by cup (start, step). A variable later stage takes start, step and levels; a constant one, constant.
+/// One stage as set up: material, mode ("variable" = Series or "constant" = Fixed), and its amounts in % of the dry
+/// base. Every stage is one round across the cups: a Series gives cup n start + step × (n − 1) %, a Fixed one the
+/// constant % in every cup. levels is ignored (older data).
 /// </summary>
 public sealed record ExperimentStageInput(string? Material, string? Mode, double? Start, double? Step, int? Levels, double? Constant);
 
@@ -31,8 +32,11 @@ public sealed record UpdateExperimentRequest(string? Name, IReadOnlyList<Experim
 public sealed record BaseExperimentRequest(Guid ParticipantUserId, int? Cups, double? DryGrams, double? WaterGrams, int? TilesPerStep, IReadOnlyList<string>? ClayBodies,
     double? MinReserveGrams, IReadOnlyList<ExperimentStageInput>? Stages, string? Name = null);
 
-/// <summary>After dipping: which cup was weighed and how much wet glaze is left in it, in grams (the cup's own weight taken off).</summary>
-public sealed record DippedRequest(int CupNumber, double WetGrams);
+/// <summary>
+/// The stage is done and its tiles dipped. Optionally which cup was weighed and how much wet glaze is left in it, in grams
+/// (the cup's own weight taken off); without it, a placeholder amount per tile is taken out of every cup.
+/// </summary>
+public sealed record DippedRequest(int? CupNumber = null, double? WetGrams = null);
 
 /// <summary>Fresh glaze poured into a cup that ran low: its dry base and water, in grams.</summary>
 public sealed record RefillRequest(double DryGrams, double WaterGrams);

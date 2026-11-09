@@ -21,17 +21,24 @@ so ten cups and five stages can make a hundred recipes.
 ## From the Register base form
 
 Each colorant row in the Register base form is a stage, so registering a base with colorants sets up its cup
-experiment in the same step (`POST /api/v2/admin/base-glazes/with-variations` with `experiment`; all or nothing):
+experiment in the same step (`POST /api/v2/admin/base-glazes/with-variations` with `experiment`; all or nothing).
+Since the meeting of 2026-11-09 every stage is **one round across the cups**: the participant adds it to every cup,
+dips, and says "Stage 1 completed".
 
-- Stage 1 sets the cups, one per amount: cobalt carbonate 0.5% to 5% in steps of 0.5% is 10 cups (1–20).
-- A later Series row goes up step by step in every cup (titanium dioxide 2% to 6% is five steps: 2, 3, 4, 5, 6%);
-  a Fixed row is one step with the same % in every cup. Each recipe keeps everything added before it.
-- The experiment takes the base's name and shows in Cup experiments and on the participant's phone straight away.
-  The variations are numbered as each step starts, in order.
+- Series: from, to and steps, where steps is how many places to split into (0.5 to 5 in 10 steps is 0.5, 1 … 5);
+  cup n gets the nth amount. Fixed: an amount and steps, every cup gets the amount.
+- Stage 1's steps set the number of cups (1–20); every later stage covers the same cups.
+- Each recipe keeps everything added before it, so 10 cups and 3 stages make 30 recipes.
+- The experiment takes the base's name and its participant, with 100 g dry glaze and 60 g water per cup and 3
+  tiles a stage, and shows in Cup experiments and on the participant's phone straight away.
+- No weighing for now: when a stage is completed without a weight, each tile is taken to use 5 g of glaze
+  (`ExperimentService.PlaceholderGramsPerTile`) until the measured leftovers after stages 1, 2 and 3 replace it.
 
 Edit base is the same form, filled in from the base's experiment (`GET /api/v2/admin/experiments?baseCode=`). Before
 the first step everything can change, the number of cups, the glaze in them and who mixes them too; after it, a
 stage that has started stays as it is. Deleting a base deletes its experiments with it, and restoring it brings them back.
+
+A user created without a participant code gets the next free one (P01, P02 … P99, then Q01).
 
 ## The participant's steps
 

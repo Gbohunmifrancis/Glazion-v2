@@ -19,8 +19,13 @@ namespace Glazion.Api.Experiments;
 public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCodes, IOptions<IngestionOptions> ingestion, ILogger<ExperimentService> logger)
 {
     public const int MaxCups = 20;
+
+    /// <summary>
+    /// Glaze one dipped tile takes out of a cup, in grams, while participants don't weigh (meeting 2026-11-09). A
+    /// placeholder until the measured leftovers after stages 1, 2 and 3 replace it.
+    /// </summary>
+    public const double PlaceholderGramsPerTile = 5;
     public const int MaxStages = 5;
-    public const int MaxLevels = 20;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>A cup as stored in a step.</summary>
@@ -91,8 +96,6 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
                 if (levelsStarted == 0) continue;
                 if (i >= stages.Count || !SameExceptLevels(old[i], stages[i]))
                     throw ApiProblems.Conflict("stage_started", $"Stage {i + 1} ({old[i].Material}) has started, so it stays as it is. Change the stages after it.");
-                if (stages[i].Variable && stages[i].Levels < levelsStarted)
-                    throw ApiProblems.Conflict("stage_started", $"Stage {i + 1} has reached level {levelsStarted}, so it keeps at least {levelsStarted} levels.");
             }
             experiment.StagesJson = JsonSerializer.Serialize(stages, Json);
         }
@@ -178,7 +181,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             var rows = stages.Select(s => s.Material).Where(m => composition.TryGetValue(m, out var p) && p > 0)
                 .Select(m => new MaterialRow(m, (decimal)ExperimentMath.Round(composition[m]), "%")).ToList();
             var name = $"B{baseGlaze.BaseNumber} + {(rows.Count == 0 ? "nothing added" : string.Join(" + ", rows.Select(r => $"{Percent((double)r.Amount)}% {r.RawName}")))}";
-            inputs.Add(new VariationInput(name, $"{experiment.Name}: cup {cup.Number}, stage {next.StageIndex + 1}{(stages[next.StageIndex].Variable && next.StageIndex > 0 ? $" level {next.Level}" : "")}.", rows));
+            inputs.Add(new VariationInput(name, $"{experiment.Name}: cup {cup.Number}, stage {next.StageIndex + 1}.", rows));
             stepCups.Add(new StepCup { Number = cup.Number, Target = target, Add = add, WetBefore = cup.Wet });
         }
         var recipes = await labCodes.RegisterVariationsAsync(baseGlaze, inputs, experiment.ParticipantUserId, cancellationToken);
@@ -222,33 +225,45 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
     }
 
     /// <summary>
-    /// The tiles are dipped and one cup weighed: that cup's share left is applied to every cup, each cup's tiles become
-    /// tile tasks already made (waiting for the admin's check), and the next step opens. A cup that would drop below the
-    /// reserve with another dip like this one is marked as needing fresh glaze.
+    /// The stage is done: the tiles are dipped, each cup's tiles become tile tasks already made (waiting for the admin's
+    /// check), and the next stage opens. With a cup weighed, that cup's share left is applied to every cup. Without one
+    /// (meeting 2026-11-09: no weighing for now), each tile is taken to use <see cref="PlaceholderGramsPerTile"/> g of
+    /// glaze until the real figures are measured. A cup that would drop below the reserve with another dip like this one
+    /// is marked as needing fresh glaze.
     /// </summary>
     public async Task<ExperimentDto> DippedAsync(Guid id, DippedRequest request, Guid userId, bool isAdmin, CancellationToken cancellationToken)
     {
         var experiment = await FindAsync(id, isAdmin ? null : userId, cancellationToken);
         var open = experiment.Steps.SingleOrDefault(s => s.Kind == "mix" && s.DippedAt is null) ?? throw ApiProblems.Conflict("no_open_step", "Start the step first: add the materials, then dip.");
         var stepCups = JsonSerializer.Deserialize<List<StepCup>>(open.CupsJson, Json) ?? [];
-        var weighed = stepCups.FirstOrDefault(c => c.Number == request.CupNumber && !c.Skipped)
-            ?? throw ApiProblems.Validation("cupNumber", "Weigh one of the cups dipped in this step.");
-        if (!(request.WetGrams > 0)) throw ApiProblems.Validation("wetGrams", "Enter the weight of the glaze left in the cup, in grams.");
-        if (request.WetGrams >= weighed.WetBefore)
-            throw ApiProblems.Validation("wetGrams", $"Cup {weighed.Number} held about {Grams(weighed.WetBefore ?? 0)} g before dipping, so it must weigh less now. Take the empty cup's weight off.");
+        StepCup? weighed = null;
+        if (request.WetGrams is { } wet)
+        {
+            weighed = stepCups.FirstOrDefault(c => c.Number == request.CupNumber && !c.Skipped)
+                ?? throw ApiProblems.Validation("cupNumber", "Weigh one of the cups dipped in this step.");
+            if (!(wet > 0)) throw ApiProblems.Validation("wetGrams", "Enter the weight of the glaze left in the cup, in grams.");
+            if (wet >= weighed.WetBefore)
+                throw ApiProblems.Validation("wetGrams", $"Cup {weighed.Number} held about {Grams(weighed.WetBefore ?? 0)} g before dipping, so it must weigh less now. Take the empty cup's weight off.");
+        }
 
-        var retention = ExperimentMath.Retention(weighed.WetBefore!.Value, request.WetGrams);
-        var lossShare = 1 - retention;
+        // Weighed: the share left in that cup. Not weighed: each cup loses the placeholder grams for its tiles.
+        var used = PlaceholderGramsPerTile * experiment.TilesPerStep;
+        double ShareLeft(double wetBefore) => weighed is not null
+            ? ExperimentMath.Retention(weighed.WetBefore!.Value, request.WetGrams!.Value)
+            : wetBefore > 0 ? Math.Max(0, wetBefore - used) / wetBefore : 0;
         var cups = CupsOf(experiment);
         var now = DateTimeOffset.UtcNow;
         var clayBodies = JsonSerializer.Deserialize<List<string>>(experiment.ClayBodiesJson, Json) ?? [];
+        var shares = new List<double>();
         foreach (var stepCup in stepCups.Where(c => !c.Skipped))
         {
             var cup = cups.First(c => c.Number == stepCup.Number);
+            var retention = ShareLeft(cup.Wet);
+            shares.Add(retention);
             ExperimentMath.Keep(cup, retention);
             stepCup.WetAfter = cup.Wet;
-            // Another dip like this one takes the same share; below the reserve the cup needs fresh glaze first.
-            cup.NeedsGlaze = cup.Wet * retention < experiment.MinReserveGrams;
+            // Another dip like this one takes the same again; below the reserve the cup needs fresh glaze first.
+            cup.NeedsGlaze = (weighed is not null ? cup.Wet * retention : cup.Wet - used) < experiment.MinReserveGrams;
             if (stepCup.RecipeId is not { } recipeId) continue;
             foreach (var clayBody in clayBodies.Distinct())
             {
@@ -264,13 +279,14 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         }
         open.CupsJson = JsonSerializer.Serialize(stepCups, Json);
         open.DippedAt = now;
-        open.WeighedCup = weighed.Number;
+        open.WeighedCup = weighed?.Number;
         open.WeighedGrams = request.WetGrams;
-        open.Retention = retention;
+        open.Retention = shares.Count > 0 ? shares.Average() : null;
         experiment.CupsJson = JsonSerializer.Serialize(cups, Json);
         experiment.UpdatedAt = now;
         await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Experiment {ExperimentId} step {Ordinal} dipped: {Loss:P1} of each cup used", experiment.Id, open.Ordinal, lossShare);
+        logger.LogInformation("Experiment {ExperimentId} step {Ordinal} dipped ({How}): {Loss:P1} of each cup used", experiment.Id, open.Ordinal,
+            weighed is null ? "placeholder" : $"cup {weighed.Number} weighed", 1 - (open.Retention ?? 1));
         return await GetAsync(id, null, cancellationToken);
     }
 
@@ -320,8 +336,8 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         var actorIds = steps.Select(s => s.ActorUserId).Distinct().ToList();
         var actors = await db.Users.AsNoTracking().Where(u => actorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.Username, cancellationToken);
 
-        var stageDtos = stages.Select((s, i) => new ExperimentStageDto(i, i + 1, s.Material, i == 0 ? ExperimentMath.Variable : s.Mode, s.Start, s.Step, i == 0 || !s.Variable ? 1 : s.Levels,
-            s.Constant, Summary(s, i, e.CupCount), i == 0 || !s.Variable ? 1 : s.Levels, done.Count(d => d.StageIndex == i), mixes.All(m => m.StageIndex != i))).ToList();
+        var stageDtos = stages.Select((s, i) => new ExperimentStageDto(i, i + 1, s.Material, s.Mode, s.Start, s.Step, 1,
+            s.Constant, Summary(s, e.CupCount), 1, done.Count(d => d.StageIndex == i), mixes.All(m => m.StageIndex != i))).ToList();
         var cupDtos = cups.Select(c => new ExperimentCupDto(c.Number, Grams(c.Dry), Grams(c.Water), Grams(c.Wet),
             stages.Select(s => s.Material).Where(c.Additives.ContainsKey).Select(m => new CupMaterialDto(m, Grams(c.Additives[m]), ExperimentMath.Round(c.Percentages()[m]))).ToList(), c.NeedsGlaze)).ToList();
 
@@ -338,8 +354,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
                 return new StepCupDto(c.Number, target, Grams(add, 3), Grams(c.Wet + add), null, null, null, null, false);
             }).ToList();
             var stage = stages[next.StageIndex];
-            current = new ExperimentStepDto(null, "mix", next.StageIndex, next.StageIndex + 1, next.Level, next.StageIndex == 0 || !stage.Variable ? 1 : stage.Levels, next.Material,
-                next.StageIndex == 0 ? ExperimentMath.Variable : stage.Mode, preview, null, null, null, null, null, null);
+            current = new ExperimentStepDto(null, "mix", next.StageIndex, next.StageIndex + 1, next.Level, 1, next.Material, stage.Mode, preview, null, null, null, null, null, null);
         }
 
         var history = steps.Where(s => s.DippedAt != null).Select(s => StepDto(s, stages, actors)).ToList();
@@ -358,8 +373,8 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             c.WetBefore is { } b ? Grams(b) : null, c.WetAfter is { } w ? Grams(w) : null, c.RecipeId, c.RecipeCode, c.RecipeName, c.Skipped,
             c.FreshDry, c.FreshWater, c.Adds?.Select(x => new CupMaterialDto(x.Key, Grams(x.Value, 3), 0)).ToList())).ToList();
         var stage = s.StageIndex is { } i && i < stages.Count ? stages[i] : null;
-        return new ExperimentStepDto(s.Id, s.Kind, s.StageIndex, s.StageIndex + 1, s.Level, stage is null ? null : s.StageIndex == 0 || !stage.Variable ? 1 : stage.Levels,
-            s.Material, stage is null ? null : s.StageIndex == 0 ? ExperimentMath.Variable : stage.Mode, cups, s.StartedAt, s.DippedAt, s.WeighedCup,
+        return new ExperimentStepDto(s.Id, s.Kind, s.StageIndex, s.StageIndex + 1, s.Level, stage is null ? null : 1,
+            s.Material, stage?.Mode, cups, s.StartedAt, s.DippedAt, s.WeighedCup,
             s.WeighedGrams, s.Retention, actors.GetValueOrDefault(s.ActorUserId));
     }
 
@@ -372,10 +387,10 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         return ExperimentMath.Plan(stages).FirstOrDefault(p => !mixes.Any(m => m.StageIndex == p.StageIndex && m.Level == p.Level));
     }
 
-    private static string Summary(ExperimentStage s, int index, int cups) =>
-        index == 0 ? $"{Percent(s.Start)}% in cup 1 up to {Percent(s.Start + s.Step * (cups - 1))}% in cup {cups}"
-        : s.Variable ? $"{Percent(s.Start)}% to {Percent(s.Start + s.Step * (s.Levels - 1))}% in {s.Levels} {(s.Levels == 1 ? "step" : "steps")}, every cup"
-        : $"{Percent(s.Constant)}% in every cup";
+    private static string Summary(ExperimentStage s, int cups) =>
+        !s.Variable ? $"{Percent(s.Constant)}% in every cup"
+        : cups == 1 || s.Step == 0 ? $"{Percent(s.Start)}% in {(cups == 1 ? "cup 1" : "every cup")}"
+        : $"{Percent(s.Start)}% in cup 1 up to {Percent(s.Start + s.Step * (cups - 1))}% in cup {cups}";
 
     private static string Percent(double value) => ExperimentMath.Round(value).ToString("0.####", CultureInfo.InvariantCulture);
     private static double Grams(double value, int decimals = 2) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
@@ -422,20 +437,19 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             if (string.IsNullOrEmpty(material) || material.Length > 255) throw ApiProblems.Validation(field, $"Stage {i + 1}: choose the material.");
             if (stages.Any(x => string.Equals(x.Material, material, StringComparison.OrdinalIgnoreCase)))
                 throw ApiProblems.Validation(field, $"{material} is in two stages. Give each stage its own material.");
-            var mode = i == 0 ? ExperimentMath.Variable : (s.Mode?.Trim().ToLowerInvariant() ?? ExperimentMath.Variable);
+            var mode = s.Mode?.Trim().ToLowerInvariant() ?? ExperimentMath.Variable;
             if (mode is not (ExperimentMath.Variable or ExperimentMath.Constant)) throw ApiProblems.Validation(field, $"Stage {i + 1}: mode is variable or constant.");
             var start = s.Start ?? 0;
             var step = s.Step ?? 0;
-            var levels = s.Levels ?? 1;
             var constant = s.Constant ?? 0;
             if (start < 0 || step < 0 || constant < 0 || start > 100 || step > 100 || constant > 100) throw ApiProblems.Validation(field, $"Stage {i + 1}: amounts are between 0 and 100%.");
             if (mode == ExperimentMath.Variable)
             {
-                if (i > 0 && levels is < 1 or > MaxLevels) throw ApiProblems.Validation(field, $"Stage {i + 1}: use 1 to {MaxLevels} levels.");
-                if (i == 0 ? start + step <= 0 : start + step * (levels - 1) <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give an amount above 0.");
+                if (start + step <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give an amount above 0.");
             }
             else if (constant <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give the amount in every cup, above 0.");
-            stages.Add(new ExperimentStage(material, mode, ExperimentMath.Round(start), ExperimentMath.Round(step), mode == ExperimentMath.Variable ? Math.Max(1, levels) : 1, ExperimentMath.Round(constant)));
+            // The step keeps its decimals: 0.2 to 3 split into 10 places is a step of 0.3111…, and cup 10 must read 3.
+            stages.Add(new ExperimentStage(material, mode, ExperimentMath.Round(start), Math.Round(step, 10), 1, ExperimentMath.Round(constant)));
         }
         return stages;
     }
