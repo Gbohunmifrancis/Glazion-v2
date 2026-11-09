@@ -22,12 +22,23 @@ public sealed class ExperimentMathTests
     ];
 
     [Fact]
-    public void The_default_plan_is_ten_steps_so_ten_cups_make_a_hundred_recipes()
+    public void Every_stage_is_one_round_across_the_cups_so_ten_cups_and_five_stages_make_fifty_recipes()
     {
+        // Meeting 2026-11-09: a stage is added to every cup once, then dipped; a later Series is split across the cups too.
         var plan = ExperimentMath.Plan(Spec);
-        Assert.Equal(10, plan.Count); // 1 + 1 + 4 + 1 + 3
-        Assert.Equal(new[] { 0, 1, 2, 2, 2, 2, 3, 4, 4, 4 }, plan.Select(p => p.StageIndex));
-        Assert.Equal(100, plan.Count * 10);
+        Assert.Equal(new[] { 0, 1, 2, 3, 4 }, plan.Select(p => p.StageIndex));
+        Assert.Equal(50, plan.Count * 10);
+    }
+
+    [Fact]
+    public void A_series_split_into_places_gives_each_cup_its_own_amount_and_fixed_gives_every_cup_the_same()
+    {
+        // 0.5 to 5 split into 10 places: 0.5, 1 … 5. 0.2 to 3 into 10: 0.2, 0.5111 … 3 (the step keeps its decimals).
+        ExperimentStage[] stages = [new("Cobalt Carbonate", "variable", 0.5, 0.5, 1, 0), new("Iron Oxide Black", "variable", 0.2, 2.8 / 9, 1, 0), new("Chrome Oxide", "constant", 0, 0, 1, 2)];
+        var plan = ExperimentMath.Plan(stages);
+        Assert.Equal([0.5, 1, 1.5, 2, 2.5, 3, 3.5, 4, 4.5, 5], Enumerable.Range(1, 10).Select(n => ExperimentMath.Target(stages, plan[0], n)));
+        Assert.Equal([0.2, 0.5111, 0.8222, 3], new[] { 1, 2, 3, 10 }.Select(n => ExperimentMath.Target(stages, plan[1], n)));
+        Assert.All(Enumerable.Range(1, 10), n => Assert.Equal(2, ExperimentMath.Target(stages, plan[2], n)));
     }
 
     [Fact]
@@ -52,8 +63,8 @@ public sealed class ExperimentMathTests
         // Stage 2: 2% titanium dioxide of the dry base left, about 1.8130841 g.
         Assert.Equal(1.8130841, ExperimentMath.GramsToAdd(cup, "Titanium Dioxide", ExperimentMath.Target(Spec, plan[1], 1)), 6);
 
-        // Stage 3 climbs 0.5, 1, 1.5, 2% without resetting the cobalt; a lower target than what is in adds nothing.
-        Assert.Equal(new[] { 0.5, 1, 1.5, 2 }, plan.Where(p => p.StageIndex == 2).Select(p => ExperimentMath.Target(Spec, p, 1)));
+        // Stage 3 is a series across the cups: cup 1 gets 0.5%, cup 4 gets 2%, without resetting the cobalt; a lower target than what is in adds nothing.
+        Assert.Equal(new[] { 0.5, 1, 1.5, 2 }, new[] { 1, 2, 3, 4 }.Select(n => ExperimentMath.Target(Spec, plan[2], n)));
         ExperimentMath.Add(cup, "Red Iron Oxide", ExperimentMath.GramsToAdd(cup, "Red Iron Oxide", 1));
         Assert.Equal(0, ExperimentMath.GramsToAdd(cup, "Red Iron Oxide", 0.5));
         Assert.Equal(0.5, cup.Percentages()["Cobalt Carbonate"], 9);
@@ -106,7 +117,7 @@ public sealed class ExperimentServiceTests
     {
         await using var f = await new Fixture().InitAsync();
         var e = await f.CreateAsync();
-        Assert.Equal((0, 4), (e.Progress.StepsDone, e.Progress.StepsTotal)); // 1 + 1 + 2
+        Assert.Equal((0, 3), (e.Progress.StepsDone, e.Progress.StepsTotal)); // one round per stage
         Assert.Equal([0.5, 1, 1.5], e.Current!.Cups.Select(c => c.TargetPercent!.Value)); // a preview before Start
         Assert.Null(e.Current.Id);
 
@@ -179,6 +190,38 @@ public sealed class ExperimentServiceTests
         Assert.Null(e.Current!.Id); // back to the preview
         Assert.NotNull((await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Code == code)).DeletedAt);
         Assert.Equal(1, e.Progress.StepsDone);
+    }
+
+    [Fact]
+    public async Task A_stage_finishes_without_weighing_by_taking_the_placeholder_for_each_tile_and_stage_one_can_be_fixed()
+    {
+        await using var f = await new Fixture().InitAsync();
+        // Stage 1 Fixed (2% in both cups), then a series split across the cups.
+        var e = await f.Experiments.CreateAsync(new CreateExperimentRequest(null, f.Base.Code, f.Emily.Id, 2, 100, 60, 3, null, 10,
+            [new ExperimentStageInput("Chrome Oxide", "constant", null, null, null, 2), new ExperimentStageInput("Cobalt Carbonate", "variable", 1, 1, null, null)]), f.Admin.Id, CancellationToken.None);
+        Assert.Equal([2.0, 2.0], e.Current!.Cups.Select(c => c.TargetPercent!.Value));
+        e = await f.Experiments.StartStepAsync(e.Id, f.Emily.Id, false, CancellationToken.None);
+        Assert.Equal(162, e.Current!.Cups[0].WetBeforeGrams);
+
+        // Stage 1 completed, nobody weighed: 3 tiles × 5 g come out of each cup, and stage 2 opens.
+        e = await f.Experiments.DippedAsync(e.Id, new DippedRequest(), f.Emily.Id, false, CancellationToken.None);
+        var done = e.History.Single();
+        Assert.Equal((null, null), (done.WeighedCup, done.WeighedGrams));
+        Assert.All(done.Cups, c => Assert.Equal(162 - 3 * ExperimentService.PlaceholderGramsPerTile, c.WetAfterGrams));
+        Assert.All(e.Cups, c => Assert.Equal(2, c.Materials.Single().Percent)); // dipping never changes the recipe
+        Assert.Equal(6, await f.Db.TileTasks.CountAsync()); // 2 cups × 3 clay bodies, waiting for the admin's check
+        Assert.Equal([1.0, 2.0], e.Current!.Cups.Select(c => c.TargetPercent!.Value)); // stage 2: its own amount per cup
+        Assert.Equal("1% in cup 1 up to 2% in cup 2", e.Stages[1].Summary);
+    }
+
+    [Fact]
+    public async Task A_user_created_without_a_code_gets_the_next_free_one()
+    {
+        await using var f = await new Fixture().InitAsync(); // Emily is P02
+        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "hannah", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P06" });
+        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "ana", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A03" });
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("P07", await f.LabCodes.NextParticipantCodeAsync(CancellationToken.None));
     }
 
     [Fact]

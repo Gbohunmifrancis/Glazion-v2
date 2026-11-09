@@ -91,6 +91,25 @@ public sealed class LabCodeService(GlazionDbContext db)
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private static readonly HashSet<string> Units = new(StringComparer.OrdinalIgnoreCase) { "%", "g", "kg", "oz", "lb" };
 
+    /// <summary>
+    /// The next free participant code, for a user created without one (meeting 2026-11-09): P01, P02 … P99, then Q01 and
+    /// so on. Codes typed by hand in other letters are left alone.
+    /// </summary>
+    public async Task<string> NextParticipantCodeAsync(CancellationToken cancellationToken)
+    {
+        var taken = (await db.Users.AsNoTracking().Where(x => x.ParticipantCode != null).Select(x => x.ParticipantCode!).ToListAsync(cancellationToken)).ToHashSet();
+        for (var letter = 'P'; letter <= 'Z'; letter++)
+        {
+            var highest = taken.Where(c => c[0] == letter && LabCode.IsValidParticipant(c)).Select(c => int.Parse(c[1..], System.Globalization.CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
+            for (var n = highest + 1; n <= 99; n++)
+            {
+                var code = $"{letter}{n:00}";
+                if (!taken.Contains(code)) return code;
+            }
+        }
+        throw new LabCodeException(409, "participant_codes_full", "Every participant code from P01 to Z99 is in use. Type one by hand.");
+    }
+
     public async Task AssignParticipantCodeAsync(AppUser user, string code, CancellationToken cancellationToken)
     {
         var normalized = LabCode.NormalizeParticipant(code);

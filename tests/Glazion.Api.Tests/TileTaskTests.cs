@@ -482,7 +482,7 @@ public sealed class RegisterBaseWithVariationsTests
         var e = result.Experiment!;
         Assert.Equal(("Cobalt Tit", "P05-B1", ryan.Id, 10), (e.Name, e.BaseCode, e.ParticipantUserId, e.CupCount));
         Assert.Equal(["Cobalt Carbonate", "Titanium Dioxide", "Chrome Oxide"], e.Stages.Select(s => s.Material));
-        Assert.Equal((0, 7), (e.Progress.StepsDone, e.Progress.StepsTotal)); // 1 + 5 + 1
+        Assert.Equal((0, 3), (e.Progress.StepsDone, e.Progress.StepsTotal)); // one round per stage
         Assert.Equal(e.Id, Assert.Single(await experiments.ListAsync(null, false, CancellationToken.None, "p05-b1")).Id);
 
         // Before the first step everything can change, the cups and who mixes them too; after it, the cups stay.
