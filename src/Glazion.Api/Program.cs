@@ -46,6 +46,7 @@ try
     builder.Services.AddScoped<AuthService>();
     builder.Services.AddScoped<ImageApprovalService>();
     builder.Services.AddScoped<LabCodeService>();
+    builder.Services.AddScoped<LabDataReset>();
     builder.Services.AddScoped<TileTaskService>();
 builder.Services.AddScoped<MatchCheckService>();
 builder.Services.AddScoped<Glazion.Api.Experiments.ExperimentService>();
