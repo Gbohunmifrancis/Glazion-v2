@@ -242,6 +242,30 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task A_base_goes_to_another_participant_until_stage_1_starts()
+    {
+        await using var f = new Fixture();
+        var (started, _) = await f.InitAsync(); // A01-B1, with variations
+        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
+        f.Db.Users.Add(bea);
+        await f.Db.SaveChangesAsync();
+        await f.LabCodes.RegisterBaseAsync(bea, "Bea's own", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A02-B1
+        var fresh = await f.LabCodes.RegisterBaseAsync(f.Ada, "Not started", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A01-B2
+        var experiment = new Experiment { Id = Guid.NewGuid(), BaseGlazeId = fresh.Id, ParticipantUserId = f.Ada.Id, Name = "Cups", CreatedBy = f.Admin.Id };
+        f.Db.Experiments.Add(experiment);
+        await f.Db.SaveChangesAsync();
+
+        var moved = await f.EditAsync("A01-B2", new UpdateBaseGlazeRequest("Not started yet", null, null, null, ParticipantCode: "a02"));
+        Assert.Equal(("A02-B2", "A02", "Not started yet"), (moved.Base.Code, moved.Base.ParticipantCode, moved.Base.Name));
+        Assert.Equal(bea.Id, (await f.Db.Experiments.AsNoTracking().SingleAsync(e => e.Id == experiment.Id)).ParticipantUserId);
+
+        // Started (its recipes carry the code): it stays.
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync(started.Code, new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "A02")));
+        Assert.Equal((409, "base_started"), (refused.StatusCode, refused.Code));
+        Assert.Equal("participant_not_found", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A02-B2", new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "Z99")))).Code);
+    }
+
+    [Fact]
     public async Task A_base_in_use_leaves_the_register_keeping_the_variations_with_photos_and_comes_back_on_restore()
     {
         await using var f = new Fixture();

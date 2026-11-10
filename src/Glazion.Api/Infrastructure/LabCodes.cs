@@ -216,6 +216,36 @@ public sealed class LabCodeService(GlazionDbContext db)
     /// nobody's tile changes under them, and a changed base is registered as a new base derived from this one (meeting
     /// 2026-10-29). Returns the variations whose rows were rebuilt.
     /// </summary>
+    /// <summary>
+    /// Gives a base to another participant (meeting 2026-11-10): it takes their next base number, so P06-B2 can become
+    /// P07-B1, and its cup experiment goes to them. Only before stage 1 starts: once it has, the cups are mixed and the
+    /// recipes carry the code, so 409 base_started.
+    /// </summary>
+    public async Task MoveBaseAsync(BaseGlaze baseGlaze, string participantCode, CancellationToken cancellationToken)
+    {
+        var code = participantCode.Trim().ToUpperInvariant();
+        if (code == baseGlaze.ParticipantCode) return;
+        var owner = await db.Users.SingleOrDefaultAsync(u => u.ParticipantCode == code, cancellationToken)
+            ?? throw new LabCodeException(400, "participant_not_found", $"No participant has the code {code}.");
+        if (await db.Recipes.AnyAsync(r => r.BaseGlazeId == baseGlaze.Id, cancellationToken)
+            || await db.ExperimentSteps.AnyAsync(s => db.Experiments.Any(e => e.Id == s.ExperimentId && e.BaseGlazeId == baseGlaze.Id), cancellationToken))
+            throw new LabCodeException(409, "base_started", $"Stage 1 of {baseGlaze.Code} has started, so its recipes carry the code and it stays with {baseGlaze.ParticipantCode}.");
+        var next = (await db.BaseGlazes.Where(x => x.OwnerUserId == owner.Id).MaxAsync(x => (int?)x.BaseNumber, cancellationToken) ?? 0) + 1;
+        if (next > LabCode.MaxBaseNumber)
+            throw new LabCodeException(409, "participant_full", $"{code} already has {LabCode.MaxBaseNumber} base glazes, the most a participant can have.");
+        baseGlaze.OwnerUserId = owner.Id;
+        baseGlaze.ParticipantCode = code;
+        baseGlaze.BaseNumber = next;
+        baseGlaze.Code = LabCode.Base(code, next);
+        baseGlaze.UpdatedAt = DateTimeOffset.UtcNow;
+        foreach (var experiment in await db.Experiments.Where(e => e.BaseGlazeId == baseGlaze.Id && e.DeletedAt == null).ToListAsync(cancellationToken))
+        {
+            experiment.ParticipantUserId = owner.Id;
+            experiment.UpdatedAt = baseGlaze.UpdatedAt.Value;
+        }
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<Recipe>> UpdateBaseAsync(BaseGlaze baseGlaze, BaseGlazeEdit edit, Guid actorId, CancellationToken cancellationToken)
     {
         if (edit.Name is not null)
