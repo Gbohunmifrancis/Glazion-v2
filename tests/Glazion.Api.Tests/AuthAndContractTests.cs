@@ -66,6 +66,17 @@ public sealed class AuthServiceTests
         Assert.All(await _db.Sessions.Where(x => x.UserId == user.Id).ToListAsync(), s => Assert.NotNull(s.RevokedAt));
         await Assert.ThrowsAsync<ApiProblemException>(() => Auth.LoginAsync("potter", "correct-horse", CancellationToken.None));
         await Assert.ThrowsAsync<ApiProblemException>(() => Auth.RefreshAsync(login.Tokens.RefreshToken, CancellationToken.None));
+
+        // Who it was is kept apart in the archive for ten years, then removed.
+        var kept = await _db.DeletedAccountArchives.AsNoTracking().SingleAsync();
+        Assert.Equal((user.Id, "potter", "potter@example.com"), (kept.UserId, kept.Username, kept.Email));
+        Assert.Equal(kept.DeletedAt.AddYears(10), kept.PurgeAfter);
+        Assert.Equal(0, await Auth.PurgeDeletedAccountsAsync(CancellationToken.None));
+        var row = await _db.DeletedAccountArchives.SingleAsync();
+        row.PurgeAfter = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await _db.SaveChangesAsync();
+        Assert.Equal(1, await Auth.PurgeDeletedAccountsAsync(CancellationToken.None));
+        Assert.Equal(0, await _db.DeletedAccountArchives.CountAsync());
     }
 
     [Fact]

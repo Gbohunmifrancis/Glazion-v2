@@ -29,6 +29,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<TileTask> TileTasks => Set<TileTask>();
     public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
+    public DbSet<DeletedAccountArchive> DeletedAccountArchives => Set<DeletedAccountArchive>();
     public DbSet<Experiment> Experiments => Set<Experiment>();
     public DbSet<ExperimentStep> ExperimentSteps => Set<ExperimentStep>();
 
@@ -396,6 +397,17 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.CupsJson).HasColumnType("jsonb");
             entity.HasOne(x => x.Experiment).WithMany(x => x.Steps).HasForeignKey(x => x.ExperimentId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => new { x.ExperimentId, x.Ordinal }).IsUnique();
+        });
+
+        modelBuilder.Entity<DeletedAccountArchive>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Username).HasMaxLength(100).IsRequired();
+            entity.Property(x => x.DisplayName).HasMaxLength(200).IsRequired();
+            entity.Property(x => x.Email).HasMaxLength(320);
+            entity.Property(x => x.ParticipantCode).HasMaxLength(10);
+            entity.HasIndex(x => x.UserId).IsUnique();
+            entity.HasIndex(x => x.PurgeAfter);
         });
 
         modelBuilder.Entity<AppSetting>(entity =>

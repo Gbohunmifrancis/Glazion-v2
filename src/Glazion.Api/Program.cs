@@ -75,6 +75,7 @@ builder.Services.AddScoped<Glazion.Api.Experiments.ExperimentService>();
     else
         builder.Services.AddSingleton<ITextEmbeddingProvider, HashingTextEmbeddingProvider>();
     if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<JobWorker>();
+    builder.Services.AddHostedService<DeletedAccountPurge>();
     if (string.Equals(builder.Configuration["VectorIndex:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))
         builder.Services.AddHttpClient<IVectorIndex, PineconeVectorIndex>(client => client.Timeout = TimeSpan.FromSeconds(30));
     else
