@@ -58,6 +58,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         if (dry <= 0 || dry > 100_000) throw ApiProblems.Validation("dryGrams", "Give the dry glaze per cup in grams, above 0.");
         if (water < 0 || water > 100_000) throw ApiProblems.Validation("waterGrams", "Give the water per cup in grams, 0 or more.");
         var stages = Stages(request.Stages);
+        CheckAmounts(stages, cups);
         var name = string.IsNullOrWhiteSpace(request.Name) ? $"{baseGlaze.Code}: {string.Join(", ", stages.Select(s => s.Material))}" : request.Name.Trim();
         if (name.Length > 180) throw ApiProblems.Validation("name", "Keep the name to 180 characters.");
 
@@ -121,6 +122,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             experiment.WaterGrams = water;
             experiment.CupsJson = JsonSerializer.Serialize(Enumerable.Range(1, cups).Select(n => new ExperimentCup { Number = n, Dry = dry, Water = water }).ToList(), Json);
         }
+        CheckAmounts(StagesOf(experiment), experiment.CupCount);
         experiment.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         return await GetAsync(id, null, cancellationToken);
@@ -390,7 +392,19 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
     private static string Summary(ExperimentStage s, int cups) =>
         !s.Variable ? $"{Percent(s.Constant)}% in every cup"
         : cups == 1 || s.Step == 0 ? $"{Percent(s.Start)}% in {(cups == 1 ? "cup 1" : "every cup")}"
-        : $"{Percent(s.Start)}% in cup 1 up to {Percent(s.Start + s.Step * (cups - 1))}% in cup {cups}";
+        : $"{Percent(s.Start)}% in cup 1 {(s.Step < 0 ? "down" : "up")} to {Percent(s.Start + s.Step * (cups - 1))}% in cup {cups}";
+
+    /// <summary>Every cup's amount in every series is between 0 and 100% (a series going down must not pass 0).</summary>
+    private static void CheckAmounts(IReadOnlyList<ExperimentStage> stages, int cups)
+    {
+        for (var i = 0; i < stages.Count; i++)
+        {
+            var s = stages[i];
+            if (!s.Variable) continue;
+            var last = s.Start + s.Step * (cups - 1);
+            if (last < -1e-9 || last > 100 + 1e-9) throw ApiProblems.Validation($"stages[{i}]", $"Stage {i + 1}: with {cups} cups the amounts run from {Percent(s.Start)}% to {Percent(last)}%; keep them between 0 and 100%.");
+        }
+    }
 
     private static string Percent(double value) => ExperimentMath.Round(value).ToString("0.####", CultureInfo.InvariantCulture);
     private static double Grams(double value, int decimals = 2) => Math.Round(value, decimals, MidpointRounding.AwayFromZero);
@@ -442,10 +456,11 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             var start = s.Start ?? 0;
             var step = s.Step ?? 0;
             var constant = s.Constant ?? 0;
-            if (start < 0 || step < 0 || constant < 0 || start > 100 || step > 100 || constant > 100) throw ApiProblems.Validation(field, $"Stage {i + 1}: amounts are between 0 and 100%.");
+            // A series can go down as well as up (100 to 1, meeting 2026-11-10); every cup's amount is checked once the cups are known.
+            if (start < 0 || constant < 0 || start > 100 || Math.Abs(step) > 100 || constant > 100) throw ApiProblems.Validation(field, $"Stage {i + 1}: amounts are between 0 and 100%.");
             if (mode == ExperimentMath.Variable)
             {
-                if (start + step <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give an amount above 0.");
+                if (start <= 0 && start + step <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give an amount above 0.");
             }
             else if (constant <= 0) throw ApiProblems.Validation(field, $"Stage {i + 1}: give the amount in every cup, above 0.");
             // The step keeps its decimals: 0.2 to 3 split into 10 places is a step of 0.3111…, and cup 10 must read 3.
