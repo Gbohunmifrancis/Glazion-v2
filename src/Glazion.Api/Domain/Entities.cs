@@ -53,6 +53,27 @@ public sealed class AppUser
 }
 
 /// <summary>
+/// Who a deleted account belonged to, kept apart from the live data for the retention period and then removed
+/// (DeletedAccountPurge). Nothing in the apps reads it: no endpoint returns it and a deleted account cannot sign in.
+/// It lets the lab records left under a participant code be traced to a person if that is ever required.
+/// </summary>
+public sealed class DeletedAccountArchive
+{
+    public Guid Id { get; set; }
+    /// <summary>The account's id, which its lab records still point at.</summary>
+    public Guid UserId { get; set; }
+    public string Username { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string? Email { get; set; }
+    public string? ParticipantCode { get; set; }
+    public UserRole Role { get; set; }
+    public DateTimeOffset AccountCreatedAt { get; set; }
+    public DateTimeOffset DeletedAt { get; set; }
+    /// <summary>When this row is removed for good.</summary>
+    public DateTimeOffset PurgeAfter { get; set; }
+}
+
+/// <summary>
 /// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation can be corrected only until a tile of
 /// one of its variations has been made; after that a changed base is a new base (B3) that records which base it was
 /// derived from and what changed, so existing photos keep showing the recipe they were made with. Base numbers are never reused.

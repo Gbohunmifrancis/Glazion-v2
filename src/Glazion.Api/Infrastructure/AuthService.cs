@@ -84,7 +84,8 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
     /// A person deletes their own account (the app stores require it, in the app and from a web page). Their name,
     /// username, email and password go, with their conversations, searches and feedback, and they are signed out
     /// everywhere; the account can never be signed in to again. Lab records they made (recipes, tiles, photos) stay,
-    /// under the participant code only. The password is asked again so a phone left unlocked can't do it. The last
+    /// under the participant code only. Who the account belonged to is kept in the archive, apart from the live data,
+    /// for the retention period (10 years unless configured), then removed: the privacy policy says so. The password is asked again so a phone left unlocked can't do it. The last
     /// active admin can't delete themselves, or nobody could run the lab.
     /// </summary>
     public async Task DeleteAccountAsync(Guid userId, string? password, CancellationToken cancellationToken)
@@ -108,6 +109,19 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         db.SearchRuns.RemoveRange(runs);
 
         var now = DateTimeOffset.UtcNow;
+        db.DeletedAccountArchives.Add(new DeletedAccountArchive
+        {
+            Id = Guid.NewGuid(),
+            UserId = user.Id,
+            Username = user.Username,
+            DisplayName = user.DisplayName,
+            Email = user.Email,
+            ParticipantCode = user.ParticipantCode,
+            Role = user.Role,
+            AccountCreatedAt = user.CreatedAt,
+            DeletedAt = now,
+            PurgeAfter = now.AddYears(Math.Max(0, options.Value.DeletedAccountRetentionYears)),
+        });
         foreach (var code in await db.CaptureCodes.Where(x => x.AssignedUserId == userId && x.RevokedAt == null).ToListAsync(cancellationToken))
         {
             code.IsActive = false;
@@ -122,6 +136,18 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         await db.SaveChangesAsync(cancellationToken);
         await RevokeAllAsync(userId, cancellationToken);
         logger.LogInformation("Account {UserId} was deleted by its owner", userId);
+    }
+
+    /// <summary>Removes archived identities whose retention period has passed. Returns how many went.</summary>
+    public async Task<int> PurgeDeletedAccountsAsync(CancellationToken cancellationToken)
+    {
+        var now = DateTimeOffset.UtcNow;
+        var due = await db.DeletedAccountArchives.Where(x => x.PurgeAfter <= now).ToListAsync(cancellationToken);
+        if (due.Count == 0) return 0;
+        db.DeletedAccountArchives.RemoveRange(due);
+        await db.SaveChangesAsync(cancellationToken);
+        logger.LogInformation("Removed {Count} archived account records past their retention period", due.Count);
+        return due.Count;
     }
 
     public async Task<int> RevokeAllAsync(Guid userId, CancellationToken cancellationToken)
@@ -202,4 +228,27 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
 
     private static ApiProblemException InvalidRefresh() =>
         new(401, "invalid_refresh_token", "Session expired", "Your session has expired. Please sign in again.");
+}
+
+/// <summary>Once a day, removes archived account records whose retention period has passed.</summary>
+public sealed class DeletedAccountPurge(IServiceScopeFactory scopeFactory, ILogger<DeletedAccountPurge> logger) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        // A short wait first, so start-up (and its migrations) are done before the first look.
+        try { await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken); } catch (OperationCanceledException) { return; }
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                using var scope = scopeFactory.CreateScope();
+                await scope.ServiceProvider.GetRequiredService<AuthService>().PurgeDeletedAccountsAsync(stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogError(ex, "Could not remove archived account records; trying again tomorrow");
+            }
+            try { await Task.Delay(TimeSpan.FromDays(1), stoppingToken); } catch (OperationCanceledException) { return; }
+        }
+    }
 }
