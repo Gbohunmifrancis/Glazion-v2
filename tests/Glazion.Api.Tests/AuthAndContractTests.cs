@@ -40,6 +40,44 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
+    public async Task Deleting_your_account_removes_your_details_conversations_and_searches_and_ends_every_session()
+    {
+        var user = await AddUserAsync("potter");
+        user.Email = "potter@example.com";
+        var conversation = new Conversation { Id = Guid.NewGuid(), OwnerUserId = user.Id, Title = "Crazing" };
+        var message = new ChatMessage { Id = Guid.NewGuid(), ConversationId = conversation.Id, Role = "assistant", Content = "Try more silica." };
+        var run = new SearchRun { Id = Guid.NewGuid(), RequesterUserId = user.Id, QueryType = "raw_recipe" };
+        _db.AddRange(conversation, message, run,
+            new ChatFeedback { Id = Guid.NewGuid(), MessageId = message.Id, UserId = user.Id, Feedback = "helpful" },
+            new SearchFeedback { Id = Guid.NewGuid(), SearchRunId = run.Id, ImageId = Guid.NewGuid(), RequesterUserId = user.Id, Feedback = "relevant" });
+        await _db.SaveChangesAsync();
+        var login = await Auth.LoginAsync("potter", "correct-horse", CancellationToken.None);
+
+        // The password is asked again, and a wrong one changes nothing.
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.DeleteAccountAsync(user.Id, "wrong", CancellationToken.None))).Code);
+        Assert.Equal(1, await _db.Conversations.CountAsync());
+
+        await Auth.DeleteAccountAsync(user.Id, "correct-horse", CancellationToken.None);
+
+        var gone = await _db.Users.AsNoTracking().SingleAsync(x => x.Id == user.Id);
+        Assert.StartsWith("deleted-", gone.Username);
+        Assert.Equal(("Deleted user", (string?)null, AccountStatus.Disabled), (gone.DisplayName, gone.Email, gone.Status));
+        Assert.Equal((0, 0, 0, 0, 0), (await _db.Conversations.CountAsync(), await _db.ChatMessages.CountAsync(), await _db.ChatFeedback.CountAsync(), await _db.SearchRuns.CountAsync(), await _db.SearchFeedback.CountAsync()));
+        Assert.All(await _db.Sessions.Where(x => x.UserId == user.Id).ToListAsync(), s => Assert.NotNull(s.RevokedAt));
+        await Assert.ThrowsAsync<ApiProblemException>(() => Auth.LoginAsync("potter", "correct-horse", CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => Auth.RefreshAsync(login.Tokens.RefreshToken, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task The_only_active_admin_cannot_delete_their_own_account()
+    {
+        var admin = await AddUserAsync("boss");
+        admin.Role = UserRole.Admin;
+        await _db.SaveChangesAsync();
+        Assert.Equal("last_admin", (await Assert.ThrowsAsync<ApiProblemException>(() => Auth.DeleteAccountAsync(admin.Id, "correct-horse", CancellationToken.None))).Code);
+    }
+
+    [Fact]
     public async Task An_admin_set_password_replaces_the_old_one_and_signs_the_user_out()
     {
         var user = await AddUserAsync("potter");

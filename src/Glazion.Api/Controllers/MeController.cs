@@ -21,6 +21,18 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         return Ok(Views.CurrentUser(user));
     }
 
+    /// <summary>
+    /// Deletes the caller's own account for good, after their password is given again: their personal details,
+    /// conversations and searches go and every session ends. Open to Pending accounts too.
+    /// </summary>
+    [HttpPost("delete")]
+    [Authorize(Policy = GlazionPolicies.AnyAccount)]
+    public async Task<IActionResult> Delete(DeleteAccountRequest request, [FromServices] AuthService auth, CancellationToken cancellationToken)
+    {
+        await auth.DeleteAccountAsync(User.GetUserId(), request.Password, cancellationToken);
+        return NoContent();
+    }
+
     /// <summary>The newest usable capture code assigned to the caller and its recipes. 404 when there is none.</summary>
     [HttpGet("capture-context")]
     [Authorize]

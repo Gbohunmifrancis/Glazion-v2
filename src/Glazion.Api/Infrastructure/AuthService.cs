@@ -80,6 +80,50 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         return await RevokeAllAsync(userId, cancellationToken);
     }
 
+    /// <summary>
+    /// A person deletes their own account (the app stores require it, in the app and from a web page). Their name,
+    /// username, email and password go, with their conversations, searches and feedback, and they are signed out
+    /// everywhere; the account can never be signed in to again. Lab records they made (recipes, tiles, photos) stay,
+    /// under the participant code only. The password is asked again so a phone left unlocked can't do it. The last
+    /// active admin can't delete themselves, or nobody could run the lab.
+    /// </summary>
+    public async Task DeleteAccountAsync(Guid userId, string? password, CancellationToken cancellationToken)
+    {
+        var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) ?? throw ApiProblems.NotFound("User");
+        if (string.IsNullOrEmpty(password) || !passwords.Verify(password, user.PasswordHash))
+            throw ApiProblems.Validation("password", "That password isn’t right.");
+        if (user.Role == UserRole.Admin
+            && !await db.Users.AnyAsync(x => x.Id != userId && x.Role == UserRole.Admin && x.Status == AccountStatus.Active, cancellationToken))
+            throw ApiProblems.Conflict("last_admin", "You are the only active admin. Make someone else an admin first.");
+
+        var conversations = await db.Conversations.Where(x => x.OwnerUserId == userId).Select(x => x.Id).ToListAsync(cancellationToken);
+        var messages = await db.ChatMessages.Where(x => conversations.Contains(x.ConversationId)).ToListAsync(cancellationToken);
+        var messageIds = messages.Select(x => x.Id).ToList();
+        db.ChatFeedback.RemoveRange(await db.ChatFeedback.Where(x => x.UserId == userId || messageIds.Contains(x.MessageId)).ToListAsync(cancellationToken));
+        db.ChatMessages.RemoveRange(messages);
+        db.Conversations.RemoveRange(await db.Conversations.Where(x => x.OwnerUserId == userId).ToListAsync(cancellationToken));
+        var runs = await db.SearchRuns.Where(x => x.RequesterUserId == userId).ToListAsync(cancellationToken);
+        var runIds = runs.Select(x => x.Id).ToList();
+        db.SearchFeedback.RemoveRange(await db.SearchFeedback.Where(x => x.RequesterUserId == userId || runIds.Contains(x.SearchRunId)).ToListAsync(cancellationToken));
+        db.SearchRuns.RemoveRange(runs);
+
+        var now = DateTimeOffset.UtcNow;
+        foreach (var code in await db.CaptureCodes.Where(x => x.AssignedUserId == userId && x.RevokedAt == null).ToListAsync(cancellationToken))
+        {
+            code.IsActive = false;
+            code.RevokedAt = now;
+        }
+        user.Username = $"deleted-{Guid.NewGuid():N}"[..24];
+        user.DisplayName = "Deleted user";
+        user.Email = null;
+        user.PasswordHash = passwords.Hash(Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"));
+        user.Status = AccountStatus.Disabled;
+        user.UpdatedAt = now;
+        await db.SaveChangesAsync(cancellationToken);
+        await RevokeAllAsync(userId, cancellationToken);
+        logger.LogInformation("Account {UserId} was deleted by its owner", userId);
+    }
+
     public async Task<int> RevokeAllAsync(Guid userId, CancellationToken cancellationToken)
     {
         for (var attempt = 1; ; attempt++)
