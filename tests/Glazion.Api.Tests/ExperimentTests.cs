@@ -215,6 +215,19 @@ public sealed class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task A_series_can_go_down_from_100_to_1_but_not_below_0()
+    {
+        await using var f = await new Fixture().InitAsync();
+        // 100 to 1 split into 10 places: 100, 89 … 1.
+        var e = await f.Experiments.CreateAsync(new CreateExperimentRequest(null, f.Base.Code, f.Emily.Id, 10, 100, 60, 3, null, 10,
+            [new ExperimentStageInput("Cobalt Carbonate", "variable", 100, -11, null, null)]), f.Admin.Id, CancellationToken.None);
+        Assert.Equal([100.0, 89, 1], new[] { 0, 1, 9 }.Select(i => e.Current!.Cups[i].TargetPercent!.Value));
+        Assert.Equal("100% in cup 1 down to 1% in cup 10", e.Stages[0].Summary);
+        Assert.Equal("validation_error", (await Assert.ThrowsAsync<ApiProblemException>(() => f.Experiments.CreateAsync(new CreateExperimentRequest(null, f.Base.Code, f.Emily.Id, 10, 100, 60, 3, null, 10,
+            [new ExperimentStageInput("Cobalt Carbonate", "variable", 5, -1, null, null)]), f.Admin.Id, CancellationToken.None))).Code);
+    }
+
+    [Fact]
     public async Task A_user_created_without_a_code_gets_the_next_free_one()
     {
         await using var f = await new Fixture().InitAsync(); // Emily is P02
