@@ -22,6 +22,8 @@ public sealed record CreateUserRequest(string Username, string Password, string?
 public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
 public sealed record SetStatusRequest(AccountStatus Status);
 public sealed record SetPasswordRequest(string? Password);
+/// <summary>The caller's own password, asked again before their account is deleted.</summary>
+public sealed record DeleteAccountRequest(string? Password);
 public sealed record SetPasswordResponse(int SessionsEnded);
 
 /// <summary>
