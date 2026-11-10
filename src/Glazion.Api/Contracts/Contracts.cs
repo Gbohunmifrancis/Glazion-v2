@@ -179,7 +179,9 @@ public sealed record BaseGlazeResponse(Guid Id, string Code, string ParticipantC
     string? Cone = null, string? Atmosphere = null, DateTimeOffset? DeletedAt = null);
 
 /// <summary>Only the fields sent change. formulation replaces the whole base formulation (refused once a tile of any variation has been checked and approved, or photographed).</summary>
-public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, string? Cone = null, string? Atmosphere = null);
+/// <summary>ParticipantCode gives the base to another participant, only before stage 1 starts (its code changes with it).</summary>
+public sealed record UpdateBaseGlazeRequest(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, string? Cone = null, string? Atmosphere = null,
+    string? ParticipantCode = null);
 
 /// <summary>
 /// variationsRebuilt: variations whose full recipe was rebuilt from the new formulation. recalculated: those whose stored

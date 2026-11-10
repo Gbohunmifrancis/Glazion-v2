@@ -349,6 +349,9 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
         if (baseGlaze.DeletedAt is not null) throw ApiProblems.Conflict("base_deleted", $"{baseGlaze.Code} is deleted. Restore it first.");
         var adminId = User.GetUserId();
+        var from = baseGlaze.Code;
+        if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) await labCodes.MoveBaseAsync(baseGlaze, request.ParticipantCode, cancellationToken);
+        if (baseGlaze.Code != from) logger.LogInformation("Admin {AdminId} gave base {From} to {Participant}: now {Code}", adminId, from, baseGlaze.ParticipantCode, baseGlaze.Code);
         var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote, new FiringInput(request.Cone, request.Atmosphere)), adminId, cancellationToken);
 
         // A stored UMF of the old rows would mislead search and the calculator: recalculate those that had one.
