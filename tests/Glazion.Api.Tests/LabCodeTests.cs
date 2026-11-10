@@ -242,6 +242,40 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task A_base_in_use_leaves_the_register_keeping_the_variations_with_photos_and_comes_back_on_restore()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        var approved = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
+            StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow };
+        var open = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "stoneware", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id };
+        var other = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id };
+        f.Db.TileTasks.AddRange(approved, open, other);
+        await f.Db.SaveChangesAsync();
+
+        Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None))).Code);
+
+        // Meeting 2026-11-10: the base goes from the register; the variation in use stays for its photos, its open tile is taken back.
+        await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None, keepPhotos: true);
+        var kept = await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[0].Id);
+        var gone = await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[1].Id);
+        Assert.NotNull(b.DeletedAt);
+        Assert.Equal((true, (DateTimeOffset?)null), (kept.IsActive, kept.DeletedAt));
+        Assert.Equal((false, b.DeletedAt), (gone.IsActive, gone.DeletedAt));
+        Assert.Equal(b.DeletedAt, (await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == open.Id)).CancelledAt);
+        Assert.Equal(b.DeletedAt, (await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == other.Id)).CancelledAt);
+        Assert.Equal(b.DeletedAt, (await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == approved.Id)).CancelledAt); // nothing stays with a participant
+        Assert.Equal((true, (DateTimeOffset?)null), (kept.IsActive, kept.DeletedAt)); // and the variation, with its photos, stays
+
+        await f.LabCodes.RestoreBaseAsync(b, f.Admin.Id, CancellationToken.None);
+        Assert.Null(b.DeletedAt);
+        Assert.True((await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[1].Id)).IsActive);
+        Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == open.Id)).CancelledAt);
+        Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == other.Id)).CancelledAt);
+        Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == approved.Id)).CancelledAt);
+    }
+
+    [Fact]
     public async Task Once_a_tile_is_approved_the_formulation_stays_but_name_description_and_note_still_change()
     {
         await using var f = new Fixture();

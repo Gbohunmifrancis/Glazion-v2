@@ -363,13 +363,7 @@ public sealed class LabCodeService(GlazionDbContext db)
         if (recipe.DeletedAt is not null) return;
         var locks = await RecipeLocksAsync(db, recipe.Id, cancellationToken);
         if (locks.Count > 0) throw new LabCodeException(409, "recipe_in_use", $"{locks[0]}, so it stays in the records.");
-        foreach (var task in await db.TileTasks.Where(t => t.RecipeId == recipe.Id && t.CancelledAt == null).ToListAsync(cancellationToken))
-        {
-            task.CancelledAt = now;
-            task.UpdatedAt = now;
-            task.ConcurrencyStamp = Guid.NewGuid();
-            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Cancelled, adminId, now, note: $"{recipe.Code ?? recipe.Name} was deleted"));
-        }
+        CancelOpenTiles(await db.TileTasks.Where(t => t.RecipeId == recipe.Id && t.CancelledAt == null).ToListAsync(cancellationToken), recipe, adminId, now);
         recipe.DeletedAt = now;
         recipe.DeletedBy = adminId;
         recipe.IsActive = false;
@@ -383,15 +377,7 @@ public sealed class LabCodeService(GlazionDbContext db)
         var baseGlaze = recipe.BaseGlaze ?? (recipe.BaseGlazeId is { } baseId ? await db.BaseGlazes.SingleAsync(x => x.Id == baseId, cancellationToken) : null);
         if (baseGlaze?.DeletedAt is not null)
             throw new LabCodeException(409, "base_deleted", $"{baseGlaze.Code} is deleted. Restore the base first; its variations come back with it.");
-        var tasks = await db.TileTasks.Where(t => t.RecipeId == recipe.Id).ToListAsync(cancellationToken);
-        foreach (var task in tasks.Where(t => t.CancelledAt == deletedAt))
-        {
-            if (tasks.Any(t => t.CancelledAt == null && t.ClayBody == task.ClayBody)) continue;
-            task.CancelledAt = null;
-            task.UpdatedAt = now;
-            task.ConcurrencyStamp = Guid.NewGuid();
-            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Restored, adminId, now, note: $"{recipe.Code ?? recipe.Name} was restored"));
-        }
+        RestoreTiles(await db.TileTasks.Where(t => t.RecipeId == recipe.Id).ToListAsync(cancellationToken), deletedAt, recipe, adminId, now);
         recipe.DeletedAt = null;
         recipe.DeletedBy = null;
         recipe.IsActive = true;
@@ -401,16 +387,28 @@ public sealed class LabCodeService(GlazionDbContext db)
     /// <summary>
     /// Deletes a base with all its variations (and their open tiles). Refused (409 base_in_use) once a tile of any of
     /// them has been checked and approved, or photographed. Its number stays taken.
+    /// With keepPhotos the base leaves the register all the same (meeting 2026-11-10): the variations in use stay, with
+    /// their photos in the library and search, but their open tiles are cancelled and participants stop seeing them; the
+    /// rest are deleted as usual. Restoring the base brings it all back.
     /// </summary>
-    public async Task DeleteBaseAsync(BaseGlaze baseGlaze, Guid adminId, CancellationToken cancellationToken)
+    public async Task DeleteBaseAsync(BaseGlaze baseGlaze, Guid adminId, CancellationToken cancellationToken, bool keepPhotos = false)
     {
         if (baseGlaze.DeletedAt is not null) return;
-        var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
-        if (locks.Count > 0)
-            throw new LabCodeException(409, "base_in_use", $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), so it stays in the records.");
+        var inUse = new HashSet<Guid>();
+        if (keepPhotos)
+            inUse = (await InUseIdsAsync(db, db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id), cancellationToken)).ToHashSet();
+        else
+        {
+            var locks = await FormulationLocksAsync(db, baseGlaze.Id, cancellationToken);
+            if (locks.Count > 0)
+                throw new LabCodeException(409, "base_in_use", $"{baseGlaze.Code} is already in use ({string.Join("; ", locks.Take(3))}{(locks.Count > 3 ? $"; and {locks.Count - 3} more" : "")}), so it stays in the records.");
+        }
         var now = DateTimeOffset.UtcNow;
         foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
-            await DeleteRecipeAsync(variation, adminId, now, cancellationToken);
+        {
+            if (inUse.Contains(variation.Id)) CancelOpenTiles(await db.TileTasks.Where(t => t.RecipeId == variation.Id && t.CancelledAt == null).ToListAsync(cancellationToken), variation, adminId, now);
+            else await DeleteRecipeAsync(variation, adminId, now, cancellationToken);
+        }
         // Its cup experiments go with it (the participant stops seeing them) and come back with it.
         foreach (var experiment in await db.Experiments.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
         {
@@ -420,6 +418,29 @@ public sealed class LabCodeService(GlazionDbContext db)
         baseGlaze.DeletedAt = now;
         baseGlaze.DeletedBy = adminId;
         await db.SaveChangesAsync(cancellationToken);
+    }
+
+    private void CancelOpenTiles(IEnumerable<TileTask> open, Recipe recipe, Guid adminId, DateTimeOffset now)
+    {
+        foreach (var task in open)
+        {
+            task.CancelledAt = now;
+            task.UpdatedAt = now;
+            task.ConcurrencyStamp = Guid.NewGuid();
+            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Cancelled, adminId, now, note: $"{recipe.Code ?? recipe.Name} was deleted"));
+        }
+    }
+
+    private void RestoreTiles(List<TileTask> tasks, DateTimeOffset cancelledAt, Recipe recipe, Guid adminId, DateTimeOffset now)
+    {
+        foreach (var task in tasks.Where(t => t.CancelledAt == cancelledAt))
+        {
+            if (tasks.Any(t => t.CancelledAt == null && t.ClayBody == task.ClayBody)) continue;
+            task.CancelledAt = null;
+            task.UpdatedAt = now;
+            task.ConcurrencyStamp = Guid.NewGuid();
+            db.TileTaskEvents.Add(TileTaskService.Event(task, TileTaskEventKind.Restored, adminId, now, note: $"{recipe.Code ?? recipe.Name} was restored"));
+        }
     }
 
     /// <summary>Brings a deleted base back with the variations deleted along with it.</summary>
@@ -434,6 +455,9 @@ public sealed class LabCodeService(GlazionDbContext db)
             variation.BaseGlaze = baseGlaze;
             await RestoreRecipeAsync(variation, adminId, now, cancellationToken);
         }
+        // The variations kept for their photos get back the tiles cancelled with the base.
+        foreach (var variation in await db.Recipes.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == null).ToListAsync(cancellationToken))
+            RestoreTiles(await db.TileTasks.Where(t => t.RecipeId == variation.Id).ToListAsync(cancellationToken), deletedAt, variation, adminId, now);
         foreach (var experiment in await db.Experiments.Where(x => x.BaseGlazeId == baseGlaze.Id && x.DeletedAt == deletedAt).ToListAsync(cancellationToken))
         {
             experiment.DeletedAt = null;
@@ -442,7 +466,14 @@ public sealed class LabCodeService(GlazionDbContext db)
         await db.SaveChangesAsync(cancellationToken);
     }
 
-    private static async Task<IReadOnlyList<string>> InUseAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
+    /// <summary>The variations in use: a tile of it checked and approved, or a photo of it.</summary>
+    private static async Task<IReadOnlyList<Guid>> InUseIdsAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
+    {
+        var (approved, photographed) = await ApprovedAndPhotographedAsync(db, variations, cancellationToken);
+        return approved.Concat(photographed).Distinct().ToList();
+    }
+
+    private static async Task<(List<Guid> Approved, List<Guid> Photographed)> ApprovedAndPhotographedAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
     {
         // A tile locks its recipe once an admin has checked it and approved it (meeting 2026-11-02), cancelled since or not.
         var approved = await db.TileTasks.AsNoTracking()
@@ -451,6 +482,12 @@ public sealed class LabCodeService(GlazionDbContext db)
         var photographed = await variations
             .Where(r => db.Uploads.Any(u => u.RecipeId == r.Id && TileTaskService.Sent.Contains(u.Status)) || db.RecipeImages.Any(i => i.RecipeId == r.Id))
             .Select(r => r.Id).ToListAsync(cancellationToken);
+        return (approved, photographed);
+    }
+
+    private static async Task<IReadOnlyList<string>> InUseAsync(GlazionDbContext db, IQueryable<Recipe> variations, CancellationToken cancellationToken)
+    {
+        var (approved, photographed) = await ApprovedAndPhotographedAsync(db, variations, cancellationToken);
         var ids = approved.Concat(photographed).ToHashSet();
         if (ids.Count == 0) return [];
         var named = await variations.Where(r => ids.Contains(r.Id)).OrderBy(r => r.RecipeNumber)

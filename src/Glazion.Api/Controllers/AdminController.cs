@@ -362,15 +362,16 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
 
     /// <summary>
     /// Deletes a base with all its variations and their open tiles (meeting 2026-11-02). Its number stays taken and it
-    /// can be restored. 409 base_in_use once a tile of any variation is checked and approved, or photographed.
+    /// can be restored. 409 base_in_use once a tile of any variation is checked and approved, or photographed, unless
+    /// keepPhotos: then the base leaves the register and the variations in use stay with their photos.
     /// </summary>
     [HttpDelete("base-glazes/{code}")]
-    public async Task<ActionResult<BaseGlazeResponse>> DeleteBase(string code, CancellationToken cancellationToken)
+    public async Task<ActionResult<BaseGlazeResponse>> DeleteBase(string code, CancellationToken cancellationToken, [FromQuery] bool keepPhotos = false)
     {
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
-        await labCodes.DeleteBaseAsync(baseGlaze, User.GetUserId(), cancellationToken);
-        logger.LogInformation("Admin {AdminId} deleted base {Code}", User.GetUserId(), baseGlaze.Code);
+        await labCodes.DeleteBaseAsync(baseGlaze, User.GetUserId(), cancellationToken, keepPhotos);
+        logger.LogInformation("Admin {AdminId} deleted base {Code} (keep photos: {KeepPhotos})", User.GetUserId(), baseGlaze.Code, keepPhotos);
         return Ok(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken));
     }
 

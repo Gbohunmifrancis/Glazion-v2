@@ -30,12 +30,12 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         var code = await db.CaptureCodes.AsNoTracking().Where(x => x.AssignedUserId == userId).Usable(DateTimeOffset.UtcNow)
             .OrderByDescending(x => x.CreatedAt).FirstOrDefaultAsync(cancellationToken);
         if (code is null) throw new ApiProblemException(404, "no_capture_code", "No capture code", "No active capture code is assigned to you yet. Ask an administrator for one.");
-        var recipes = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => x.IsActive && x.Codes.Any(c => c.CaptureCodeId == code.Id))
+        var recipes = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => x.IsActive && (x.BaseGlaze == null || x.BaseGlaze.DeletedAt == null) && x.Codes.Any(c => c.CaptureCodeId == code.Id))
             .OrderBy(x => x.Name).ToListAsync(cancellationToken);
         return Ok(new CaptureContextDto(code.Id, code.MaskedSuffix, code.LabelPrefix, code.ExpiresAt, recipes.Select(Views.Recipe).ToList()));
     }
 
-    /// <summary>Recipes assigned to the caller through any usable capture code, plus the caller's own coded variations.</summary>
+    /// <summary>Recipes assigned to the caller through any usable capture code, plus the caller's own coded variations; none of a deleted base.</summary>
     [HttpGet("recipes")]
     [Authorize]
     public Task<PagedResult<RecipeDto>> Recipes([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
@@ -44,7 +44,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         var now = DateTimeOffset.UtcNow;
         var assigned = db.CodeRecipes.Where(x => x.CaptureCode.AssignedUserId == userId && x.CaptureCode.IsActive && x.CaptureCode.RevokedAt == null && (x.CaptureCode.ExpiresAt == null || x.CaptureCode.ExpiresAt > now)).Select(x => x.RecipeId);
         var ordered = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze)
-            .Where(x => x.IsActive && (assigned.Contains(x.Id) || x.OwnerUserId == userId)).OrderBy(x => x.Name).ThenBy(x => x.Id);
+            .Where(x => x.IsActive && (x.BaseGlaze == null || x.BaseGlaze.DeletedAt == null) && (assigned.Contains(x.Id) || x.OwnerUserId == userId)).OrderBy(x => x.Name).ThenBy(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, rows => Task.FromResult<IReadOnlyList<RecipeDto>>(rows.Select(Views.Recipe).ToList()), cancellationToken);
     }
 
