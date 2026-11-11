@@ -97,16 +97,8 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
             && !await db.Users.AnyAsync(x => x.Id != userId && x.Role == UserRole.Admin && x.Status == AccountStatus.Active, cancellationToken))
             throw ApiProblems.Conflict("last_admin", "You are the only active admin. Make someone else an admin first.");
 
-        var conversations = await db.Conversations.Where(x => x.OwnerUserId == userId).Select(x => x.Id).ToListAsync(cancellationToken);
-        var messages = await db.ChatMessages.Where(x => conversations.Contains(x.ConversationId)).ToListAsync(cancellationToken);
-        var messageIds = messages.Select(x => x.Id).ToList();
-        db.ChatFeedback.RemoveRange(await db.ChatFeedback.Where(x => x.UserId == userId || messageIds.Contains(x.MessageId)).ToListAsync(cancellationToken));
-        db.ChatMessages.RemoveRange(messages);
-        db.Conversations.RemoveRange(await db.Conversations.Where(x => x.OwnerUserId == userId).ToListAsync(cancellationToken));
-        var runs = await db.SearchRuns.Where(x => x.RequesterUserId == userId).ToListAsync(cancellationToken);
-        var runIds = runs.Select(x => x.Id).ToList();
-        db.SearchFeedback.RemoveRange(await db.SearchFeedback.Where(x => x.RequesterUserId == userId || runIds.Contains(x.SearchRunId)).ToListAsync(cancellationToken));
-        db.SearchRuns.RemoveRange(runs);
+        // Nothing the account made is erased: conversations, searches and lab work stay, linked to the account, so an
+        // admin can restore it (or hand it to a court) for the retention period. Only who it was moves to the archive.
         db.PasswordResetTokens.RemoveRange(await db.PasswordResetTokens.Where(x => x.UserId == userId).ToListAsync(cancellationToken));
 
         var now = DateTimeOffset.UtcNow;
@@ -133,22 +125,12 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         user.Email = null;
         user.PasswordHash = passwords.Hash(Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N"));
         user.Status = AccountStatus.Disabled;
+        user.DeletedAt = now;
         user.UpdatedAt = now;
+        db.AccountAuditEvents.Add(new AccountAuditEvent { Id = Guid.NewGuid(), UserId = userId, Kind = "deleted", ActorUserId = userId, Note = "Deleted by its owner", At = now });
         await db.SaveChangesAsync(cancellationToken);
         await RevokeAllAsync(userId, cancellationToken);
         logger.LogInformation("Account {UserId} was deleted by its owner", userId);
-    }
-
-    /// <summary>Removes archived identities whose retention period has passed. Returns how many went.</summary>
-    public async Task<int> PurgeDeletedAccountsAsync(CancellationToken cancellationToken)
-    {
-        var now = DateTimeOffset.UtcNow;
-        var due = await db.DeletedAccountArchives.Where(x => x.PurgeAfter <= now).ToListAsync(cancellationToken);
-        if (due.Count == 0) return 0;
-        db.DeletedAccountArchives.RemoveRange(due);
-        await db.SaveChangesAsync(cancellationToken);
-        logger.LogInformation("Removed {Count} archived account records past their retention period", due.Count);
-        return due.Count;
     }
 
     public async Task<int> RevokeAllAsync(Guid userId, CancellationToken cancellationToken)
@@ -243,7 +225,7 @@ public sealed class DeletedAccountPurge(IServiceScopeFactory scopeFactory, ILogg
             try
             {
                 using var scope = scopeFactory.CreateScope();
-                await scope.ServiceProvider.GetRequiredService<AuthService>().PurgeDeletedAccountsAsync(stoppingToken);
+                await scope.ServiceProvider.GetRequiredService<Glazion.Api.Accounts.AccountArchiveService>().PurgeAsync(DateTimeOffset.UtcNow, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

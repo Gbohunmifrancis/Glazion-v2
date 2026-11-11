@@ -40,7 +40,7 @@ public sealed class AuthServiceTests
     }
 
     [Fact]
-    public async Task Deleting_your_account_removes_your_details_conversations_and_searches_and_ends_every_session()
+    public async Task Deleting_your_account_closes_it_and_ends_every_session_but_keeps_its_records_in_the_archive()
     {
         var user = await AddUserAsync("potter");
         user.Email = "potter@example.com";
@@ -62,21 +62,18 @@ public sealed class AuthServiceTests
         var gone = await _db.Users.AsNoTracking().SingleAsync(x => x.Id == user.Id);
         Assert.StartsWith("deleted-", gone.Username);
         Assert.Equal(("Deleted user", (string?)null, AccountStatus.Disabled), (gone.DisplayName, gone.Email, gone.Status));
-        Assert.Equal((0, 0, 0, 0, 0), (await _db.Conversations.CountAsync(), await _db.ChatMessages.CountAsync(), await _db.ChatFeedback.CountAsync(), await _db.SearchRuns.CountAsync(), await _db.SearchFeedback.CountAsync()));
+        Assert.NotNull(gone.DeletedAt);
+        // Everything it made is kept, so it can be restored (or handed to a court) for the retention period.
+        Assert.Equal((1, 1, 1, 1, 1), (await _db.Conversations.CountAsync(), await _db.ChatMessages.CountAsync(), await _db.ChatFeedback.CountAsync(), await _db.SearchRuns.CountAsync(), await _db.SearchFeedback.CountAsync()));
         Assert.All(await _db.Sessions.Where(x => x.UserId == user.Id).ToListAsync(), s => Assert.NotNull(s.RevokedAt));
         await Assert.ThrowsAsync<ApiProblemException>(() => Auth.LoginAsync("potter", "correct-horse", CancellationToken.None));
         await Assert.ThrowsAsync<ApiProblemException>(() => Auth.RefreshAsync(login.Tokens.RefreshToken, CancellationToken.None));
 
-        // Who it was is kept apart in the archive for ten years, then removed.
+        // Who it was is kept apart in the archive for ten years.
         var kept = await _db.DeletedAccountArchives.AsNoTracking().SingleAsync();
         Assert.Equal((user.Id, "potter", "potter@example.com"), (kept.UserId, kept.Username, kept.Email));
         Assert.Equal(kept.DeletedAt.AddYears(10), kept.PurgeAfter);
-        Assert.Equal(0, await Auth.PurgeDeletedAccountsAsync(CancellationToken.None));
-        var row = await _db.DeletedAccountArchives.SingleAsync();
-        row.PurgeAfter = DateTimeOffset.UtcNow.AddMinutes(-1);
-        await _db.SaveChangesAsync();
-        Assert.Equal(1, await Auth.PurgeDeletedAccountsAsync(CancellationToken.None));
-        Assert.Equal(0, await _db.DeletedAccountArchives.CountAsync());
+        Assert.Equal("deleted", (await _db.AccountAuditEvents.SingleAsync()).Kind);
     }
 
     [Fact]

@@ -118,9 +118,23 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
             [
                 P($"Hi {name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name},"),
                 P("Your Glazion account has been deleted, as you asked, and you've been signed out everywhere."),
-                P("Your conversations and searches have been erased. A record of who the account belonged to is kept in a restricted archive for 10 years, as the privacy policy explains, and then removed."),
+                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you change your mind, contact your Glazion admin: they can restore the account during that time."),
             ],
             ("Read the privacy policy", $"{O.MainAppUrl.TrimEnd('/')}/privacy"), "This is the last email you'll receive about this account.");
+    }
+
+    /// <summary>An admin brought a deleted account back: a link to choose a new password.</summary>
+    public void AccountRestored(AppUser user, string token, int minutes)
+    {
+        var link = $"{O.MainAppUrl.TrimEnd('/')}/reset-password?token={Uri.EscapeDataString(token)}" + (user.Role == UserRole.Admin ? "&app=admin" : "&app=capture");
+        Send(user.Email, "Your Glazion account has been restored", "account_restored", "Choose a new password to sign in again.", "Your account is back",
+            [
+                P($"Hi {FirstName(user)},"),
+                P($"A Glazion admin has restored your account {user.Username}, with everything it had before it was deleted."),
+                P("Choose a new password to sign in again."),
+                Note(minutes >= 120 ? $"The link works once and expires in {minutes / 60} hours." : $"The link works once and expires in {minutes} minutes."),
+            ],
+            ("Choose a password", link), "You're receiving this because your Glazion account was restored.");
     }
 
     // ---- Lab work ----

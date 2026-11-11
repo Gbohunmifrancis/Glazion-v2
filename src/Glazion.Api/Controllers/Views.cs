@@ -12,7 +12,7 @@ public static class Views
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public static UserDto User(AppUser u) => new(u.Id, u.Username, NullIfEmpty(u.DisplayName), u.Role, u.Status, u.CreatedAt, u.UpdatedAt, u.Email, u.ParticipantCode);
+    public static UserDto User(AppUser u) => new(u.Id, u.Username, NullIfEmpty(u.DisplayName), u.Role, u.Status, u.CreatedAt, u.UpdatedAt, u.Email, u.ParticipantCode, u.LegalHold, u.LegalHoldReason);
 
     public static CurrentUserDto CurrentUser(AppUser u) => new(u.Id, u.Username, NullIfEmpty(u.DisplayName), u.Role, u.Status, u.CreatedAt, u.Email, u.ParticipantCode);
 

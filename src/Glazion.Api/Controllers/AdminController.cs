@@ -38,7 +38,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     [HttpGet("users")]
     public Task<PagedResult<UserDto>> Users([FromQuery] string? cursor, [FromQuery] int? pageSize, [FromQuery] AccountStatus? status, [FromQuery] string? search, CancellationToken cancellationToken)
     {
-        var query = db.Users.AsNoTracking();
+        // Deleted accounts are listed apart (deleted-accounts), by who they were.
+        var query = db.Users.AsNoTracking().Where(x => x.DeletedAt == null);
         if (status is not null) query = query.Where(x => x.Status == status);
         if (!string.IsNullOrWhiteSpace(search))
         {
@@ -84,6 +85,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     {
         if (!Enum.IsDefined(request.Status)) throw ApiProblems.Validation("status", "Unknown account status.");
         var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) ?? throw ApiProblems.NotFound("User");
+        if (user.DeletedAt is not null) throw Deleted();
         if (user.Id == User.GetUserId() && request.Status != AccountStatus.Active)
             throw ApiProblems.Conflict("cannot_change_own_status", "You cannot suspend or disable your own account.");
         if (user.Status == request.Status) return NoContent();
@@ -104,6 +106,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     [HttpPost("users/{userId:guid}/password")]
     public async Task<ActionResult<SetPasswordResponse>> SetPassword(Guid userId, SetPasswordRequest request, CancellationToken cancellationToken)
     {
+        if (await db.Users.AnyAsync(x => x.Id == userId && x.DeletedAt != null, cancellationToken)) throw Deleted();
         var ended = await auth.SetPasswordAsync(userId, request.Password, cancellationToken);
         if (this.Notify() is { } notify && await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) is { } changed && userId != User.GetUserId())
             notify.PasswordChanged(changed, byAdmin: true);
@@ -116,6 +119,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     public async Task<ActionResult<UserDto>> UpdateUser(Guid userId, UpdateUserRequest request, CancellationToken cancellationToken)
     {
         var user = await db.Users.SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) ?? throw ApiProblems.NotFound("User");
+        if (user.DeletedAt is not null) throw Deleted();
         if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) await labCodes.AssignParticipantCodeAsync(user, request.ParticipantCode, cancellationToken);
         if (!string.IsNullOrWhiteSpace(request.DisplayName))
         {
@@ -126,6 +130,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         await db.SaveChangesAsync(cancellationToken);
         return Ok(Views.User(user));
     }
+
+    private static ApiProblemException Deleted() => ApiProblems.Conflict("account_deleted", "This account was deleted by its owner. Restore it first (Users, Deleted accounts).");
 
     // ---- Recipes ----
 
