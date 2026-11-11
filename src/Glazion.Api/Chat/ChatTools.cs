@@ -13,7 +13,8 @@ using Microsoft.Extensions.Options;
 namespace Glazion.Api.Chat;
 
 /// <summary>What a tool gave back: JSON for the model, one line for the user, and sources to cite.</summary>
-public sealed record ToolOutcome(string ResultJson, ChatToolCallDto Call, IReadOnlyList<ChatSourceDto> Sources);
+/// <param name="ShowWhenFailed">A failure the user should see (search switched off); others are written for the model and not shown.</param>
+public sealed record ToolOutcome(string ResultJson, ChatToolCallDto Call, IReadOnlyList<ChatSourceDto> Sources, bool ShowWhenFailed = false);
 
 /// <summary>
 /// The chat's tools (@glazion/types ChatToolName). Each runs one of the API's own services as the signed-in user, with
@@ -122,7 +123,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
     private async Task<ToolOutcome> SearchImagesAsync(JsonObject args, SearchRequester requester, CancellationToken cancellationToken)
     {
         if (!features.Value.RecipeImageRetrieval)
-            return Failed("search_recipe_images", "Tile search is switched off at the moment.");
+            return Failed("search_recipe_images", "Tile search is switched off at the moment.") with { ShowWhenFailed = true };
         var recipeId = Guid.TryParse(Text(args, "recipeId"), out var id) ? id : (Guid?)null;
         var recipeCode = Text(args, "recipeCode");
         var materials = (args["materials"] as JsonArray ?? [])
@@ -165,9 +166,11 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         else if (LabCode.NormalizeRecipe(Text(args, "code")) is { } code) recipe = await query.SingleOrDefaultAsync(x => x.Code == code, cancellationToken);
         else if (Text(args, "name") is { } name)
         {
-            var needle = name.ToLowerInvariant();
-            foreach (var candidate in await query.Where(x => x.Name.ToLower().Contains(needle)).OrderBy(x => x.Name).Take(20).ToListAsync(cancellationToken))
-                if (await search.CanUseRecipeAsync(candidate, requester, cancellationToken)) { recipe = candidate; break; }
+            // Imported names carry odd spacing ("Cobalt Carbonate   Ultrox"): compare with runs of spaces made one.
+            var needle = Squash(name);
+            var first = needle.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? needle;
+            foreach (var candidate in await query.Where(x => x.Name.ToLower().Contains(first)).OrderBy(x => x.Name).Take(200).ToListAsync(cancellationToken))
+                if (Squash(candidate.Name).Contains(needle, StringComparison.Ordinal) && await search.CanUseRecipeAsync(candidate, requester, cancellationToken)) { recipe = candidate; break; }
         }
         if (recipe is null || !await search.CanUseRecipeAsync(recipe, requester, cancellationToken))
             return Failed("get_recipe", "No recipe with that id, code or name is visible to you.");
@@ -182,6 +185,27 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             recipe.OutcomeNote, umf = snapshot is null || !requester.IsAdmin ? null : JsonNode.Parse(snapshot.UmfJson)
         }, $"Looked up recipe {label}",
         [new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240))]);
+    }
+
+    private static string Squash(string text) => string.Join(' ', text.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+
+    /// <summary>
+    /// A recipe as the model is told it up front (a question asked from a tile), so the answer never depends on the
+    /// model looking it up: its materials, additions, firing and notes. Null when the requester can't see it.
+    /// </summary>
+    public async Task<(string Text, ChatSourceDto Source)?> RecipeBriefAsync(Guid recipeId, SearchRequester requester, CancellationToken cancellationToken)
+    {
+        var recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken);
+        if (recipe is null || !await search.CanUseRecipeAsync(recipe, requester, cancellationToken)) return null;
+        var materials = MaterialRows(recipe.RecipeJson);
+        var label = recipe.Code is null ? Squash(recipe.Name) : $"{recipe.Code} {recipe.Name}";
+        var parts = new List<string> { $"Its recipe, {label}: " + (materials.Count == 0 ? "materials not recorded" : string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}"))) + "." };
+        if (!string.IsNullOrWhiteSpace(recipe.AdditionsJson) && recipe.AdditionsJson.Trim() is not "[]" and not "") parts.Add($"Additions on top of the base: {recipe.AdditionsJson}.");
+        if (recipe.FiringCone is not null || recipe.FiringAtmosphere is not null) parts.Add($"Recorded firing: cone {recipe.FiringCone ?? "?"}{(recipe.FiringAtmosphere is null ? "" : ", " + recipe.FiringAtmosphere)}.");
+        if (!string.IsNullOrWhiteSpace(recipe.OutcomeNote)) parts.Add($"Outcome note: {recipe.OutcomeNote}.");
+        parts.Add("The recipe's name is the studio's label for the test, not a description of its colour: judge the colour from the materials and colorants.");
+        var source = new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240));
+        return (string.Join(" ", parts), source);
     }
 
     private async Task<ToolOutcome> GetUploadsAsync(JsonObject args, SearchRequester requester, CancellationToken cancellationToken)

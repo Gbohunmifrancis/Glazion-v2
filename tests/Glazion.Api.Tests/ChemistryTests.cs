@@ -218,8 +218,9 @@ public sealed class GlazeChemistryTests
         var silica = suggestions[0];
         Assert.Equal("2.50 - 3.50", silica.Target);
         Assert.Equal(3, silica.Materials.Count);
-        Assert.Equal("Silica", silica.Materials[0].Name);                       // highest SiO2 first
-        Assert.True(silica.Materials[0].InRecipe);
+        // Too much silica: the recipe's own sources of it, the biggest share first, never a material it doesn't have.
+        Assert.Equal("Silica", silica.Materials[0].Name);
+        Assert.All(silica.Materials, m => Assert.True(m.InRecipe));
         Assert.Equal("Zinc Oxide", Assert.Single(suggestions[1].Materials).Name);
 
         var groups = GlazeChemistry.DisplayGroups(r.Chem);

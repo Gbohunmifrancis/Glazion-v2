@@ -86,7 +86,8 @@ public sealed class ChatServiceTests
                 DeclaredContentType = "image/png", DeclaredSizeBytes = 1, TileVariantKey = "white", ConeMin = 6, ConeMax = 6, Atmosphere = "oxidation",
                 LabelsJson = """{"surface":"glossy","colourFamily":"blue"}""", QualityStatus = QualityStatus.Passed, ApprovalStatus = ApprovalStatus.Approved, SourceVersion = 2
             };
-            var recipe = new Recipe { Id = Guid.CreateVersion7(), Name = "Blue celadon", SourceType = RecipeSourceType.Imported, Code = recipeCode };
+            var recipe = new Recipe { Id = Guid.CreateVersion7(), Name = "Blue celadon", SourceType = RecipeSourceType.Imported, Code = recipeCode,
+                RecipeJson = """{"materials":[{"rawName":"Nepheline Syenite","amount":40},{"rawName":"Cobalt Carbonate","amount":1}]}""" };
             var snapshot = new RecipeCalculationResult { Id = Guid.CreateVersion7(), RecipeId = recipe.Id, CalculationProfile = ChemistrySchema.ProvidedUmfProfile, CalculationVersion = "import-1.0.0",
                 MaterialAnalysisVersion = "n/a", ChemistrySchemaVersion = ChemistrySchema.Version, InputHash = Guid.NewGuid().ToString("N"), UmfJson = BlueUmf };
             Db.Recipes.Add(recipe); Db.RecipeCalculationResults.Add(snapshot);
@@ -266,14 +267,17 @@ public sealed class ChatServiceTests
         var asked = await chat.SendAsync(f.AsAdmin, conversation.Id, "Tell me about this tile", new ChatTileRef(searchId, tile.Id), CancellationToken.None);
         await chat.SendAsync(f.AsAdmin, conversation.Id, "What cone was it?", null, CancellationToken.None);
 
-        // The tile goes to the model just before the question: labels, firing, and the recipe with its id for get_recipe
+        // The tile goes to the model just before the question: labels, firing, and the recipe itself, so the answer
+        // never depends on the model looking it up.
         var turns = model.Requests[2].Turns;
         Assert.Equal(("user", "Tell me about this tile"), (turns[^1].Role, turns[^1].Content));
         Assert.Equal("system", turns[^2].Role);
         Assert.Contains("glossy, blue, cone 6, oxidation", turns[^2].Content);
-        Assert.Contains($"P01-B1-007 Blue celadon with recipeId {recipeId}", turns[^2].Content);
+        Assert.Contains("Its recipe, P01-B1-007 Blue celadon: Nepheline Syenite 40, Cobalt Carbonate 1.", turns[^2].Content);
+        Assert.Contains(asked.AssistantMessage.Sources!, x => x.Kind == "recipe" && x.Id == recipeId);
+        Assert.Equal("high", asked.AssistantMessage.Confidence);
         // A follow-up still knows which tile it was
-        Assert.Contains(model.Requests[3].Turns, t => t.Role == "system" && t.Content!.Contains(recipeId));
+        Assert.Contains(model.Requests[3].Turns, t => t.Role == "system" && t.Content!.Contains("Its recipe, P01-B1-007"));
         // The user sees only what they wrote
         Assert.Equal("Tell me about this tile", asked.UserMessage.Content);
         var stored = await chat.GetAsync(f.Potter.Id, conversation.Id, CancellationToken.None);
