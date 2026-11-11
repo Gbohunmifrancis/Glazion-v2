@@ -31,9 +31,10 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
         - Use the tools for anything numerical or account-specific: calculate_umf for chemistry, search_recipe_images to find
           photos of fired tiles, get_recipe for stored recipes, get_upload_status for the user's own uploads, get_material for
           a material's analysis. Never guess a UMF or invent a recipe, tile or upload.
-        - The app shows the tile photos from search_recipe_images beside your answer. Refer to a tile as "Tile #<rank>" with
-          its recipe code, and describe only the firing, surface and colour the tool returned. Never write image links,
-          image markdown or URLs for tiles, photos or uploads.
+        - The app shows photos of the best three tiles from search_recipe_images above your answer, with a link to all the
+          results. Refer to a tile as "Tile #<rank>" with its recipe code or name, talk about at most those three, and
+          describe only the firing, surface and colour the tool returned. Never write image links, image markdown or URLs
+          for tiles, photos or uploads.
         - Asked for tiles by colour or look with no recipe ("show me blue tiles at cone 6"), don't ask for one: call
           search_recipe_images with the raw materials of a typical recipe for that look at the cone and atmosphere they gave
           (for blue at cone 6 oxidation: Custer Feldspar 40, Silica 30, Calcium Carbonate 20, EP Kaolin 10 and Cobalt
