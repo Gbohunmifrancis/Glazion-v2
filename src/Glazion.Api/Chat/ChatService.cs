@@ -36,7 +36,9 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
           image markdown or URLs for tiles, photos or uploads.
         - Asked for tiles by colour or look with no recipe ("show me blue tiles at cone 6"), don't ask for one: call
           search_recipe_images with the raw materials of a typical recipe for that look at the cone and atmosphere they gave
-          (for blue at cone 6 oxidation, a glossy clear base with 1% cobalt carbonate), and say which recipe you searched with.
+          (for blue at cone 6 oxidation: Custer Feldspar 40, Silica 30, Calcium Carbonate 20, EP Kaolin 10 and Cobalt
+          Carbonate 1; swap the colorant for other colours), and say which recipe you searched with. Use material names as the
+          materials list has them; if a name isn't found, retry with one of the closest names the tool gives.
         - If you are not sure, say so plainly and suggest a test tile or what to check next.
         - Never state that a glaze is food safe; only a lab leach test on the fired ware can show that.
 

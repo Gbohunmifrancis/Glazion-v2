@@ -90,6 +90,13 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
                 _ => Failed(name, $"Unknown tool {name}.")
             };
         }
+        catch (ApiProblemException ex) when (ex.Extensions.TryGetValue("resolutions", out var value) && value is IEnumerable<RowResolution> rows)
+        {
+            // Say which names didn't match, with the list's closest names, so the model can try again with them.
+            var unmatched = rows.Where(r => r.Status != "resolved")
+                .Select(r => $"'{r.RawName}'" + (r.Suggestions.Count > 0 ? $" (closest names: {string.Join(", ", r.Suggestions.Take(3))})" : "")).ToList();
+            return Failed(name, $"Not in the materials list: {string.Join("; ", unmatched)}. Use names exactly as the list has them and try again.");
+        }
         catch (ApiProblemException ex) { return Failed(name, string.IsNullOrWhiteSpace(ex.Message) ? ex.Title : ex.Message); }
     }
 
