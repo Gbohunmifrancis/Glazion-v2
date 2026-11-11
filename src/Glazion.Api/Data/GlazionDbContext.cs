@@ -31,6 +31,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
     public DbSet<DeletedAccountArchive> DeletedAccountArchives => Set<DeletedAccountArchive>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
+    public DbSet<EmailLog> EmailLogs => Set<EmailLog>();
     public DbSet<Experiment> Experiments => Set<Experiment>();
     public DbSet<ExperimentStep> ExperimentSteps => Set<ExperimentStep>();
 
@@ -166,6 +167,8 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.Kind).HasConversion<string>().HasMaxLength(24);
             entity.Property(x => x.Note).HasMaxLength(500);
             entity.HasIndex(x => new { x.TileTaskId, x.At });
+            // The email job's queue: events not yet looked at.
+            entity.HasIndex(x => x.NotifiedAt).HasFilter("\"NotifiedAt\" IS NULL");
             entity.HasOne(x => x.TileTask).WithMany(x => x.Events).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.Cascade);
         });
 
@@ -398,6 +401,14 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.CupsJson).HasColumnType("jsonb");
             entity.HasOne(x => x.Experiment).WithMany(x => x.Steps).HasForeignKey(x => x.ExperimentId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => new { x.ExperimentId, x.Ordinal }).IsUnique();
+        });
+
+        modelBuilder.Entity<EmailLog>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.Kind).HasMaxLength(40).IsRequired();
+            entity.Property(x => x.Key).HasMaxLength(200).IsRequired();
+            entity.HasIndex(x => new { x.Kind, x.Key }).IsUnique();
         });
 
         modelBuilder.Entity<PasswordResetToken>(entity =>

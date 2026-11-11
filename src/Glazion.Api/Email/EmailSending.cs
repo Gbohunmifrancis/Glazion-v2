@@ -22,6 +22,14 @@ public sealed class EmailOptions
     public string AdminAppUrl { get; set; } = "https://glazion-admin.vercel.app";
     /// <summary>How long a password reset link works.</summary>
     public int PasswordResetMinutes { get; set; } = 60;
+    /// <summary>Reminders about stuck work and the admins' daily summary. Off: only the emails people's actions cause.</summary>
+    public bool Reminders { get; set; } = true;
+    /// <summary>The hour (UTC) the admins' daily summary goes out. 7 is 8am in Lagos.</summary>
+    public int DigestHourUtc { get; set; } = 7;
+    /// <summary>How long a participant has to stop marking tiles done before the admins hear about the batch.</summary>
+    public int DoneQuietMinutes { get; set; } = 10;
+    /// <summary>Days a checked tile can wait for its photo before the participant is reminded.</summary>
+    public int PhotoReminderDays { get; set; } = 3;
 
     public bool Enabled => !string.IsNullOrWhiteSpace(ApiKey);
 }

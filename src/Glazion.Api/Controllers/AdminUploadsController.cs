@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Domain;
@@ -56,7 +57,9 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
         if (asset is not null)
         {
             var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request?.Reason, cancellationToken);
-            return outcome.Succeeded ? NoContent() : throw outcome.ToProblem();
+            if (!outcome.Succeeded) throw outcome.ToProblem();
+            if (this.Notify() is { } notify) await notify.SafelyAsync(() => notify.PhotoRejectedAsync(uploadId, cancellationToken));
+            return NoContent();
         }
         // No asset yet (never completed): reject the bare upload row.
         var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
