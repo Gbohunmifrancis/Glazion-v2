@@ -18,7 +18,9 @@ public sealed record RegisterRequest(string DisplayName, string Username, string
 public sealed record RegisterResult(Guid UserId, AccountStatus AccountStatus);
 
 public sealed record CurrentUserDto(Guid Id, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus, DateTimeOffset CreatedAt, string? Email, string? ParticipantCode);
-public sealed record UserDto(Guid Id, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Email, string? ParticipantCode);
+/// <param name="LegalHold">Held for a legal reason: nothing about the account is purged while on.</param>
+public sealed record UserDto(Guid Id, string Username, string? DisplayName, UserRole Role, AccountStatus AccountStatus, DateTimeOffset CreatedAt, DateTimeOffset UpdatedAt, string? Email, string? ParticipantCode,
+    bool LegalHold = false, string? LegalHoldReason = null);
 public sealed record CreateUserRequest(string Username, string Password, string? DisplayName, string? ParticipantCode, string? Email);
 public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
 public sealed record SetStatusRequest(AccountStatus Status);

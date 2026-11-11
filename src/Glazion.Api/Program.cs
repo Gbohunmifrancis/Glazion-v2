@@ -87,6 +87,7 @@ builder.Services.AddScoped<Glazion.Api.Experiments.ExperimentService>();
     builder.Services.AddScoped<Glazion.Api.Email.Notifications>();
     builder.Services.AddScoped<Glazion.Api.Email.PasswordResetService>();
     builder.Services.AddScoped<WorkEmails>();
+    builder.Services.AddScoped<Glazion.Api.Accounts.AccountArchiveService>();
     // Like the job worker: in the instance that runs background work, so several API instances don't double up.
     if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<WorkEmailWorker>();
     if (string.Equals(builder.Configuration["VectorIndex:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))

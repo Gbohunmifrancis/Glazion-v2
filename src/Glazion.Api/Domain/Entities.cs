@@ -47,6 +47,16 @@ public sealed class AppUser
     public string? ParticipantCode { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>When the owner deleted the account. It can't sign in; who it was is in DeletedAccountArchives until restored or purged.</summary>
+    public DateTimeOffset? DeletedAt { get; set; }
+    /// <summary>
+    /// Held for a legal reason (an investigation, a court order): nothing about the account is ever purged while this
+    /// is on, deleted or not.
+    /// </summary>
+    public bool LegalHold { get; set; }
+    public string? LegalHoldReason { get; set; }
+    public DateTimeOffset? LegalHoldAt { get; set; }
+    public Guid? LegalHoldBy { get; set; }
     public ICollection<CaptureCode> AssignedCodes { get; set; } = new List<CaptureCode>();
     public ICollection<Upload> Uploads { get; set; } = new List<Upload>();
     public ICollection<BaseGlaze> BaseGlazes { get; set; } = new List<BaseGlaze>();
@@ -321,6 +331,21 @@ public sealed class TileTaskEvent
     public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
     /// <summary>When the emails about this event went out (or it was decided none were needed). Null: not yet looked at.</summary>
     public DateTimeOffset? NotifiedAt { get; set; }
+}
+
+/// <summary>
+/// What admins (and owners) did to an account that matters later: deleted, restored, put on or taken off legal hold,
+/// exported, purged. Kept for as long as the account's records are; it is what to show if asked who saw what, when.
+/// </summary>
+public sealed class AccountAuditEvent
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    /// <summary>deleted, restored, legal_hold_on, legal_hold_off, exported, purged.</summary>
+    public string Kind { get; set; } = string.Empty;
+    public Guid ActorUserId { get; set; }
+    public string? Note { get; set; }
+    public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>A reminder or digest that has been sent, so it is sent once: Kind plus what it was about (Key).</summary>

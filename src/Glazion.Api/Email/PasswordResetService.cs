@@ -32,6 +32,13 @@ public sealed class PasswordResetService(GlazionDbContext db, AuthService auth, 
             logger.LogInformation("Password reset asked for an account that can't receive one");
             return;
         }
+        var token = await IssueAsync(user, options.Value.PasswordResetMinutes, cancellationToken);
+        notifications.PasswordReset(user, token, app);
+    }
+
+    /// <summary>A new one-time link token for the account (replacing any live one), valid for the given minutes (5 to a day).</summary>
+    public async Task<string> IssueAsync(AppUser user, int minutes, CancellationToken cancellationToken)
+    {
         var now = DateTimeOffset.UtcNow;
         // One live link at a time: asking again replaces the last one.
         foreach (var old in await db.PasswordResetTokens.Where(x => x.UserId == user.Id && x.UsedAt == null && x.ExpiresAt > now).ToListAsync(cancellationToken)) old.UsedAt = now;
@@ -39,10 +46,10 @@ public sealed class PasswordResetService(GlazionDbContext db, AuthService auth, 
         db.PasswordResetTokens.Add(new PasswordResetToken
         {
             Id = Guid.NewGuid(), UserId = user.Id, TokenHash = Hash(token), CreatedAt = now,
-            ExpiresAt = now.AddMinutes(Math.Clamp(options.Value.PasswordResetMinutes, 5, 24 * 60)),
+            ExpiresAt = now.AddMinutes(Math.Clamp(minutes, 5, 24 * 60)),
         });
         await db.SaveChangesAsync(cancellationToken);
-        notifications.PasswordReset(user, token, app);
+        return token;
     }
 
     /// <summary>Sets the new password from a link. 400 invalid_token when the link is unknown, used or expired.</summary>
