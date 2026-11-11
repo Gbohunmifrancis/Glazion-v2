@@ -203,9 +203,49 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         if (!string.IsNullOrWhiteSpace(recipe.AdditionsJson) && recipe.AdditionsJson.Trim() is not "[]" and not "") parts.Add($"Additions on top of the base: {recipe.AdditionsJson}.");
         if (recipe.FiringCone is not null || recipe.FiringAtmosphere is not null) parts.Add($"Recorded firing: cone {recipe.FiringCone ?? "?"}{(recipe.FiringAtmosphere is null ? "" : ", " + recipe.FiringAtmosphere)}.");
         if (!string.IsNullOrWhiteSpace(recipe.OutcomeNote)) parts.Add($"Outcome note: {recipe.OutcomeNote}.");
-        parts.Add("The recipe's name is the studio's label for the test, not a description of its colour: judge the colour from the materials and colorants.");
+        if (ColourHint(materials) is { } hint) parts.Add(hint);
+        parts.Add("The recipe's name is the studio's label for its test series, not its colour: never describe the colour from the name.");
         var source = new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240));
         return (string.Join(" ", parts), source);
+    }
+
+    /// <summary>What common colorants and opacifiers do in a glaze, matched on the material's name. First match wins.</summary>
+    private static readonly (string Match, string Effect, bool Opacifier)[] ColourEffects =
+    [
+        ("cobalt", "blue", false),
+        ("copper", "green in oxidation, red in reduction", false),
+        ("chrom", "green", false),
+        ("manganese", "purple to brown", false),
+        ("nickel", "brown to grey", false),
+        ("rutile", "tan and variegated (breaks blue over cobalt)", false),
+        ("ilmenite", "speckled brown", false),
+        ("iron", "amber to brown (pale green celadon in reduction)", false),
+        ("ochre", "amber to brown", false),
+        ("vanadium", "yellow", false),
+        ("praseodymium", "yellow", false),
+        ("ultrox", "white, opaque (an opacifier: makes colours pastel)", true),
+        ("zircopax", "white, opaque (an opacifier: makes colours pastel)", true),
+        ("superpax", "white, opaque (an opacifier: makes colours pastel)", true),
+        ("zircon", "white, opaque (an opacifier: makes colours pastel)", true),
+        ("tin oxide", "white, opaque (an opacifier)", true),
+        ("titanium", "cream and variegated, slightly opaque", true),
+    ];
+
+    /// <summary>"Colour from its colorants: Cobalt Carbonate 0.9 gives blue; Ultrox 9 gives white, opaque …". Null when it has none.</summary>
+    private static string? ColourHint(IReadOnlyList<(string Name, double Amount)> materials)
+    {
+        var found = materials
+            .Select(m => (m.Name, m.Amount, effect: ColourEffects.FirstOrDefault(e => m.Name.Contains(e.Match, StringComparison.OrdinalIgnoreCase))))
+            .Where(x => x.effect.Match is not null && x.Amount > 0)
+            .ToList();
+        var stains = materials.Where(m => m.Name.Contains("stain", StringComparison.OrdinalIgnoreCase) && m.Amount > 0).ToList();
+        if (found.Count == 0 && stains.Count == 0) return null;
+        var lines = found.Select(x => $"{x.Name} {x.Amount.ToString("0.##", CultureInfo.InvariantCulture)} gives {x.effect.Effect}")
+            .Concat(stains.Select(s => $"{s.Name} {s.Amount.ToString("0.##", CultureInfo.InvariantCulture)} is a stain: its colour is in its name"));
+        var colours = found.Where(x => !x.effect.Opacifier).Select(x => x.effect.Effect).ToList();
+        var opaque = found.Any(x => x.effect.Opacifier);
+        var overall = colours.Count == 0 ? "" : $" So expect {(opaque ? "an opaque, paler " : "")}{string.Join(" with ", colours)}.";
+        return $"Colour from its colorants: {string.Join("; ", lines)}.{overall}";
     }
 
     private async Task<ToolOutcome> GetUploadsAsync(JsonObject args, SearchRequester requester, CancellationToken cancellationToken)

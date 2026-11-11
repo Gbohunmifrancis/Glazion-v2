@@ -274,6 +274,7 @@ public sealed class ChatServiceTests
         Assert.Equal("system", turns[^2].Role);
         Assert.Contains("glossy, blue, cone 6, oxidation", turns[^2].Content);
         Assert.Contains("Its recipe, P01-B1-007 Blue celadon: Nepheline Syenite 40, Cobalt Carbonate 1.", turns[^2].Content);
+        Assert.Contains("Colour from its colorants: Cobalt Carbonate 1 gives blue. So expect blue.", turns[^2].Content);
         Assert.Contains(asked.AssistantMessage.Sources!, x => x.Kind == "recipe" && x.Id == recipeId);
         Assert.Equal("high", asked.AssistantMessage.Confidence);
         // A follow-up still knows which tile it was
