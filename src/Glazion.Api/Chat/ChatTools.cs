@@ -149,7 +149,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         // The assistant is told only what the user may see, so it can't explain the match by its chemistry either.
         var items = SearchVisibility.ForViewer(response, requester.IsAdmin).Items.Take(topK).ToList();
         var sources = items.Take(3).Select(i => new ChatSourceDto(i.ImageId.ToString(), "image",
-            $"Tile #{i.Rank}{(i.Source.RecipeCode is null ? "" : $" · {i.Source.RecipeCode}")}",
+            $"Tile #{i.Rank}{((i.Source.RecipeCode ?? i.Source.RecipeName) is { } label ? $" · {Tidy(label)}" : "")}",
             $"{Firing(i.Firing)}{(i.Tile.Surface is null ? "" : $", {i.Tile.Surface}")}{(i.Tile.ColourFamily is null ? "" : $", {i.Tile.ColourFamily}")} · {i.ConfidenceBand} match ({i.Score:0.00})")).ToList();
         var what = type switch { "recipe" => $"recipe {recipeCode ?? "selected"}", "raw_recipe" => "your recipe", _ => "the UMF" };
         return Done("search_recipe_images", new
@@ -157,11 +157,11 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             searchId = response.SearchId,
             results = items.Select(i => new
             {
-                i.Rank, i.ImageId, score = Math.Round(i.Score, 3), confidence = i.ConfidenceBand, recipeCode = i.Source.RecipeCode,
+                i.Rank, i.ImageId, score = Math.Round(i.Score, 3), confidence = i.ConfidenceBand, recipeCode = i.Source.RecipeCode, recipeName = i.Source.RecipeName is null ? null : Tidy(i.Source.RecipeName),
                 firing = Firing(i.Firing), i.Tile.Surface, i.Tile.Opacity, i.Tile.ColourFamily, i.MatchedFields, i.Limitations
             }),
             warnings = response.Warnings,
-            note = "The app shows these tile photos beside your answer. Refer to them as Tile #rank with the recipe code; do not write image links or URLs."
+            note = "The app shows these tile photos beside your answer, with a link to all the results. Say what you searched with, then pick out the best two or three by Tile #rank and their recipe code or name, and what sets them apart (colorants, surface). Don't list every tile, don't repeat a firing they all share, and do not write image links or URLs."
         }, items.Count == 0 ? $"Searched tiles for {what}; nothing matched closely enough" : $"Found {items.Count} tile photo{(items.Count == 1 ? "" : "s")} matching {what}", sources, response.SearchId);
     }
 
@@ -194,7 +194,10 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         [new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240))]);
     }
 
-    private static string Squash(string text) => string.Join(' ', text.ToLowerInvariant().Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    private static string Squash(string text) => Tidy(text).ToLowerInvariant();
+
+    /// <summary>Runs of spaces made one, for showing an imported name.</summary>
+    private static string Tidy(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
 
     /// <summary>
     /// A recipe as the model is told it up front (a question asked from a tile), so the answer never depends on the
@@ -205,7 +208,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == recipeId, cancellationToken);
         if (recipe is null || !await search.CanUseRecipeAsync(recipe, requester, cancellationToken)) return null;
         var materials = MaterialRows(recipe.RecipeJson);
-        var label = recipe.Code is null ? Squash(recipe.Name) : $"{recipe.Code} {recipe.Name}";
+        var label = recipe.Code is null ? Tidy(recipe.Name) : $"{recipe.Code} {recipe.Name}";
         var parts = new List<string> { $"Its recipe, {label}: " + (materials.Count == 0 ? "materials not recorded" : string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}"))) + "." };
         if (!string.IsNullOrWhiteSpace(recipe.AdditionsJson) && recipe.AdditionsJson.Trim() is not "[]" and not "") parts.Add($"Additions on top of the base: {recipe.AdditionsJson}.");
         if (recipe.FiringCone is not null || recipe.FiringAtmosphere is not null) parts.Add($"Recorded firing: cone {recipe.FiringCone ?? "?"}{(recipe.FiringAtmosphere is null ? "" : ", " + recipe.FiringAtmosphere)}.");
