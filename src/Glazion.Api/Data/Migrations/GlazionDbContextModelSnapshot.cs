@@ -506,6 +506,33 @@ namespace Glazion.Api.Data.Migrations
                     b.ToTable("DeletedAccountArchives", "glazion");
                 });
 
+            modelBuilder.Entity("Glazion.Api.Domain.EmailLog", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("character varying(40)");
+
+                    b.Property<DateTimeOffset>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Kind", "Key")
+                        .IsUnique();
+
+                    b.ToTable("EmailLogs", "glazion");
+                });
+
             modelBuilder.Entity("Glazion.Api.Domain.Experiment", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1639,6 +1666,9 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)");
 
+                    b.Property<DateTimeOffset?>("NotifiedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<Guid>("TileTaskId")
                         .HasColumnType("uuid");
 
@@ -1646,6 +1676,9 @@ namespace Glazion.Api.Data.Migrations
                         .HasColumnType("uuid");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("NotifiedAt")
+                        .HasFilter("\"NotifiedAt\" IS NULL");
 
                     b.HasIndex("TileTaskId", "At");
 

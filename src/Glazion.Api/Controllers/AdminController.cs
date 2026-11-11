@@ -217,13 +217,17 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             recipe.Name = request.Name.Trim();
         }
         if (request.Description is not null) recipe.Description = request.Description.Trim();
+        var firingBefore = (recipe.FiringCone, recipe.FiringAtmosphere);
         if (request.Cone is not null || request.Atmosphere is not null) await labCodes.SetRecipeFiringAsync(recipe, new FiringInput(request.Cone, request.Atmosphere), cancellationToken);
         var additionsChanged = request.Additions is not null && await labCodes.SetAdditionsAsync(recipe, request.Additions, cancellationToken);
+        var mixChanged = additionsChanged || firingBefore != (recipe.FiringCone, recipe.FiringAtmosphere);
         if (request.IsActive is { } active) recipe.IsActive = active;
         recipe.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         if (additionsChanged && await db.RecipeCalculationResults.AnyAsync(x => x.RecipeId == recipe.Id, cancellationToken))
             await RecalculateAsync(umf, [recipe], User.GetUserId(), cancellationToken);
+        // Anyone still to make it should look again before mixing.
+        if (mixChanged && this.Notify() is { } notify) await notify.SafelyAsync(() => notify.RecipeChangedAsync([recipe.Id], cancellationToken));
         return Ok(Views.Recipe(recipe));
     }
 
@@ -356,6 +360,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         if (baseGlaze.DeletedAt is not null) throw ApiProblems.Conflict("base_deleted", $"{baseGlaze.Code} is deleted. Restore it first.");
         var adminId = User.GetUserId();
         var from = baseGlaze.Code;
+        var mixBefore = (baseGlaze.FormulationJson, baseGlaze.Cone, baseGlaze.Atmosphere);
         if (!string.IsNullOrWhiteSpace(request.ParticipantCode)) await labCodes.MoveBaseAsync(baseGlaze, request.ParticipantCode, cancellationToken);
         if (baseGlaze.Code != from) logger.LogInformation("Admin {AdminId} gave base {From} to {Participant}: now {Code}", adminId, from, baseGlaze.ParticipantCode, baseGlaze.Code);
         var rebuilt = await labCodes.UpdateBaseAsync(baseGlaze, new BaseGlazeEdit(request.Name, request.Description, request.Formulation, request.ChangeNote, new FiringInput(request.Cone, request.Atmosphere)), adminId, cancellationToken);
@@ -366,6 +371,11 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         var failures = await RecalculateAsync(umf, rebuilt.Where(r => calculated.Contains(r.Id)), adminId, cancellationToken);
         logger.LogInformation("Admin {AdminId} edited base {Code}: {Rebuilt} variations rebuilt, {Recalculated} recalculated, {Failed} could not be", adminId, baseGlaze.Code,
             rebuilt.Count, calculated.Count - failures.Count, failures.Count);
+        // A new base recipe or firing changes every tile of the base: those still to make them should look again.
+        if (rebuilt.Count > 0 || mixBefore != (baseGlaze.FormulationJson, baseGlaze.Cone, baseGlaze.Atmosphere))
+            if (this.Notify() is { } notify)
+                await notify.SafelyAsync(async () => await notify.RecipeChangedAsync(
+                    await db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id && r.DeletedAt == null).Select(r => r.Id).ToListAsync(cancellationToken), cancellationToken));
         return Ok(new UpdateBaseGlazeResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken), rebuilt.Count, calculated.Count - failures.Count, failures));
     }
 

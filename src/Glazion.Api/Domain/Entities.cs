@@ -319,6 +319,17 @@ public sealed class TileTaskEvent
     public Guid? ToUserId { get; set; }
     public string? Note { get; set; }
     public DateTimeOffset At { get; set; } = DateTimeOffset.UtcNow;
+    /// <summary>When the emails about this event went out (or it was decided none were needed). Null: not yet looked at.</summary>
+    public DateTimeOffset? NotifiedAt { get; set; }
+}
+
+/// <summary>A reminder or digest that has been sent, so it is sent once: Kind plus what it was about (Key).</summary>
+public sealed class EmailLog
+{
+    public Guid Id { get; set; }
+    public string Kind { get; set; } = string.Empty;
+    public string Key { get; set; } = string.Empty;
+    public DateTimeOffset SentAt { get; set; } = DateTimeOffset.UtcNow;
 }
 
 /// <summary>

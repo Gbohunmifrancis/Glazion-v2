@@ -13,7 +13,7 @@ namespace Glazion.Api.Email;
 /// The emails Glazion sends, each in the brand's layout. Only to accounts with an email address; nothing is sent
 /// to anyone without one. Queued, so a failing email service never fails the action that caused the email.
 /// </summary>
-public sealed class Notifications(GlazionDbContext db, EmailOutbox outbox, IOptions<EmailOptions> options, ILogger<Notifications> logger)
+public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbox, IOptions<EmailOptions> options, ILogger<Notifications> logger)
 {
     private EmailOptions O => options.Value;
     private string Logo => $"{O.MainAppUrl.TrimEnd('/')}/mark.png";
