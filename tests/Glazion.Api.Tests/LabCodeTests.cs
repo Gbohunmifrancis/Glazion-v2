@@ -242,6 +242,45 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task Whoever_mixes_a_cup_experiment_can_read_its_base_even_when_the_base_is_someone_elses()
+    {
+        await using var f = new Fixture();
+        var (b, _) = await f.InitAsync(); // A01-B1 is Ada's, with two variations
+        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
+        var cy = new AppUser { Id = Guid.NewGuid(), Username = "cy", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A03" };
+        f.Db.Users.AddRange(bea, cy);
+        var experiment = new Experiment { Id = Guid.NewGuid(), BaseGlazeId = b.Id, ParticipantUserId = bea.Id, Name = "Cups", CreatedBy = f.Admin.Id };
+        f.Db.Experiments.Add(experiment);
+        await f.Db.SaveChangesAsync();
+        Glazion.Api.Controllers.MeController As(AppUser user) => new(f.Db, f.LabCodes)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity([new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, user.Id.ToString())], "test"))
+                }
+            }
+        };
+        static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+
+        // The owner sees the base with its variations; the one mixing its cups sees the base recipe only.
+        var owners = Unwrap(await As(f.Ada).MyBase("A01-B1", CancellationToken.None));
+        Assert.Equal(2, owners.Recipes!.Count);
+        var mixers = Unwrap(await As(bea).MyBase("a01-b1", CancellationToken.None));
+        Assert.Equal(("A01-B1", 4), (mixers.Code, mixers.Formulation.Count));
+        Assert.Null(mixers.Recipes);
+        Assert.Equal("A01-B1", Assert.Single((await As(bea).MyBases(null, null, CancellationToken.None)).Items).Code);
+
+        // Anyone else is still refused, and so is the mixer once the experiment is deleted.
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(cy).MyBase("A01-B1", CancellationToken.None))).Code);
+        Assert.Empty((await As(cy).MyBases(null, null, CancellationToken.None)).Items);
+        experiment.DeletedAt = DateTimeOffset.UtcNow;
+        await f.Db.SaveChangesAsync();
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(bea).MyBase("A01-B1", CancellationToken.None))).Code);
+    }
+
+    [Fact]
     public async Task A_base_goes_to_another_participant_until_stage_1_starts()
     {
         await using var f = new Fixture();
