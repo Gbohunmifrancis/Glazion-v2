@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using Glazion.Api.Chat;
 using Amazon.S3;
 using System.Threading.RateLimiting;
@@ -76,6 +77,15 @@ builder.Services.AddScoped<Glazion.Api.Experiments.ExperimentService>();
         builder.Services.AddSingleton<ITextEmbeddingProvider, HashingTextEmbeddingProvider>();
     if (builder.Configuration.GetValue("Worker:Enabled", true)) builder.Services.AddHostedService<JobWorker>();
     builder.Services.AddHostedService<DeletedAccountPurge>();
+    builder.Services.Configure<Glazion.Api.Email.EmailOptions>(builder.Configuration.GetSection("Email"));
+    builder.Services.AddSingleton<Glazion.Api.Email.EmailOutbox>();
+    if (!string.IsNullOrWhiteSpace(builder.Configuration["Email:ApiKey"]))
+        builder.Services.AddHttpClient<Glazion.Api.Email.IEmailSender, Glazion.Api.Email.ResendEmailSender>(client => client.Timeout = TimeSpan.FromSeconds(20));
+    else
+        builder.Services.AddSingleton<Glazion.Api.Email.IEmailSender, Glazion.Api.Email.LogEmailSender>();
+    builder.Services.AddHostedService<Glazion.Api.Email.EmailWorker>();
+    builder.Services.AddScoped<Glazion.Api.Email.Notifications>();
+    builder.Services.AddScoped<Glazion.Api.Email.PasswordResetService>();
     if (string.Equals(builder.Configuration["VectorIndex:Provider"], "Pinecone", StringComparison.OrdinalIgnoreCase))
         builder.Services.AddHttpClient<IVectorIndex, PineconeVectorIndex>(client => client.Timeout = TimeSpan.FromSeconds(30));
     else

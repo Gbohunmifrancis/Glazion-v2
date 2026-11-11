@@ -52,6 +52,17 @@ public sealed class AppUser
     public ICollection<BaseGlaze> BaseGlazes { get; set; } = new List<BaseGlaze>();
 }
 
+/// <summary>A one-time link to set a new password. Only the hash of the token is kept; the token is in the email.</summary>
+public sealed class PasswordResetToken
+{
+    public Guid Id { get; set; }
+    public Guid UserId { get; set; }
+    public string TokenHash { get; set; } = string.Empty;
+    public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
+    public DateTimeOffset ExpiresAt { get; set; }
+    public DateTimeOffset? UsedAt { get; set; }
+}
+
 /// <summary>
 /// Who a deleted account belonged to, kept apart from the live data for the retention period and then removed
 /// (DeletedAccountPurge). Nothing in the apps reads it: no endpoint returns it and a deleted account cannot sign in.

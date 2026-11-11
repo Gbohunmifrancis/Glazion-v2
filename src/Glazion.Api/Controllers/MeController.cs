@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using Glazion.Api.Contracts;
 using Glazion.Api.Data;
 using Glazion.Api.Infrastructure;
@@ -29,7 +30,9 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     [Authorize(Policy = GlazionPolicies.AnyAccount)]
     public async Task<IActionResult> Delete(DeleteAccountRequest request, [FromServices] AuthService auth, CancellationToken cancellationToken)
     {
+        var before = await db.Users.AsNoTracking().Where(x => x.Id == User.GetUserId()).Select(x => new { x.Email, x.DisplayName }).SingleAsync(cancellationToken);
         await auth.DeleteAccountAsync(User.GetUserId(), request.Password, cancellationToken);
+        this.Notify()?.AccountDeleted(before.Email, before.DisplayName);
         return NoContent();
     }
 
