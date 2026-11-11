@@ -62,12 +62,18 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
 
     // ---- The caller's base-glaze register (docs/lab-code-naming.md) ----
 
+    /// <summary>
+    /// The bases the caller works with: their own, and the base of any cup experiment given to them (whoever mixes
+    /// the cups needs the base recipe, even when the base is in someone else's register).
+    /// </summary>
     [HttpGet("base-glazes")]
     [Authorize]
     public Task<PagedResult<BaseGlazeResponse>> MyBases([FromQuery] string? cursor, [FromQuery] int? pageSize, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var ordered = db.BaseGlazes.AsNoTracking().Where(x => x.OwnerUserId == userId && x.DeletedAt == null).OrderBy(x => x.BaseNumber).Select(x => x.Id);
+        var ordered = db.BaseGlazes.AsNoTracking()
+            .Where(x => x.DeletedAt == null && (x.OwnerUserId == userId || db.Experiments.Any(e => e.BaseGlazeId == x.Id && e.ParticipantUserId == userId && e.DeletedAt == null)))
+            .OrderBy(x => x.Code).Select(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, ids => Views.BasesAsync(db, ids, cancellationToken), cancellationToken);
     }
 
@@ -87,9 +93,12 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     public async Task<ActionResult<BaseGlazeResponse>> MyBase(string code, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var id = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId && x.DeletedAt == null).Select(x => (Guid?)x.Id).SingleOrDefaultAsync(cancellationToken);
-        if (id is null) throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
-        return Ok(await Views.BaseAsync(db, id.Value, includeRecipes: true, cancellationToken));
+        var found = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.DeletedAt == null)
+            .Select(x => new { x.Id, Mine = x.OwnerUserId == userId, Mixing = db.Experiments.Any(e => e.BaseGlazeId == x.Id && e.ParticipantUserId == userId && e.DeletedAt == null) })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (found is null || !(found.Mine || found.Mixing)) throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
+        // Someone mixing another participant's base gets the base recipe, not the owner's other variations.
+        return Ok(await Views.BaseAsync(db, found.Id, includeRecipes: found.Mine, cancellationToken));
     }
 
     [HttpPost("base-glazes/{code}/recipes")]
