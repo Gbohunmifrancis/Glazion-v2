@@ -199,7 +199,9 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
     private static string Squash(string text) => Tidy(text).ToLowerInvariant();
 
     /// <summary>Runs of spaces made one, for showing an imported name.</summary>
-    private static string Tidy(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    private static string Tidy(string text) => string.Join(' ', text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
+        // The corpus writes cones as "∆6" (the increment sign), which the model mangles; the Greek capital delta reads the same.
+        .Replace('\u2206', '\u0394');
 
     /// <summary>
     /// A recipe as the model is told it up front (a question asked from a tile), so the answer never depends on the
