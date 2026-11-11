@@ -142,5 +142,6 @@ GET  /api/v2/admin/images[/{imageId}]                   image identity, recipe l
 - Set `Database__ApplyMigrationsOnStartup=false` if staging uses a separate migration job.
 - Put the API behind HTTPS and an ingress/body-size limit consistent with `Uploads__MaxBytes`.
 - The validation worker runs inside the API host (`Worker:Enabled`). For a separate worker deployment, run a second instance with the HTTP surface behind the ingress and `Worker:Enabled=false` on the API instances; claims use `FOR UPDATE SKIP LOCKED`, so several workers are safe.
+- Email goes through Resend: set `Email__ApiKey` (the From address, `Email__From`, must be on a domain verified in Resend). Without a key emails are only logged. Emails are queued and sent in the background, so a failing email service never fails a request.
 - Derivative generation (`display.webp`/`thumbnail.webp`), pixel-level quality scoring, and vector indexing are the next slices; the job types and columns for them already exist.
 - Replace the temporary opaque session store with a dedicated auth provider when self-service identity is introduced.

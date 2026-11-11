@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using System.Text.Json;
 using Glazion.Api.Chemistry;
 using Glazion.Api.Contracts;
@@ -73,6 +74,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         await labCodes.AssignParticipantCodeAsync(user, string.IsNullOrWhiteSpace(request.ParticipantCode) ? await labCodes.NextParticipantCodeAsync(cancellationToken) : request.ParticipantCode, cancellationToken);
         db.Users.Add(user);
         await db.SaveChangesAsync(cancellationToken);
+        this.Notify()?.AccountCreatedByAdmin(user);
         return Created($"/api/v2/admin/users/{user.Id}", Views.User(user));
     }
 
@@ -85,10 +87,12 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         if (user.Id == User.GetUserId() && request.Status != AccountStatus.Active)
             throw ApiProblems.Conflict("cannot_change_own_status", "You cannot suspend or disable your own account.");
         if (user.Status == request.Status) return NoContent();
+        var approved = user.Status == AccountStatus.Pending && request.Status == AccountStatus.Active;
         user.Status = request.Status;
         user.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
         if (request.Status is AccountStatus.Suspended or AccountStatus.Disabled) await auth.RevokeAllAsync(user.Id, cancellationToken);
+        if (approved) this.Notify()?.AccountApproved(user);
         logger.LogInformation("User {UserId} status set to {Status} by {AdminId}", user.Id, request.Status, User.GetUserId());
         return NoContent();
     }
@@ -101,6 +105,8 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     public async Task<ActionResult<SetPasswordResponse>> SetPassword(Guid userId, SetPasswordRequest request, CancellationToken cancellationToken)
     {
         var ended = await auth.SetPasswordAsync(userId, request.Password, cancellationToken);
+        if (this.Notify() is { } notify && await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == userId, cancellationToken) is { } changed && userId != User.GetUserId())
+            notify.PasswordChanged(changed, byAdmin: true);
         logger.LogInformation("Password for user {UserId} set by {AdminId}; {Sessions} sessions ended", userId, User.GetUserId(), ended);
         return Ok(new SetPasswordResponse(ended));
     }
@@ -459,6 +465,12 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
             experiment = await experiments.CreateAsync(new CreateExperimentRequest(string.IsNullOrWhiteSpace(x.Name) ? (string.IsNullOrWhiteSpace(baseGlaze.Name) ? null : baseGlaze.Name) : x.Name,
                 baseGlaze.Code, x.ParticipantUserId, x.Cups, x.DryGrams, x.WaterGrams, x.TilesPerStep, x.ClayBodies, x.MinReserveGrams, x.Stages), User.GetUserId(), cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+        if (this.Notify() is { } notify)
+            await notify.SafelyAsync(async () =>
+            {
+                if (assigned is { Created.Count: > 0 }) await notify.TasksAssignedAsync(assigned.Created, cancellationToken);
+                if (experiment is not null) await notify.ExperimentAssignedAsync(experiment, cancellationToken);
+            });
 
         return StatusCode(201, new RegisterBaseWithVariationsResponse(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: false, cancellationToken),
             recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList(), assigned, experiment));

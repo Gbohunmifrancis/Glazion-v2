@@ -30,6 +30,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
     public DbSet<DeletedAccountArchive> DeletedAccountArchives => Set<DeletedAccountArchive>();
+    public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
     public DbSet<Experiment> Experiments => Set<Experiment>();
     public DbSet<ExperimentStep> ExperimentSteps => Set<ExperimentStep>();
 
@@ -397,6 +398,14 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.CupsJson).HasColumnType("jsonb");
             entity.HasOne(x => x.Experiment).WithMany(x => x.Steps).HasForeignKey(x => x.ExperimentId).OnDelete(DeleteBehavior.Cascade);
             entity.HasIndex(x => new { x.ExperimentId, x.Ordinal }).IsUnique();
+        });
+
+        modelBuilder.Entity<PasswordResetToken>(entity =>
+        {
+            entity.HasKey(x => x.Id);
+            entity.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
+            entity.HasIndex(x => x.TokenHash).IsUnique();
+            entity.HasIndex(x => x.UserId);
         });
 
         modelBuilder.Entity<DeletedAccountArchive>(entity =>

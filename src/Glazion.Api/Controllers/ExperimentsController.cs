@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using Glazion.Api.Data;
 using Glazion.Api.Experiments;
 using Glazion.Api.Infrastructure;
@@ -25,12 +26,20 @@ public sealed class AdminExperimentsController(ExperimentService experiments) : 
     public async Task<ActionResult<ExperimentDto>> Create(CreateExperimentRequest request, CancellationToken cancellationToken)
     {
         var created = await experiments.CreateAsync(request, User.GetUserId(), cancellationToken);
+        if (this.Notify() is { } notify) await notify.SafelyAsync(() => notify.ExperimentAssignedAsync(created, cancellationToken));
         return Created($"/api/v2/admin/experiments/{created.Id}", created);
     }
 
     /// <summary>Name, the stages not started yet (a started one can only gain levels), the tiles per step and their clay bodies, the reserve; before the first step also the cups, the glaze in them and who mixes them.</summary>
     [HttpPatch("{id:guid}")]
-    public Task<ExperimentDto> Update(Guid id, UpdateExperimentRequest request, CancellationToken cancellationToken) => experiments.UpdateAsync(id, request, cancellationToken);
+    public async Task<ExperimentDto> Update(Guid id, UpdateExperimentRequest request, CancellationToken cancellationToken)
+    {
+        var before = request.ParticipantUserId is null ? null : (Guid?)(await experiments.GetAsync(id, null, cancellationToken)).ParticipantUserId;
+        var updated = await experiments.UpdateAsync(id, request, cancellationToken);
+        // Given to someone else: they hear about it.
+        if (before is { } was && was != updated.ParticipantUserId && this.Notify() is { } notify) await notify.SafelyAsync(() => notify.ExperimentAssignedAsync(updated, cancellationToken));
+        return updated;
+    }
 
     /// <summary>Takes it away from the participant; its recipes and tiles stay. Restorable.</summary>
     [HttpDelete("{id:guid}")]

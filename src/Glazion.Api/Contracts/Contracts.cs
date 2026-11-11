@@ -1,3 +1,4 @@
+using Glazion.Api.Email;
 using Glazion.Api.Domain;
 using Glazion.Api.Infrastructure;
 
@@ -22,6 +23,9 @@ public sealed record CreateUserRequest(string Username, string Password, string?
 public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
 public sealed record SetStatusRequest(AccountStatus Status);
 public sealed record SetPasswordRequest(string? Password);
+/// <summary>App: where the person asked from (main, capture, admin or mobile), so the reset page can send them back there.</summary>
+public sealed record ForgotPasswordRequest(string? UsernameOrEmail, string? App = null);
+public sealed record ResetPasswordRequest(string? Token, string? Password);
 /// <summary>The caller's own password, asked again before their account is deleted.</summary>
 public sealed record DeleteAccountRequest(string? Password);
 public sealed record SetPasswordResponse(int SessionsEnded);

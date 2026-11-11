@@ -107,6 +107,7 @@ public sealed class AuthService(GlazionDbContext db, IPasswordService passwords,
         var runIds = runs.Select(x => x.Id).ToList();
         db.SearchFeedback.RemoveRange(await db.SearchFeedback.Where(x => x.RequesterUserId == userId || runIds.Contains(x.SearchRunId)).ToListAsync(cancellationToken));
         db.SearchRuns.RemoveRange(runs);
+        db.PasswordResetTokens.RemoveRange(await db.PasswordResetTokens.Where(x => x.UserId == userId).ToListAsync(cancellationToken));
 
         var now = DateTimeOffset.UtcNow;
         db.DeletedAccountArchives.Add(new DeletedAccountArchive
