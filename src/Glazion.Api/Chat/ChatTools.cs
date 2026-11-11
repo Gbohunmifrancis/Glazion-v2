@@ -155,13 +155,15 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         return Done("search_recipe_images", new
         {
             searchId = response.SearchId,
-            results = items.Select(i => new
+            found = items.Count,
+            // Only the best three: they're what the app shows above the answer, and all the model should talk about.
+            results = items.Take(3).Select(i => new
             {
                 i.Rank, i.ImageId, score = Math.Round(i.Score, 3), confidence = i.ConfidenceBand, recipeCode = i.Source.RecipeCode, recipeName = i.Source.RecipeName is null ? null : Tidy(i.Source.RecipeName),
                 firing = Firing(i.Firing), i.Tile.Surface, i.Tile.Opacity, i.Tile.ColourFamily, i.MatchedFields, i.Limitations
             }),
             warnings = response.Warnings,
-            note = "The app shows these tile photos beside your answer, with a link to all the results. Say what you searched with, then pick out the best two or three by Tile #rank and their recipe code or name, and what sets them apart (colorants, surface). Don't list every tile, don't repeat a firing they all share, and do not write image links or URLs."
+            note = "The app shows the photos of these three tiles above your answer, with a link to all the results. Say what you searched with, then the best tiles by Tile #rank and their recipe code or name, and what sets them apart. Don't repeat a firing they all share, and do not write image links or URLs."
         }, items.Count == 0 ? $"Searched tiles for {what}; nothing matched closely enough" : $"Found {items.Count} tile photo{(items.Count == 1 ? "" : "s")} matching {what}", sources, response.SearchId);
     }
 
