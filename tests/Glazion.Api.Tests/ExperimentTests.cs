@@ -146,6 +146,33 @@ public sealed class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task The_same_colorant_can_go_in_again_at_a_later_stage_and_each_recipe_lists_it_once()
+    {
+        // Meeting 2026-11-13: a colorant can be added again in another stage; its amount is the % the cup ends up with.
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.Experiments.CreateAsync(new CreateExperimentRequest(null, f.Base.Code, f.Emily.Id, 2, 100, 60, 3, null, 10,
+            [new ExperimentStageInput("Cobalt Carbonate", "constant", null, null, null, 1), new ExperimentStageInput("Titanium Dioxide", "constant", null, null, null, 2),
+             new ExperimentStageInput("cobalt carbonate", "variable", 2, 1, null, null)]), f.Admin.Id, CancellationToken.None);
+        Assert.Equal(["Cobalt Carbonate", "Titanium Dioxide", "cobalt carbonate"], e.Stages.Select(s => s.Material));
+
+        for (var stage = 0; stage < 2; stage++)
+        {
+            await f.Experiments.StartStepAsync(e.Id, f.Emily.Id, false, CancellationToken.None);
+            e = await f.Experiments.DippedAsync(e.Id, new DippedRequest(null, null), f.Emily.Id, false, CancellationToken.None);
+        }
+
+        // Stage 3 takes cup 1 to 2% cobalt and cup 2 to 3%, adding what the 1% already in falls short by.
+        e = await f.Experiments.StartStepAsync(e.Id, f.Emily.Id, false, CancellationToken.None);
+        Assert.Equal([2.0, 3.0], e.Current!.Cups.Select(c => c.TargetPercent!.Value));
+        Assert.Equal([2.0, 3.0], e.Cups.Select(c => c.Materials.Single(m => m.Material == "Cobalt Carbonate").Percent));
+        Assert.Equal(e.Current.Cups[0].AddGrams!.Value * 2, e.Current.Cups[1].AddGrams!.Value, 2);
+        Assert.Equal("B1 + 2% Cobalt Carbonate + 2% Titanium Dioxide", e.Current.Cups[0].RecipeName);
+        Assert.Equal(["Cobalt Carbonate", "Titanium Dioxide"], e.Cups[0].Materials.Select(m => m.Material));
+        var recipe = await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Code == e.Current.Cups[1].RecipeCode);
+        Assert.Equal(1, System.Text.RegularExpressions.Regex.Matches(recipe.AdditionsJson!, "(?i)cobalt carbonate").Count);
+    }
+
+    [Fact]
     public async Task The_admin_can_change_stages_not_started_and_one_clay_body_makes_one_task()
     {
         await using var f = await new Fixture().InitAsync();
