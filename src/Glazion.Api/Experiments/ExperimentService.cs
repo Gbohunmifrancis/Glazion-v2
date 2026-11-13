@@ -59,7 +59,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         if (water < 0 || water > 100_000) throw ApiProblems.Validation("waterGrams", "Give the water per cup in grams, 0 or more.");
         var stages = Stages(request.Stages);
         CheckAmounts(stages, cups);
-        var name = string.IsNullOrWhiteSpace(request.Name) ? $"{baseGlaze.Code}: {string.Join(", ", stages.Select(s => s.Material))}" : request.Name.Trim();
+        var name = string.IsNullOrWhiteSpace(request.Name) ? $"{baseGlaze.Code}: {string.Join(", ", Materials(stages))}" : request.Name.Trim();
         if (name.Length > 180) throw ApiProblems.Validation("name", "Keep the name to 180 characters.");
 
         var now = DateTimeOffset.UtcNow;
@@ -180,7 +180,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             var add = ExperimentMath.GramsToAdd(cup, next.Material, target);
             ExperimentMath.Add(cup, next.Material, add);
             var composition = cup.Percentages();
-            var rows = stages.Select(s => s.Material).Where(m => composition.TryGetValue(m, out var p) && p > 0)
+            var rows = Materials(stages).Where(m => composition.TryGetValue(m, out var p) && p > 0)
                 .Select(m => new MaterialRow(m, (decimal)ExperimentMath.Round(composition[m]), "%")).ToList();
             var name = $"B{baseGlaze.BaseNumber} + {(rows.Count == 0 ? "nothing added" : string.Join(" + ", rows.Select(r => $"{Percent((double)r.Amount)}% {r.RawName}")))}";
             inputs.Add(new VariationInput(name, $"{experiment.Name}: cup {cup.Number}, stage {next.StageIndex + 1}.", rows));
@@ -341,7 +341,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         var stageDtos = stages.Select((s, i) => new ExperimentStageDto(i, i + 1, s.Material, s.Mode, s.Start, s.Step, 1,
             s.Constant, Summary(s, e.CupCount), 1, done.Count(d => d.StageIndex == i), mixes.All(m => m.StageIndex != i))).ToList();
         var cupDtos = cups.Select(c => new ExperimentCupDto(c.Number, Grams(c.Dry), Grams(c.Water), Grams(c.Wet),
-            stages.Select(s => s.Material).Where(c.Additives.ContainsKey).Select(m => new CupMaterialDto(m, Grams(c.Additives[m]), ExperimentMath.Round(c.Percentages()[m]))).ToList(), c.NeedsGlaze)).ToList();
+            Materials(stages).Where(c.Additives.ContainsKey).Select(m => new CupMaterialDto(m, Grams(c.Additives[m]), ExperimentMath.Round(c.Percentages()[m]))).ToList(), c.NeedsGlaze)).ToList();
 
         ExperimentStepDto? current = null;
         if (mixes.FirstOrDefault(s => s.DippedAt is null) is { } open) current = StepDto(open, stages, actors);
@@ -412,6 +412,12 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
     private static bool SameExceptLevels(ExperimentStage a, ExperimentStage b) =>
         string.Equals(a.Material, b.Material, StringComparison.OrdinalIgnoreCase) && a.Mode == b.Mode && a.Start == b.Start && a.Step == b.Step && a.Constant == b.Constant;
 
+    /// <summary>
+    /// Each material once, in the order the stages first add it. A colorant can go in again at a later stage (meeting
+    /// 2026-11-13): the cup holds one amount of it, so a recipe lists it once.
+    /// </summary>
+    private static IEnumerable<string> Materials(IReadOnlyList<ExperimentStage> stages) => stages.Select(s => s.Material).Distinct(StringComparer.OrdinalIgnoreCase);
+
     private static List<ExperimentStage> StagesOf(Experiment e) => JsonSerializer.Deserialize<List<ExperimentStage>>(e.StagesJson, Json) ?? [];
 
     private static List<ExperimentCup> CupsOf(Experiment e) =>
@@ -449,8 +455,6 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
             var field = $"stages[{i}]";
             var material = s.Material?.Trim();
             if (string.IsNullOrEmpty(material) || material.Length > 255) throw ApiProblems.Validation(field, $"Stage {i + 1}: choose the material.");
-            if (stages.Any(x => string.Equals(x.Material, material, StringComparison.OrdinalIgnoreCase)))
-                throw ApiProblems.Validation(field, $"{material} is in two stages. Give each stage its own material.");
             var mode = s.Mode?.Trim().ToLowerInvariant() ?? ExperimentMath.Variable;
             if (mode is not (ExperimentMath.Variable or ExperimentMath.Constant)) throw ApiProblems.Validation(field, $"Stage {i + 1}: mode is variable or constant.");
             var start = s.Start ?? 0;
