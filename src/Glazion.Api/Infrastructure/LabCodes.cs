@@ -473,6 +473,39 @@ public sealed class LabCodeService(GlazionDbContext db)
         }
     }
 
+    /// <summary>
+    /// Removes a deleted base for good, with its variations, their tiles and its cup experiments (2026-11-17: clearing
+    /// test data out of the Deleted tab). Only a deleted base, and only one nothing in the library depends on: 409
+    /// base_has_photos while any of its variations has a photo or an upload, or was kept for one. Bases made from it, or
+    /// from one of its variations, stay and just lose that link. Its number becomes free again.
+    /// </summary>
+    public async Task PurgeBaseAsync(BaseGlaze baseGlaze, CancellationToken cancellationToken)
+    {
+        if (baseGlaze.DeletedAt is null)
+            throw new LabCodeException(409, "base_not_deleted", $"{baseGlaze.Code} isn't deleted. Delete it first; only a deleted base can be removed for good.");
+        var variationIds = await db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id).Select(r => r.Id).ToListAsync(cancellationToken);
+        var kept = await db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id && r.DeletedAt == null).Select(r => r.Code).ToListAsync(cancellationToken);
+        var photographed = await db.Recipes.Where(r => variationIds.Contains(r.Id) && (db.Uploads.Any(u => u.RecipeId == r.Id) || db.RecipeImages.Any(i => i.RecipeId == r.Id)
+                || db.ImageAssets.Any(i => i.CalculationResultId != null && r.CalculationResults.Any(c => c.Id == i.CalculationResultId))))
+            .Select(r => r.Code).ToListAsync(cancellationToken);
+        var withPhotos = kept.Concat(photographed).Distinct().ToList();
+        if (withPhotos.Count > 0)
+            throw new LabCodeException(409, "base_has_photos", $"{baseGlaze.Code} has photos ({string.Join(", ", withPhotos.Take(3))}{(withPhotos.Count > 3 ? $" and {withPhotos.Count - 3} more" : "")}), so it stays in the records.");
+
+        foreach (var child in await db.BaseGlazes.Where(b => b.DerivedFromBaseId == baseGlaze.Id || (b.PromotedFromRecipeId != null && variationIds.Contains(b.PromotedFromRecipeId.Value))).ToListAsync(cancellationToken))
+        {
+            if (child.DerivedFromBaseId == baseGlaze.Id) child.DerivedFromBaseId = null;
+            if (child.PromotedFromRecipeId is { } from && variationIds.Contains(from)) child.PromotedFromRecipeId = null;
+        }
+        foreach (var record in await db.ImportRecords.Where(r => r.RecipeId != null && variationIds.Contains(r.RecipeId.Value)).ToListAsync(cancellationToken))
+            record.RecipeId = null;
+        db.TileTasks.RemoveRange(await db.TileTasks.Include(t => t.Events).Where(t => variationIds.Contains(t.RecipeId)).ToListAsync(cancellationToken));
+        db.Experiments.RemoveRange(await db.Experiments.Include(e => e.Steps).Where(e => e.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken));
+        db.Recipes.RemoveRange(await db.Recipes.Include(r => r.Codes).Include(r => r.CalculationResults).Where(r => r.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken));
+        db.BaseGlazes.Remove(baseGlaze);
+        await db.SaveChangesAsync(cancellationToken);
+    }
+
     /// <summary>Brings a deleted base back with the variations deleted along with it.</summary>
     public async Task RestoreBaseAsync(BaseGlaze baseGlaze, Guid adminId, CancellationToken cancellationToken)
     {

@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Mvc;
 using System.Text.Json;
 using Glazion.Api.Chemistry;
 using Glazion.Api.Contracts;
@@ -336,6 +337,50 @@ public sealed class BaseGlazeEditTests
         Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == open.Id)).CancelledAt);
         Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == other.Id)).CancelledAt);
         Assert.Null((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == approved.Id)).CancelledAt);
+    }
+
+    [Fact]
+    public async Task A_deleted_base_can_be_removed_for_good_with_its_variations_tiles_and_cups_and_bases_made_from_it_stay()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        var task = new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id };
+        var experiment = new Experiment { Id = Guid.NewGuid(), BaseGlazeId = b.Id, ParticipantUserId = f.Ada.Id, Name = "Cups", CreatedBy = f.Admin.Id };
+        f.Db.TileTasks.Add(task);
+        f.Db.Experiments.Add(experiment);
+        f.Db.ExperimentSteps.Add(new ExperimentStep { Id = Guid.NewGuid(), ExperimentId = experiment.Id, Ordinal = 1, Kind = "mix", ActorUserId = f.Ada.Id, StartedAt = DateTimeOffset.UtcNow });
+        await f.Db.SaveChangesAsync();
+        var child = await f.LabCodes.RegisterBaseAsync(f.Ada, "Made from it", null, Leach, b.Code, "Original + 2% rutile", f.Admin.Id, CancellationToken.None);
+
+        // Only once it's deleted.
+        Assert.Equal((409, "base_not_deleted"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
+        await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None);
+        Assert.IsType<NoContentResult>(await f.Controller.PurgeBase(b.Code!, CancellationToken.None));
+
+        Assert.False(await f.Db.BaseGlazes.AnyAsync(x => x.Id == b.Id));
+        Assert.Equal((0, 0, 0, 0), (await f.Db.Recipes.CountAsync(r => r.BaseGlazeId == b.Id), await f.Db.TileTasks.CountAsync(), await f.Db.Experiments.CountAsync(), await f.Db.ExperimentSteps.CountAsync()));
+        var kept = await f.Db.BaseGlazes.AsNoTracking().SingleAsync(x => x.Id == child.Id);
+        Assert.Equal(("Made from it", (Guid?)null), (kept.Name, kept.DerivedFromBaseId));
+    }
+
+    [Fact]
+    public async Task A_deleted_base_with_photos_stays_in_the_records()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
+            StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
+        await f.Db.SaveChangesAsync();
+        await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None, keepPhotos: true);
+
+        Assert.Equal((409, "base_has_photos"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
+        Assert.True(await f.Db.BaseGlazes.AnyAsync(x => x.Id == b.Id));
+    }
+
+    private static async Task<(int, string)> Refused(Func<Task> act)
+    {
+        var e = await Assert.ThrowsAsync<LabCodeException>(act);
+        return (e.StatusCode, e.Code);
     }
 
     [Fact]
