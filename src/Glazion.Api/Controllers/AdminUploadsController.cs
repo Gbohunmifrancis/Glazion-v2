@@ -32,7 +32,8 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
                 var back = visible ? await UploadContentTypes.BackUrlAsync(u, storage, cancellationToken) : null;
                 result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
                     u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
-                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody, back, u.TileTask?.AssignedUser?.Username));
+                    u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody, back, u.TileTask?.AssignedUser?.Username,
+                    u.ImageAsset?.ClayBodies() ?? UploadClayBodies(u)));
             }
             return (IReadOnlyList<AdminUploadDto>)result;
         }, cancellationToken);
@@ -74,4 +75,8 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
         await db.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
+
+    /// <summary>Every clay body in an upload's photo: its own, then the tiles taken with it.</summary>
+    internal static IReadOnlyList<string> UploadClayBodies(Upload u) =>
+        u.ClayBody is null ? u.ExtraClayBodies : [u.ClayBody, .. u.ExtraClayBodies.Where(c => c != u.ClayBody)];
 }

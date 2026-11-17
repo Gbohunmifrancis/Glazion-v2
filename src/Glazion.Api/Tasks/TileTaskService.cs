@@ -41,7 +41,8 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
     public static IQueryable<Row> Rows(IQueryable<TileTask> tasks) => tasks.Select(t => new Row
     {
         Task = t,
-        Photo = t.Uploads.Where(u => u.CreatedAt >= t.AssignedAt && Sent.Contains(u.Status))
+        // Its own photos and the ones it shares with tiles taken alongside it (TileTaskPhotos).
+        Photo = t.Photos.Select(p => p.Upload).Where(u => u.CreatedAt >= t.AssignedAt && Sent.Contains(u.Status))
             .OrderByDescending(u => u.CreatedAt).Select(u => (UploadStatus?)u.Status).FirstOrDefault()
     });
 
@@ -115,8 +116,8 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
         var taskIds = rows.Select(r => r.Task.Id).ToList();
         var recipeIds = rows.Select(r => r.Task.RecipeId).Distinct().ToList();
         var recipes = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => recipeIds.Contains(x.Id)).ToDictionaryAsync(x => x.Id, cancellationToken);
-        var photos = (await db.Uploads.AsNoTracking().Where(u => u.TileTaskId != null && taskIds.Contains(u.TileTaskId.Value) && Sent.Contains(u.Status))
-                .Select(u => new { u.Id, TaskId = u.TileTaskId!.Value, u.Status, u.CreatedAt, u.ReviewNote, u.FailureReason }).ToListAsync(cancellationToken))
+        var photos = (await db.TileTaskPhotos.AsNoTracking().Where(p => taskIds.Contains(p.TileTaskId) && Sent.Contains(p.Upload.Status))
+                .Select(p => new { p.Upload.Id, TaskId = p.TileTaskId, p.Upload.Status, p.Upload.CreatedAt, p.Upload.ReviewNote, p.Upload.FailureReason }).ToListAsync(cancellationToken))
             .GroupBy(u => u.TaskId).ToDictionary(g => g.Key, g => g.OrderByDescending(u => u.CreatedAt).ToList());
         var events = withHistory
             ? await db.TileTaskEvents.AsNoTracking().Where(e => taskIds.Contains(e.TileTaskId)).OrderBy(e => e.At).ToListAsync(cancellationToken)

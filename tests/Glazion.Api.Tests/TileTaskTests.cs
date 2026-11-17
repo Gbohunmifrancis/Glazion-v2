@@ -399,6 +399,62 @@ public sealed class TileTaskTests
         public Task PutAsync(string k, byte[] c, string t, CancellationToken ct) => Task.CompletedTask;
     }
 
+
+    [Fact]
+    public async Task One_photo_of_tiles_side_by_side_counts_for_each_of_them_and_carries_every_clay_body()
+    {
+        // Meeting 2026-11-17: porcelain, stoneware and red clay placed together and taken in one photo clear all three.
+        await using var f = await new Fixture().InitAsync();
+        var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain", "stoneware", "red_body"])).Created;
+        foreach (var t in created) await f.ApprovedAsync(t.Id, f.Ada);
+        f.Db.ChangeTracker.Clear();
+        var storage = new MemoryStorage();
+        var controller = new Glazion.Api.Controllers.UploadsController(f.Db, storage, new ImageIngestionService(f.Db), new LabCodeService(f.Db), f.Tasks,
+            Options.Create(new UploadOptions()), Options.Create(new IngestionOptions()), NullLogger<Glazion.Api.Controllers.UploadsController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, f.Ada.Id.ToString())], "test"))
+                }
+            }
+        };
+        static T Value<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+        var porcelain = created.Single(t => t.ClayBody == "porcelain");
+        var stoneware = created.Single(t => t.ClayBody == "stoneware");
+        var red = created.Single(t => t.ClayBody == "red_body");
+
+        // Two tiles of the same clay body can't be one photo's pair; a tile with no task of its own isn't either.
+        var same = await Assert.ThrowsAsync<ApiProblemException>(() => controller.Create(new CreateUploadRequest(null, "t.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
+            ExtraTaskIds: [porcelain.Id, Guid.NewGuid()]), CancellationToken.None));
+        Assert.Equal("task_not_found", same.Code);
+
+        // Porcelain and stoneware side by side: one photo, both tiles in review; red clay still waits for its photo.
+        var upload = Value(await controller.Create(new CreateUploadRequest(null, "t.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
+            new UploadBackInput("back.jpg", "image/jpeg", 400), ExtraTaskIds: [stoneware.Id]), CancellationToken.None));
+        var presign = Value(await controller.Presign(upload.Id, CancellationToken.None));
+        storage.Objects[presign.ObjectKey] = 1000;
+        storage.Objects[presign.Back!.ObjectKey] = 400;
+        Value(await controller.Complete(upload.Id, null, CancellationToken.None));
+        f.Db.ChangeTracker.Clear();
+
+        Assert.Equal(["porcelain", "stoneware"], upload.ClayBodies);
+        Assert.Equal((TileTaskStage.InReview, TileTaskStage.InReview, TileTaskStage.AwaitingPhoto),
+            ((await f.GetAsync(porcelain.Id)).Stage, (await f.GetAsync(stoneware.Id)).Stage, (await f.GetAsync(red.Id)).Stage));
+        var asset = await f.Db.ImageAssets.SingleAsync(a => a.UploadId == upload.Id);
+        Assert.Equal(["porcelain", "stoneware"], asset.ClayBodies());
+        Assert.Equal(1, await f.Db.ImageAssets.CountAsync()); // one photo in the library, not two
+
+        // The tile already in the photo can't go in another; the one left can, on its own.
+        var again = await Assert.ThrowsAsync<ApiProblemException>(() => controller.Create(new CreateUploadRequest(null, "t2.jpg", "image/jpeg", 1000, null, null, null, null, red.Id,
+            ExtraTaskIds: [stoneware.Id]), CancellationToken.None));
+        Assert.NotNull(again.Code);
+        var alone = Value(await controller.Create(new CreateUploadRequest(null, "t3.jpg", "image/jpeg", 1000, null, null, null, null, red.Id), CancellationToken.None));
+        Assert.Equal(["red_body"], alone.ClayBodies);
+    }
+
     [Fact]
     public async Task A_photo_of_an_approved_tile_needs_no_capture_code_and_carries_the_back_of_the_tile()
     {

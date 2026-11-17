@@ -41,7 +41,7 @@ public static class AdminImageFilter
         if (!string.IsNullOrWhiteSpace(filter.ClayBody))
         {
             if (string.Equals(filter.ClayBody.Trim(), NoClayBody, StringComparison.OrdinalIgnoreCase)) query = query.Where(x => x.ClayBody == null);
-            else if (ingestion.TryNormalizeClayBody(filter.ClayBody, out var clayBody)) query = query.Where(x => x.ClayBody == clayBody);
+            else if (ingestion.TryNormalizeClayBody(filter.ClayBody, out var clayBody)) query = query.Where(x => x.ClayBody == clayBody || x.ExtraClayBodies.Contains(clayBody!));
             else throw ApiProblems.Validation("clayBody", $"clayBody must be one of {string.Join(", ", ingestion.AllowedClayBodies)}, or '{NoClayBody}'.");
         }
 

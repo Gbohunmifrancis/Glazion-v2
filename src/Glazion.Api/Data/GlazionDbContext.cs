@@ -5,6 +5,27 @@ namespace Glazion.Api.Data;
 
 public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options) : DbContext(options)
 {
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        LinkNewUploadsToTheirTile();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        LinkNewUploadsToTheirTile();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    /// <summary>A new photo of a tile is linked to it (TileTaskPhotos), wherever it was made, so a tile reads its photos from one place.</summary>
+    private void LinkNewUploadsToTheirTile()
+    {
+        foreach (var upload in ChangeTracker.Entries<Upload>().Where(e => e.State == EntityState.Added).Select(e => e.Entity).ToList())
+            if (upload.TileTaskId is { } taskId && !upload.Tiles.Any(t => t.TileTaskId == taskId)
+                && !ChangeTracker.Entries<TileTaskPhoto>().Any(e => e.Entity.UploadId == upload.Id && e.Entity.TileTaskId == taskId))
+                TileTaskPhotos.Add(new TileTaskPhoto { TileTaskId = taskId, UploadId = upload.Id });
+    }
+
     public DbSet<AppUser> Users => Set<AppUser>();
     public DbSet<UserSession> Sessions => Set<UserSession>();
     public DbSet<CaptureCode> CaptureCodes => Set<CaptureCode>();
@@ -28,6 +49,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
     public DbSet<MaterialOverride> MaterialOverrides => Set<MaterialOverride>();
     public DbSet<TileTask> TileTasks => Set<TileTask>();
     public DbSet<TileTaskEvent> TileTaskEvents => Set<TileTaskEvent>();
+    public DbSet<TileTaskPhoto> TileTaskPhotos => Set<TileTaskPhoto>();
     public DbSet<AppSetting> AppSettings => Set<AppSetting>();
     public DbSet<DeletedAccountArchive> DeletedAccountArchives => Set<DeletedAccountArchive>();
     public DbSet<PasswordResetToken> PasswordResetTokens => Set<PasswordResetToken>();
@@ -146,6 +168,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasOne(x => x.CaptureCode).WithMany(x => x.Uploads).HasForeignKey(x => x.CaptureCodeId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.TileTask).WithMany(x => x.Uploads).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.SetNull);
+            entity.Property(x => x.ExtraClayBodies).HasDefaultValueSql("'{}'::text[]");
             entity.HasIndex(x => new { x.TileTaskId, x.CreatedAt });
         });
 
@@ -162,6 +185,14 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasIndex(x => x.DueOn);
             entity.HasOne(x => x.Recipe).WithMany().HasForeignKey(x => x.RecipeId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.AssignedUser).WithMany().HasForeignKey(x => x.AssignedUserId).OnDelete(DeleteBehavior.Restrict);
+        });
+
+        modelBuilder.Entity<TileTaskPhoto>(entity =>
+        {
+            entity.HasKey(x => new { x.TileTaskId, x.UploadId });
+            entity.HasIndex(x => x.UploadId);
+            entity.HasOne(x => x.TileTask).WithMany(x => x.Photos).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.Cascade);
+            entity.HasOne(x => x.Upload).WithMany(x => x.Tiles).HasForeignKey(x => x.UploadId).OnDelete(DeleteBehavior.Cascade);
         });
 
         modelBuilder.Entity<TileTaskEvent>(entity =>
@@ -226,6 +257,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.QualityPolicyVersion).HasMaxLength(64);
             entity.Property(x => x.Atmosphere).HasMaxLength(32);
             entity.Property(x => x.ClayBody).HasMaxLength(32);
+            entity.Property(x => x.ExtraClayBodies).HasDefaultValueSql("'{}'::text[]");
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");

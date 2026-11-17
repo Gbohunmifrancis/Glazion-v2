@@ -65,17 +65,23 @@ public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string?
 /// captureCodeId: the caller's capture code; it may be left out for a photo of a tile task (taskId), which anyone may
 /// take once the tile is marked done. back: the back of the tile with its code, sent alongside (optional).
 /// </summary>
+/// <summary>
+/// extraTaskIds: the other tiles of the same recipe in the same photo, placed beside the one in taskId (meeting
+/// 2026-11-17). The one photo then counts for each of them.
+/// </summary>
 public sealed record CreateUploadRequest(Guid? CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode, string? ClayBody = null,
-    Guid? TaskId = null, UploadBackInput? Back = null);
+    Guid? TaskId = null, UploadBackInput? Back = null, IReadOnlyList<Guid>? ExtraTaskIds = null);
 /// <summary>The back of the tile: its own file, presigned and stored next to the front.</summary>
 public sealed record UploadBackInput(string? FileName, string? ContentType, long SizeBytes);
 public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
     string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null, Guid? TaskId = null, Uri? BackUrl = null);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null, Guid? TaskId = null, Uri? BackUrl = null,
+    IReadOnlyList<string>? ClayBodies = null);
 /// <summary>owner: who took the photo. madeByUsername: who made the tile, when it was taken for a tile task. backUrl: the back of the tile.</summary>
 public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid? CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
     long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
-    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl, string? ClayBody = null, Uri? BackUrl = null, string? MadeByUsername = null);
+    Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl, string? ClayBody = null, Uri? BackUrl = null, string? MadeByUsername = null,
+    IReadOnlyList<string>? ClayBodies = null);
 /// <summary>PresignDto.</summary>
 /// <summary>back: a second PUT for the back of the tile, when the upload has one.</summary>
 public sealed record PresignResponse(Guid UploadId, string Method, string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers,
