@@ -374,7 +374,7 @@ public sealed class RecipeImageSearchService(
             Recipe? recipe = null;
             if (request.Query!.RecipeId is { } id) recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Id == id && x.IsActive, cancellationToken);
             else if (LabCode.NormalizeRecipe(request.Query.RecipeCode) is { } code) recipe = await db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).SingleOrDefaultAsync(x => x.Code == code && x.IsActive, cancellationToken);
-            else errors["query.recipeId"] = ["Provide query.recipeId or a lab code in query.recipeCode (e.g. A03-B2-009)."];
+            else errors["query.recipeId"] = ["Provide query.recipeId or a lab code in query.recipeCode (e.g. U1-B2-9)."];
 
             if (errors.Count == 0)
             {

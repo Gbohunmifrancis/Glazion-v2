@@ -136,7 +136,7 @@ public sealed class EmailTests
     public void Emails_are_branded_and_escape_what_people_typed()
     {
         var (html, text) = EmailTemplates.Render("https://main.test/mark.png", "Preview", "Hello <there>",
-            [EmailTemplates.P("Name: <script>alert(1)</script>"), EmailTemplates.Rows([("Code", "A01-B1-001")])], ("Open", "https://capture.test/x?a=1&b=2"), "Footer");
+            [EmailTemplates.P("Name: <script>alert(1)</script>"), EmailTemplates.Rows([("Code", "A1-B1-1")])], ("Open", "https://capture.test/x?a=1&b=2"), "Footer");
 
         Assert.Contains("https://main.test/mark.png", html);
         Assert.Contains("Glazion", html);
@@ -146,7 +146,7 @@ public sealed class EmailTests
         Assert.Contains("https://capture.test/x?a=1&amp;b=2", html);
         // The plain-text copy carries everything too, with the link spelled out.
         Assert.Contains("Name: <script>alert(1)</script>", text);
-        Assert.Contains("A01-B1-001", text);
+        Assert.Contains("A1-B1-1", text);
         Assert.Contains("https://capture.test/x?a=1&b=2", text);
     }
 

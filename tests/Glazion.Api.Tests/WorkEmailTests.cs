@@ -16,10 +16,10 @@ public sealed class WorkEmailTests : IAsyncDisposable
     private readonly EmailOutbox _outbox = new();
     private readonly IOptions<EmailOptions> _options = Options.Create(new EmailOptions { DigestHourUtc = DateTime.UtcNow.Hour });
     private readonly AppUser _admin = new() { Id = Guid.NewGuid(), Username = "boss", DisplayName = "Tolu", Email = "boss@example.com", Role = UserRole.Admin, Status = AccountStatus.Active };
-    private readonly AppUser _ada = new() { Id = Guid.NewGuid(), Username = "ada", DisplayName = "Ada Potter", Email = "ada@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
-    private readonly AppUser _ben = new() { Id = Guid.NewGuid(), Username = "ben", DisplayName = "Ben", Email = "ben@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
-    private readonly Recipe _celadon = new() { Id = Guid.NewGuid(), Name = "Celadon", Code = "A01-B1-001" };
-    private readonly Recipe _shino = new() { Id = Guid.NewGuid(), Name = "Shino", Code = "A01-B1-002" };
+    private readonly AppUser _ada = new() { Id = Guid.NewGuid(), Username = "ada", DisplayName = "Ada Potter", Email = "ada@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A1" };
+    private readonly AppUser _ben = new() { Id = Guid.NewGuid(), Username = "ben", DisplayName = "Ben", Email = "ben@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A2" };
+    private readonly Recipe _celadon = new() { Id = Guid.NewGuid(), Name = "Celadon", Code = "A1-B1-1" };
+    private readonly Recipe _shino = new() { Id = Guid.NewGuid(), Name = "Shino", Code = "A1-B1-2" };
 
     private TileTaskService Tasks => new(_db, Options.Create(new IngestionOptions()), NullLogger<TileTaskService>.Instance);
     private Notifications Notify => new(_db, _outbox, _options, NullLogger<Notifications>.Instance);
@@ -63,7 +63,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
         var email = Assert.Single(Sent());
         Assert.Equal(("ada@example.com", "tile_changes", "Changes to your Glazion tiles"), (email.To, email.Tag, email.Subject));
         Assert.Contains("Due 20 Jan 2030 · Note: Thin coat this time", email.Text);
-        Assert.Contains("A01-B1-002 We have enough of this one", email.Text);
+        Assert.Contains("A1-B1-2 We have enough of this one", email.Text);
 
         // Each event is looked at once.
         await Work.ProcessTaskEventsAsync(Later(5), CancellationToken.None);
@@ -106,7 +106,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
 
         await Work.ProcessTaskEventsAsync(Later(11), CancellationToken.None);
         var email = Assert.Single(Sent());
-        Assert.Equal(("boss@example.com", "Ada Potter made A01-B1-001: ready to check"), (email.To, email.Subject));
+        Assert.Equal(("boss@example.com", "Ada Potter made A1-B1-1: ready to check"), (email.To, email.Subject));
         Assert.Contains("/tile-check", email.Html);
     }
 
@@ -119,7 +119,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
 
         await Work.ProcessTaskEventsAsync(Later(2), CancellationToken.None);
         var email = Assert.Single(Sent());
-        Assert.Equal(("ada@example.com", "A01-B1-001 was taken off your list"), (email.To, email.Subject));
+        Assert.Equal(("ada@example.com", "A1-B1-1 was taken off your list"), (email.To, email.Subject));
         Assert.Contains("Given to another participant: Ada is away", email.Text);
     }
 
@@ -170,7 +170,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
 
         await Notify.RecipeChangedAsync([_celadon.Id], CancellationToken.None);
         var email = Assert.Single(Sent());
-        Assert.Equal(("ada@example.com", "The recipe for A01-B1-001 was changed"), (email.To, email.Subject));
+        Assert.Equal(("ada@example.com", "The recipe for A1-B1-1 was changed"), (email.To, email.Subject));
         Assert.Contains("If you've already mixed or made it with the old recipe", email.Text);
     }
 }

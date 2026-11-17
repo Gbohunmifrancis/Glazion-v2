@@ -33,11 +33,11 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
                 ["rows"] = ArrayOf(Object(new JsonObject { ["material"] = Str("Material name, e.g. Custer Feldspar"), ["amount"] = Num("Amount, usually percent or grams") }, "material", "amount"), "Recipe rows"),
                 ["cone"] = Str("Firing cone, e.g. 6 or 10 or 06, to check limits")
             }, "rows")),
-        new("search_recipe_images", "Find photos of fired test tiles whose chemistry and firing match a recipe. Give a stored recipe (recipeId or lab recipeCode such as A03-B2-009), or raw materials, or a UMF.",
+        new("search_recipe_images", "Find photos of fired test tiles whose chemistry and firing match a recipe. Give a stored recipe (recipeId or lab recipeCode such as U1-B2-9), or raw materials, or a UMF.",
             Schema(new JsonObject
             {
                 ["recipeId"] = Str("Stored recipe id"),
-                ["recipeCode"] = Str("Lab recipe code, e.g. P01-B1-001"),
+                ["recipeCode"] = Str("Lab recipe code, e.g. P1-B1-1"),
                 ["materials"] = ArrayOf(Object(new JsonObject { ["rawName"] = Str("Material name"), ["amount"] = Num("Amount in percent") }, "rawName", "amount"), "Raw recipe rows"),
                 ["umf"] = new JsonObject { ["type"] = "object", ["description"] = "UMF as oxide -> value, e.g. {\"SiO2\": 3.2, \"Al2O3\": 0.35}" },
                 ["coneMin"] = Num("Lowest cone"), ["coneMax"] = Num("Highest cone"),
@@ -61,7 +61,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
     private static readonly IReadOnlyList<ToolSpec> UserSpecs = Specs.Select(s => s.Name == "search_recipe_images"
         ? s with
         {
-            Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as A03-B2-009), or raw materials.",
+            Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as U1-B2-9), or raw materials.",
             Parameters = Without(s.Parameters, "umf")
         }
         : s.Name == "get_recipe" ? s with { Description = "Look up a stored glaze recipe with its materials, additions and outcome notes." } : s).ToList();

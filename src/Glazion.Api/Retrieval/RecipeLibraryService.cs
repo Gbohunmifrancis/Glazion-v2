@@ -44,15 +44,18 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         var query = db.Recipes.AsNoTracking().Include(x => x.BaseGlaze).Where(x => x.IsActive);
         if (!string.IsNullOrWhiteSpace(baseCode))
         {
-            var normalized = NormalizeBase(baseCode) ?? throw ApiProblems.Validation("baseCode", "A base code looks like P01-B1.");
+            var normalized = NormalizeBase(baseCode) ?? throw ApiProblems.Validation("baseCode", "A base code looks like P1-B1.");
             query = query.Where(x => x.BaseGlaze != null && x.BaseGlaze.Code == normalized);
         }
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToLower();
-            query = query.Where(x => x.Name.ToLower().Contains(term) || (x.Code != null && x.Code.ToLower().Contains(term)));
+            var code = LabCode.CodeSearchTerm(search);
+            query = query.Where(x => x.Name.ToLower().Contains(term) || (x.Code != null && x.Code.ToLower().Contains(code)));
         }
-        var ordered = query.OrderBy(x => x.Code == null).ThenBy(x => x.Code).ThenBy(x => x.Name).ThenBy(x => x.Id);
+        // Coded recipes in number order (U1-B1-2 before U1-B1-10: codes have no zeros in front), then the rest by name.
+        var ordered = query.OrderBy(x => x.Code == null).ThenBy(x => x.BaseGlaze == null ? 0 : x.BaseGlaze.ParticipantCode.Length).ThenBy(x => x.BaseGlaze == null ? null : x.BaseGlaze.ParticipantCode)
+            .ThenBy(x => x.BaseGlaze == null ? 0 : x.BaseGlaze.BaseNumber).ThenBy(x => x.RecipeNumber).ThenBy(x => x.Name).ThenBy(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, SummariesAsync, cancellationToken);
     }
 
@@ -76,9 +79,10 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         if (!string.IsNullOrWhiteSpace(search))
         {
             var term = search.Trim().ToLower();
-            query = query.Where(x => x.Name.ToLower().Contains(term) || x.Code.ToLower().Contains(term));
+            var code = LabCode.CodeSearchTerm(search);
+            query = query.Where(x => x.Name.ToLower().Contains(term) || x.Code.ToLower().Contains(code));
         }
-        var ordered = query.OrderBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).ThenBy(x => x.Id);
+        var ordered = query.OrderBy(x => x.ParticipantCode.Length).ThenBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).ThenBy(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, BaseSummariesAsync, cancellationToken);
     }
 

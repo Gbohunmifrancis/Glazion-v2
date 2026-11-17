@@ -124,7 +124,7 @@ public sealed record BackfillDerivativesResponse(int Enqueued);
 /// Records the clay body on existing images: the listed images, or every image of an import batch. With
 /// onlyIfMissing (the default) images that already have a clay body keep it.
 /// </summary>
-/// <remarks>Exactly one of imageIds, importBatchId or participantCode (P01: the images they uploaded plus those linked to their
+/// <remarks>Exactly one of imageIds, importBatchId or participantCode (P1: the images they uploaded plus those linked to their
 /// coded recipes). dryRun reports what would change without writing.</remarks>
 public sealed record SetClayBodyRequest(string? ClayBody, IReadOnlyList<Guid>? ImageIds, Guid? ImportBatchId, bool? OnlyIfMissing, string? ParticipantCode = null, bool? DryRun = null);
 public sealed record SetClayBodyResponse(string ClayBody, int Matched, int Updated, int ReindexQueued, bool DryRun = false);
