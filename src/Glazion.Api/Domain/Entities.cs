@@ -43,7 +43,7 @@ public sealed class AppUser
     public UserRole Role { get; set; }
     public AccountStatus Status { get; set; } = AccountStatus.Active;
     public string? Email { get; set; }
-    /// <summary>Lab identity used in every code on tiles, sheets and files: group letter + two-digit participant number, e.g. "A03". Unique; assigned by an admin.</summary>
+    /// <summary>Lab identity used in every code on tiles, sheets and files: group letter + participant number with no zeros in front, e.g. "U1". Unique; assigned by an admin.</summary>
     public string? ParticipantCode { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
@@ -95,7 +95,7 @@ public sealed class DeletedAccountArchive
 }
 
 /// <summary>
-/// One entry in a participant's base-glaze register, e.g. "A03-B2". The formulation can be corrected only until a tile of
+/// One entry in a participant's base-glaze register, e.g. "U1-B2". The formulation can be corrected only until a tile of
 /// one of its variations has been made; after that a changed base is a new base (B3) that records which base it was
 /// derived from and what changed, so existing photos keep showing the recipe they were made with. Base numbers are never reused.
 /// </summary>
@@ -107,7 +107,7 @@ public sealed class BaseGlaze
     /// <summary>Snapshot of the owner's participant code at creation, so the code stays stable even if the account changes.</summary>
     public string ParticipantCode { get; set; } = string.Empty;
     public int BaseNumber { get; set; }
-    /// <summary>"{ParticipantCode}-B{BaseNumber}", e.g. "A03-B2".</summary>
+    /// <summary>"{ParticipantCode}-B{BaseNumber}", e.g. "U1-B2".</summary>
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public string Description { get; set; } = string.Empty;
@@ -119,7 +119,7 @@ public sealed class BaseGlaze
     public string? ChangeNote { get; set; }
     /// <summary>
     /// The variation this base was promoted from: a tester built on that tile, so its base + additions became a new
-    /// constant (A03-B1-004 → A03-B5). A variation is promoted at most once.
+    /// constant (U1-B1-4 → U1-B5). A variation is promoted at most once.
     /// </summary>
     public Guid? PromotedFromRecipeId { get; set; }
     public Recipe? PromotedFromRecipe { get; set; }
@@ -195,7 +195,7 @@ public sealed class Recipe
     public BaseGlaze? BaseGlaze { get; set; }
     /// <summary>1..2000 within the base (shown as 001 … 999, then 1000 … 2000); never reused, even for failed tests.</summary>
     public int? RecipeNumber { get; set; }
-    /// <summary>"{Participant}-B{Base}-{RecipeNumber:000}", e.g. "A03-B2-009". Unique. The short identifier written on the tile.</summary>
+    /// <summary>"{Participant}-B{Base}-{RecipeNumber}", e.g. "U1-B2-9". Unique. The short identifier written on the tile.</summary>
     public string? Code { get; set; }
     /// <summary>Additions on top of the base formulation as material rows [{ rawName, amount, unit }].</summary>
     public string AdditionsJson { get; set; } = "[]";

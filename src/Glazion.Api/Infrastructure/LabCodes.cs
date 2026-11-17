@@ -10,35 +10,47 @@ using Microsoft.EntityFrameworkCore;
 namespace Glazion.Api.Infrastructure;
 
 /// <summary>
-/// The lab code system: {Group}{Participant}-B{Base}-{Recipe:000}, e.g. A03-B2-009.
-/// A03 = group A, participant 03; B2 = that participant's second registered base glaze; 009 = ninth variation under it.
-/// Up to 999 bases per participant and 2,000 variations per base (meeting 2026-10-29): variation numbers keep three
-/// digits up to 999, so codes already written on tiles never change, and run on as A03-B2-1000 … A03-B2-2000.
+/// The lab code system: {Group}{Participant}-B{Base}-{Recipe}, e.g. U1-B2-9. U1 = group U, participant 1; B2 = that
+/// participant's second registered base glaze; 9 = its ninth variation. No zeros in front of any number (meeting
+/// 2026-11-13: they make the code too tight on a tile), so codes run U1-B1-1 … U1-B1-100 … U10-B10-2000. Up to 99
+/// participants a letter, 999 bases each and 2,000 variations a base. Codes written the old way (U01-B1-001) are still
+/// read: every code typed or scanned is put in this form before it's looked up.
 /// The code identifies a record; the database holds the complete formulation.
 /// </summary>
 public static partial class LabCode
 {
     public const int MaxRecipeNumber = 2000;
     public const int MaxBaseNumber = 999;
+    public const int MaxParticipantNumber = 99;
 
-    [GeneratedRegex("^[A-Z][0-9]{2}$")] private static partial Regex ParticipantPattern();
-    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]{0,2})$")] private static partial Regex BasePattern();
-    [GeneratedRegex("^([A-Z][0-9]{2})-B([1-9][0-9]{0,2})-([0-9]{3}|[1-9][0-9]{3})$")] private static partial Regex RecipePattern();
+    [GeneratedRegex("^[A-Z][1-9][0-9]?$")] private static partial Regex ParticipantPattern();
+    // Read leniently: zeros in front of a number and the dash before B are optional (U01B1, U1-B01).
+    [GeneratedRegex("^([A-Z])0*([1-9][0-9]?)$")] private static partial Regex LooseParticipantPattern();
+    [GeneratedRegex("^([A-Z])0*([1-9][0-9]?)-?B0*([1-9][0-9]{0,2})$")] private static partial Regex BasePattern();
+    [GeneratedRegex("^([A-Z])0*([1-9][0-9]?)-?B0*([1-9][0-9]{0,2})-0*([1-9][0-9]{0,3})$")] private static partial Regex RecipePattern();
 
     public static bool IsValidParticipant(string? code) => code is not null && ParticipantPattern().IsMatch(code);
-    public static string NormalizeParticipant(string code) => code.Trim().ToUpperInvariant();
+
+    /// <summary>Upper case, without zeros in front of the number ("u01" → "U1"). Anything else comes back trimmed and upper-cased.</summary>
+    public static string NormalizeParticipant(string code)
+    {
+        var upper = code.Trim().ToUpperInvariant();
+        var match = LooseParticipantPattern().Match(upper);
+        return match.Success ? $"{match.Groups[1].Value}{match.Groups[2].Value}" : upper;
+    }
 
     public static string Base(string participant, int baseNumber)
     {
-        if (!IsValidParticipant(participant)) throw new ArgumentException("Participant code must be a letter followed by two digits, e.g. A03.", nameof(participant));
+        participant = NormalizeParticipant(participant);
+        if (!IsValidParticipant(participant)) throw new ArgumentException("Participant code must be a letter and a number from 1 to 99, e.g. U1.", nameof(participant));
         if (baseNumber is < 1 or > MaxBaseNumber) throw new ArgumentOutOfRangeException(nameof(baseNumber), "Base numbers run from 1 to 999.");
         return $"{participant}-B{baseNumber.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public static string Recipe(string participant, int baseNumber, int recipeNumber)
     {
-        if (recipeNumber is < 1 or > MaxRecipeNumber) throw new ArgumentOutOfRangeException(nameof(recipeNumber), "Recipe numbers run from 001 to 2000.");
-        return $"{Base(participant, baseNumber)}-{recipeNumber.ToString("000", CultureInfo.InvariantCulture)}";
+        if (recipeNumber is < 1 or > MaxRecipeNumber) throw new ArgumentOutOfRangeException(nameof(recipeNumber), "Recipe numbers run from 1 to 2000.");
+        return $"{Base(participant, baseNumber)}-{recipeNumber.ToString(CultureInfo.InvariantCulture)}";
     }
 
     public static bool TryParseBase(string? code, out string participant, out int baseNumber)
@@ -47,8 +59,8 @@ public static partial class LabCode
         if (code is null) return false;
         var match = BasePattern().Match(code.Trim().ToUpperInvariant());
         if (!match.Success) return false;
-        participant = match.Groups[1].Value;
-        baseNumber = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
+        participant = match.Groups[1].Value + match.Groups[2].Value;
+        baseNumber = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
         return true;
     }
 
@@ -58,14 +70,34 @@ public static partial class LabCode
         if (code is null) return false;
         var match = RecipePattern().Match(code.Trim().ToUpperInvariant());
         if (!match.Success) return false;
-        participant = match.Groups[1].Value;
-        baseNumber = int.Parse(match.Groups[2].Value, CultureInfo.InvariantCulture);
-        recipeNumber = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+        participant = match.Groups[1].Value + match.Groups[2].Value;
+        baseNumber = int.Parse(match.Groups[3].Value, CultureInfo.InvariantCulture);
+        recipeNumber = int.Parse(match.Groups[4].Value, CultureInfo.InvariantCulture);
         return recipeNumber is >= 1 and <= MaxRecipeNumber;
     }
 
-    /// <summary>Canonical upper-case form of a recipe code, or null when the input is not a recipe code.</summary>
+    /// <summary>Canonical form of a recipe code (U01-B1-001 → U1-B1-1), or null when the input is not a recipe code.</summary>
     public static string? NormalizeRecipe(string? code) => TryParseRecipe(code, out var p, out var b, out var r) ? Recipe(p, b, r) : null;
+
+    /// <summary>Canonical form of a base code (u01-b1 → U1-B1), or null when the input is not a base code.</summary>
+    public static string? NormalizeBase(string? code) => TryParseBase(code, out var p, out var b) ? Base(p, b) : null;
+
+    [GeneratedRegex("(?<![a-z0-9])([a-z])0+([1-9][0-9]?)(?=-?b[0-9])")] private static partial Regex FragmentParticipant();
+    [GeneratedRegex("(b[1-9][0-9]{0,2}-)0+([1-9][0-9]*)")] private static partial Regex FragmentRecipe();
+
+    /// <summary>
+    /// Search text with any piece of a code written the old way put in the new form ("p01-b1" → "p1-b1", "b1-002" →
+    /// "b1-2"), lower case, for matching codes with Contains.
+    /// </summary>
+    public static string CodeSearchTerm(string text)
+    {
+        var term = text.Trim().ToLowerInvariant();
+        term = FragmentParticipant().Replace(term, "$1$2");
+        return FragmentRecipe().Replace(term, "$1$2");
+    }
+
+    /// <summary>What to look a base up by: its canonical code, or the input upper-cased when it isn't one (and so matches nothing).</summary>
+    public static string BaseKey(string code) => NormalizeBase(code) ?? code.Trim().ToUpperInvariant();
 }
 
 public sealed record MaterialRow(string RawName, decimal Amount, string Unit);
@@ -92,7 +124,7 @@ public sealed class LabCodeService(GlazionDbContext db)
     private static readonly HashSet<string> Units = new(StringComparer.OrdinalIgnoreCase) { "%", "g", "kg", "oz", "lb" };
 
     /// <summary>
-    /// The next free participant code, for a user created without one (meeting 2026-11-09): P01, P02 … P99, then Q01 and
+    /// The next free participant code, for a user created without one (meeting 2026-11-09): P1, P2 … P99, then Q1 and
     /// so on. Codes typed by hand in other letters are left alone.
     /// </summary>
     public async Task<string> NextParticipantCodeAsync(CancellationToken cancellationToken)
@@ -101,19 +133,19 @@ public sealed class LabCodeService(GlazionDbContext db)
         for (var letter = 'P'; letter <= 'Z'; letter++)
         {
             var highest = taken.Where(c => c[0] == letter && LabCode.IsValidParticipant(c)).Select(c => int.Parse(c[1..], System.Globalization.CultureInfo.InvariantCulture)).DefaultIfEmpty(0).Max();
-            for (var n = highest + 1; n <= 99; n++)
+            for (var n = highest + 1; n <= LabCode.MaxParticipantNumber; n++)
             {
-                var code = $"{letter}{n:00}";
+                var code = $"{letter}{n}";
                 if (!taken.Contains(code)) return code;
             }
         }
-        throw new LabCodeException(409, "participant_codes_full", "Every participant code from P01 to Z99 is in use. Type one by hand.");
+        throw new LabCodeException(409, "participant_codes_full", "Every participant code from P1 to Z99 is in use. Type one by hand.");
     }
 
     public async Task AssignParticipantCodeAsync(AppUser user, string code, CancellationToken cancellationToken)
     {
         var normalized = LabCode.NormalizeParticipant(code);
-        if (!LabCode.IsValidParticipant(normalized)) throw new LabCodeException(400, "invalid_participant_code", "Participant code must be a group letter followed by two digits, e.g. A03.");
+        if (!LabCode.IsValidParticipant(normalized)) throw new LabCodeException(400, "invalid_participant_code", "Participant code must be a group letter and a number from 1 to 99, e.g. U1.");
         if (user.ParticipantCode == normalized) return;
         if (user.ParticipantCode is not null && await db.BaseGlazes.AnyAsync(x => x.OwnerUserId == user.Id, cancellationToken))
             throw new LabCodeException(409, "participant_code_in_use", "This participant already has registered bases; the participant code cannot change because codes written on tiles would stop matching.");
@@ -129,14 +161,14 @@ public sealed class LabCodeService(GlazionDbContext db)
     {
         var cone = Firing.Apply(null, Firing.NormalizeCone(firing?.Cone));
         var atmosphere = Firing.Apply(null, Firing.NormalizeAtmosphere(firing?.Atmosphere));
-        if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. A03) before registering base glazes.");
+        if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. U1) before registering base glazes.");
         if (string.IsNullOrWhiteSpace(name) || name.Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
         ValidateRows(formulation, "formulation", requireAny: true);
 
         BaseGlaze? parent = null;
         if (!string.IsNullOrWhiteSpace(derivedFromBaseCode))
         {
-            parent = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == derivedFromBaseCode.Trim().ToUpperInvariant(), cancellationToken)
+            parent = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == LabCode.BaseKey(derivedFromBaseCode), cancellationToken)
                      ?? throw new LabCodeException(404, "base_not_found", $"Base {derivedFromBaseCode} does not exist.");
             if (string.IsNullOrWhiteSpace(changeNote)) throw new LabCodeException(400, "change_note_required", "State what changed relative to the base this one is derived from, e.g. \"Original base + 2% rutile\".");
         }
@@ -145,13 +177,13 @@ public sealed class LabCodeService(GlazionDbContext db)
 
     /// <summary>
     /// A tester liked a variation and builds on it: its base formulation plus its additions become the constant of a
-    /// new base in <paramref name="owner"/>'s register (A03-B1-004 → A03-B5), derived from the variation's base. The
+    /// new base in <paramref name="owner"/>'s register (U1-B1-4 → U1-B5), derived from the variation's base. The
     /// change note records where it came from. Each variation is promoted once; asking again is a 409 naming the base.
     /// </summary>
     public async Task<BaseGlaze> PromoteVariationAsync(Recipe variation, AppUser owner, string? name, string? description, Guid actorId, CancellationToken cancellationToken)
     {
         if (variation.BaseGlazeId is null || variation.Code is null)
-            throw new LabCodeException(409, "not_a_variation", "Only a coded variation (e.g. A03-B1-004) can become a base.");
+            throw new LabCodeException(409, "not_a_variation", "Only a coded variation (e.g. U1-B1-4) can become a base.");
         if (!variation.IsActive) throw new LabCodeException(409, "variation_inactive", $"{variation.Code} is inactive; reactivate it before building on it.");
         var existing = await db.BaseGlazes.AsNoTracking().Where(x => x.PromotedFromRecipeId == variation.Id).Select(x => x.Code).FirstOrDefaultAsync(cancellationToken);
         if (existing is not null) throw new LabCodeException(409, "already_promoted", $"{variation.Code} is already base {existing}.");
@@ -174,7 +206,7 @@ public sealed class LabCodeService(GlazionDbContext db)
     private async Task<BaseGlaze> CreateBaseAsync(AppUser owner, string name, string? description, IReadOnlyList<MaterialRow> formulation, BaseGlaze? parent, string? changeNote, Guid? promotedFromRecipeId,
         string? cone, string? atmosphere, Guid actorId, CancellationToken cancellationToken)
     {
-        if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. A03) before registering base glazes.");
+        if (owner.ParticipantCode is null) throw new LabCodeException(409, "participant_code_missing", "Assign a participant code (e.g. U1) before registering base glazes.");
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 180) throw new LabCodeException(400, "invalid_name", "Base name is required (max 180 characters).");
         ValidateRows(formulation, "formulation", requireAny: true);
 
@@ -187,7 +219,7 @@ public sealed class LabCodeService(GlazionDbContext db)
             {
                 Id = Guid.CreateVersion7(),
                 OwnerUserId = owner.Id,
-                ParticipantCode = owner.ParticipantCode,
+                ParticipantCode = LabCode.NormalizeParticipant(owner.ParticipantCode),
                 BaseNumber = next,
                 Code = LabCode.Base(owner.ParticipantCode, next),
                 Name = name.Trim(),
@@ -223,7 +255,7 @@ public sealed class LabCodeService(GlazionDbContext db)
     /// </summary>
     public async Task MoveBaseAsync(BaseGlaze baseGlaze, string participantCode, CancellationToken cancellationToken)
     {
-        var code = participantCode.Trim().ToUpperInvariant();
+        var code = LabCode.NormalizeParticipant(participantCode);
         if (code == baseGlaze.ParticipantCode) return;
         var owner = await db.Users.SingleOrDefaultAsync(u => u.ParticipantCode == code, cancellationToken)
             ?? throw new LabCodeException(400, "participant_not_found", $"No participant has the code {code}.");

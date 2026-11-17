@@ -13,40 +13,47 @@ namespace Glazion.Api.Tests;
 public sealed class LabCodeFormatTests
 {
     [Fact]
-    public void Formats_participant_base_and_three_digit_recipe_then_four_past_999()
+    public void Codes_have_no_zeros_in_front_of_any_number()
     {
-        Assert.Equal("A03-B1", LabCode.Base("A03", 1));
-        Assert.Equal("A03-B2-009", LabCode.Recipe("A03", 2, 9));
-        Assert.Equal("B02-B12-045", LabCode.Recipe("B02", 12, 45));
-        Assert.Equal("A03-B1-999", LabCode.Recipe("A03", 1, 999));
-        Assert.Equal("A03-B999-1000", LabCode.Recipe("A03", 999, 1000));
-        Assert.Equal("A03-B1-2000", LabCode.Recipe("A03", 1, 2000));
-        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A03", 1, 2001));
-        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Base("A03", 1000));
-        Assert.Equal(["A03-B2-1500", null, null, null],
-            new[] { "a03-b2-1500", "A03-B2-0009", "A03-B2-2001", "A03-B1000-001" }.Select(LabCode.NormalizeRecipe));
+        // Meeting 2026-11-13: U1-B1-1, U1-B1-100, U10-B10-100.
+        Assert.Equal("U1-B1", LabCode.Base("U1", 1));
+        Assert.Equal("U1-B1-1", LabCode.Recipe("U1", 1, 1));
+        Assert.Equal("U1-B1-100", LabCode.Recipe("U1", 1, 100));
+        Assert.Equal("U10-B10-100", LabCode.Recipe("U10", 10, 100));
+        Assert.Equal("A3-B999-2000", LabCode.Recipe("A3", 999, 2000));
+        Assert.Equal("U1-B2-9", LabCode.Recipe("U01", 2, 9)); // an old participant code is written the new way
+        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A3", 1, 2001));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Base("A3", 1000));
     }
 
     [Theory]
-    [InlineData("A03", true)]
+    [InlineData("U1", true)]
+    [InlineData("A3", true)]
     [InlineData("Z99", true)]
-    [InlineData("a03", false)]
-    [InlineData("A3", false)]
-    [InlineData("AA03", false)]
-    [InlineData("A003", false)]
+    [InlineData("U01", false)]
+    [InlineData("a3", false)]
+    [InlineData("A100", false)]
+    [InlineData("AA3", false)]
+    [InlineData("A0", false)]
     public void Validates_participant_codes(string code, bool valid) => Assert.Equal(valid, LabCode.IsValidParticipant(code));
 
+    [Theory]
+    [InlineData("U1-B1-1", "U1-B1-1")]
+    [InlineData("u1-b1-1", "U1-B1-1")]
+    [InlineData("U01-B1-001", "U1-B1-1")] // codes written on tiles the old way still find their recipe
+    [InlineData(" u01-b1-030 ", "U1-B1-30")]
+    [InlineData("U01B1-001", "U1-B1-1")]
+    [InlineData("U10-B10-100", "U10-B10-100")]
+    [InlineData("A3-B2-1500", "A3-B2-1500")]
+    public void Reads_codes_written_either_way(string written, string code) => Assert.Equal(code, LabCode.NormalizeRecipe(written));
+
     [Fact]
-    public void Parses_recipe_codes_case_insensitively_and_rejects_malformed_ones()
+    public void Rejects_malformed_codes_and_reads_bases_and_participants_either_way()
     {
-        Assert.True(LabCode.TryParseRecipe("a03-b2-009", out var p, out var b, out var r));
-        Assert.Equal(("A03", 2, 9), (p, b, r));
-        Assert.Equal("A03-B2-009", LabCode.NormalizeRecipe(" a03-b2-009 "));
-        Assert.True(LabCode.TryParseBase("A03-B12", out _, out var baseNumber));
-        Assert.Equal(12, baseNumber);
-        foreach (var bad in new[] { "A03-B2-9", "A03-B2-0009", "A03-B0-001", "A03-B2-000", "A03-2-001", "A03B2-001", "", "A03-B2-001-x" })
-            Assert.False(LabCode.TryParseRecipe(bad, out _, out _, out _), bad);
-        Assert.Throws<ArgumentOutOfRangeException>(() => LabCode.Recipe("A03", 1, 2001));
+        foreach (var bad in new[] { "U1-B0-1", "U1-B1-0", "U1-B1-2001", "U1-B1000-1", "U1-2-1", "U1-B1", "", "U1-B1-1-x", "U1B11" })
+            Assert.Null(LabCode.NormalizeRecipe(bad));
+        Assert.Equal(("U1-B12", "U1-B12"), (LabCode.NormalizeBase("U01-B12"), LabCode.NormalizeBase("u1b12")));
+        Assert.Equal(("U1", "P10"), (LabCode.NormalizeParticipant(" u01 "), LabCode.NormalizeParticipant("P10")));
     }
 }
 
@@ -67,19 +74,19 @@ public sealed class LabCodeServiceTests
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
-        var owner = await UserAsync(db, "A03");
+        var owner = await UserAsync(db, "A3");
         var b1 = await service.RegisterBaseAsync(owner, "Original base", null, Base, null, null, owner.Id, CancellationToken.None);
-        var b2 = await service.RegisterBaseAsync(owner, "Base + rutile", null, Base, "A03-B1", "Original base + 2% rutile", owner.Id, CancellationToken.None);
-        Assert.Equal(("A03-B1", 1), (b1.Code, b1.BaseNumber));
-        Assert.Equal(("A03-B2", 2, b1.Id), (b2.Code, b2.BaseNumber, b2.DerivedFromBaseId));
+        var b2 = await service.RegisterBaseAsync(owner, "Base + rutile", null, Base, "A3-B1", "Original base + 2% rutile", owner.Id, CancellationToken.None);
+        Assert.Equal(("A3-B1", 1), (b1.Code, b1.BaseNumber));
+        Assert.Equal(("A3-B2", 2, b1.Id), (b2.Code, b2.BaseNumber, b2.DerivedFromBaseId));
 
         var r1 = await service.RegisterVariationAsync(b1, "0.1% cobalt", null, [new("Cobalt carbonate", 0.1m, "%")], owner.Id, CancellationToken.None);
         var r2 = await service.RegisterVariationAsync(b1, "0.2% cobalt", null, [new("Cobalt carbonate", 0.2m, "%")], owner.Id, CancellationToken.None);
         var other = await service.RegisterVariationAsync(b2, "plain", null, [], owner.Id, CancellationToken.None);
-        Assert.Equal("A03-B1-001", r1.Code);
-        Assert.Equal("A03-B1-002", r2.Code);
-        Assert.Equal("A03-B2-001", other.Code);           // numbering is per base
-        Assert.Contains("\"baseCode\":\"A03-B1\"", r1.RecipeJson);
+        Assert.Equal("A3-B1-1", r1.Code);
+        Assert.Equal("A3-B1-2", r2.Code);
+        Assert.Equal("A3-B2-1", other.Code);           // numbering is per base
+        Assert.Contains("\"baseCode\":\"A3-B1\"", r1.RecipeJson);
         Assert.Contains("Cobalt carbonate", r1.RecipeJson);
     }
 
@@ -88,13 +95,13 @@ public sealed class LabCodeServiceTests
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
-        var owner = await UserAsync(db, "A03");
+        var owner = await UserAsync(db, "A3");
         var b1 = await service.RegisterBaseAsync(owner, "Base", null, Base, null, null, owner.Id, CancellationToken.None);
         var r1 = await service.RegisterVariationAsync(b1, "one", null, [], owner.Id, CancellationToken.None);
         r1.IsActive = false; r1.OutcomeNote = "failed: crawled"; await db.SaveChangesAsync();
         var r2 = await service.RegisterVariationAsync(b1, "two", null, [], owner.Id, CancellationToken.None);
-        Assert.Equal("A03-B1-002", r2.Code);
-        Assert.Equal("A03-B1-001", (await db.Recipes.SingleAsync(x => x.Id == r1.Id)).Code); // still assigned to the failed test
+        Assert.Equal("A3-B1-2", r2.Code);
+        Assert.Equal("A3-B1-1", (await db.Recipes.SingleAsync(x => x.Id == r1.Id)).Code); // still assigned to the failed test
     }
 
     [Fact]
@@ -102,13 +109,13 @@ public sealed class LabCodeServiceTests
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
-        var owner = await UserAsync(db, "A03");
+        var owner = await UserAsync(db, "A3");
         var b1 = await service.RegisterBaseAsync(owner, "Base", null, Base, null, null, owner.Id, CancellationToken.None);
-        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "999th", BaseGlazeId = b1.Id, RecipeNumber = 999, Code = "A03-B1-999" }); await db.SaveChangesAsync();
+        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "999th", BaseGlazeId = b1.Id, RecipeNumber = 999, Code = "A3-B1-999" }); await db.SaveChangesAsync();
         var thousandth = await service.RegisterVariationAsync(b1, "1000th", null, [], owner.Id, CancellationToken.None);
-        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "last", BaseGlazeId = b1.Id, RecipeNumber = 2000, Code = "A03-B1-2000" }); await db.SaveChangesAsync();
+        db.Recipes.Add(new Recipe { Id = Guid.NewGuid(), Name = "last", BaseGlazeId = b1.Id, RecipeNumber = 2000, Code = "A3-B1-2000" }); await db.SaveChangesAsync();
         var ex = await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterVariationAsync(b1, "overflow", null, [], owner.Id, CancellationToken.None));
-        Assert.Equal("A03-B1-1000", thousandth.Code);
+        Assert.Equal("A3-B1-1000", thousandth.Code);
         Assert.Equal(("base_full", 409), (ex.Code, ex.StatusCode));
     }
 
@@ -117,8 +124,8 @@ public sealed class LabCodeServiceTests
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
-        var owner = await UserAsync(db, "A03");
-        db.BaseGlazes.Add(new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = owner.Id, ParticipantCode = "A03", BaseNumber = 999, Code = "A03-B999", Name = "last", FormulationJson = "[]" });
+        var owner = await UserAsync(db, "A3");
+        db.BaseGlazes.Add(new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = owner.Id, ParticipantCode = "A3", BaseNumber = 999, Code = "A3-B999", Name = "last", FormulationJson = "[]" });
         await db.SaveChangesAsync();
         var ex = await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "one more", null, Base, null, null, owner.Id, CancellationToken.None));
         Assert.Equal(("participant_full", 409), (ex.Code, ex.StatusCode));
@@ -134,14 +141,14 @@ public sealed class LabCodeServiceTests
         Assert.Equal("participant_code_missing", ex.Code);
 
         await service.AssignParticipantCodeAsync(nobody, "a04", CancellationToken.None);
-        Assert.Equal("A04", nobody.ParticipantCode);
+        Assert.Equal("A4", nobody.ParticipantCode);
         await db.SaveChangesAsync();
         var another = await UserAsync(db, null);
-        Assert.Equal("participant_code_taken", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(another, "A04", CancellationToken.None))).Code);
-        Assert.Equal("invalid_participant_code", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(another, "A4", CancellationToken.None))).Code);
+        Assert.Equal("participant_code_taken", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(another, "A4", CancellationToken.None))).Code);
+        Assert.Equal("invalid_participant_code", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(another, "A100", CancellationToken.None))).Code);
 
         await service.RegisterBaseAsync(nobody, "Base", null, Base, null, null, nobody.Id, CancellationToken.None);
-        Assert.Equal("participant_code_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(nobody, "A05", CancellationToken.None))).Code);
+        Assert.Equal("participant_code_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => service.AssignParticipantCodeAsync(nobody, "A5", CancellationToken.None))).Code);
     }
 
     [Fact]
@@ -149,10 +156,10 @@ public sealed class LabCodeServiceTests
     {
         await using var db = NewDb();
         var service = new LabCodeService(db);
-        var owner = await UserAsync(db, "A03");
+        var owner = await UserAsync(db, "A3");
         await service.RegisterBaseAsync(owner, "Base", null, Base, null, null, owner.Id, CancellationToken.None);
-        Assert.Equal("change_note_required", (await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "B2", null, Base, "A03-B1", null, owner.Id, CancellationToken.None))).Code);
-        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "B2", null, Base, "A03-B9", "x", owner.Id, CancellationToken.None))).Code);
+        Assert.Equal("change_note_required", (await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "B2", null, Base, "A3-B1", null, owner.Id, CancellationToken.None))).Code);
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "B2", null, Base, "A3-B9", "x", owner.Id, CancellationToken.None))).Code);
         Assert.Equal("invalid_unit", (await Assert.ThrowsAsync<LabCodeException>(() => service.RegisterBaseAsync(owner, "B2", null, [new("Silica", 1, "cups")], null, null, owner.Id, CancellationToken.None))).Code);
     }
 
@@ -174,7 +181,7 @@ public sealed class BaseGlazeEditTests
     {
         public GlazionDbContext Db { get; } = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-edit-" + Guid.NewGuid()).Options);
         public AppUser Admin { get; } = new() { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
-        public AppUser Ada { get; } = new() { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
+        public AppUser Ada { get; } = new() { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A1" };
         public LabCodeService LabCodes { get; }
         public Glazion.Api.Controllers.AdminController Controller { get; }
         public UmfCalculationService Umf { get; }
@@ -236,7 +243,7 @@ public sealed class BaseGlazeEditTests
         Assert.NotNull(result.Base.UpdatedAt);
         var rebuilt = await f.Db.Recipes.AsNoTracking().Where(r => r.BaseGlazeId == b.Id).OrderBy(r => r.RecipeNumber).ToListAsync();
         Assert.Equal(["Custer Feldspar 45", "Silica 25", "Vapenec Whiting 20", "Kaolin 10", "Ochre 4"], FullRows(rebuilt[1]));
-        Assert.Equal("A01-B1", JsonDocument.Parse(rebuilt[0].RecipeJson).RootElement.GetProperty("baseCode").GetString());
+        Assert.Equal("A1-B1", JsonDocument.Parse(rebuilt[0].RecipeJson).RootElement.GetProperty("baseCode").GetString());
         var latest = await f.Db.RecipeCalculationResults.Where(x => x.RecipeId == variations[0].Id).OrderByDescending(x => x.CreatedAt).FirstAsync();
         Assert.NotEqual(before.SnapshotId, latest.Id);                              // a new snapshot from the corrected rows
         Assert.False(await f.Db.RecipeCalculationResults.AnyAsync(x => x.RecipeId == variations[1].Id)); // never calculated: left for later
@@ -246,9 +253,9 @@ public sealed class BaseGlazeEditTests
     public async Task Whoever_mixes_a_cup_experiment_can_read_its_base_even_when_the_base_is_someone_elses()
     {
         await using var f = new Fixture();
-        var (b, _) = await f.InitAsync(); // A01-B1 is Ada's, with two variations
-        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
-        var cy = new AppUser { Id = Guid.NewGuid(), Username = "cy", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A03" };
+        var (b, _) = await f.InitAsync(); // A1-B1 is Ada's, with two variations
+        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A2" };
+        var cy = new AppUser { Id = Guid.NewGuid(), Username = "cy", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A3" };
         f.Db.Users.AddRange(bea, cy);
         var experiment = new Experiment { Id = Guid.NewGuid(), BaseGlazeId = b.Id, ParticipantUserId = bea.Id, Name = "Cups", CreatedBy = f.Admin.Id };
         f.Db.Experiments.Add(experiment);
@@ -266,43 +273,43 @@ public sealed class BaseGlazeEditTests
         static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
 
         // The owner sees the base with its variations; the one mixing its cups sees the base recipe only.
-        var owners = Unwrap(await As(f.Ada).MyBase("A01-B1", CancellationToken.None));
+        var owners = Unwrap(await As(f.Ada).MyBase("A1-B1", CancellationToken.None));
         Assert.Equal(2, owners.Recipes!.Count);
         var mixers = Unwrap(await As(bea).MyBase("a01-b1", CancellationToken.None));
-        Assert.Equal(("A01-B1", 4), (mixers.Code, mixers.Formulation.Count));
+        Assert.Equal(("A1-B1", 4), (mixers.Code, mixers.Formulation.Count));
         Assert.Null(mixers.Recipes);
-        Assert.Equal("A01-B1", Assert.Single((await As(bea).MyBases(null, null, CancellationToken.None)).Items).Code);
+        Assert.Equal("A1-B1", Assert.Single((await As(bea).MyBases(null, null, CancellationToken.None)).Items).Code);
 
         // Anyone else is still refused, and so is the mixer once the experiment is deleted.
-        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(cy).MyBase("A01-B1", CancellationToken.None))).Code);
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(cy).MyBase("A1-B1", CancellationToken.None))).Code);
         Assert.Empty((await As(cy).MyBases(null, null, CancellationToken.None)).Items);
         experiment.DeletedAt = DateTimeOffset.UtcNow;
         await f.Db.SaveChangesAsync();
-        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(bea).MyBase("A01-B1", CancellationToken.None))).Code);
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => As(bea).MyBase("A1-B1", CancellationToken.None))).Code);
     }
 
     [Fact]
     public async Task A_base_goes_to_another_participant_until_stage_1_starts()
     {
         await using var f = new Fixture();
-        var (started, _) = await f.InitAsync(); // A01-B1, with variations
-        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
+        var (started, _) = await f.InitAsync(); // A1-B1, with variations
+        var bea = new AppUser { Id = Guid.NewGuid(), Username = "bea", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A2" };
         f.Db.Users.Add(bea);
         await f.Db.SaveChangesAsync();
-        await f.LabCodes.RegisterBaseAsync(bea, "Bea's own", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A02-B1
-        var fresh = await f.LabCodes.RegisterBaseAsync(f.Ada, "Not started", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A01-B2
+        await f.LabCodes.RegisterBaseAsync(bea, "Bea's own", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A2-B1
+        var fresh = await f.LabCodes.RegisterBaseAsync(f.Ada, "Not started", null, Leach, null, null, f.Admin.Id, CancellationToken.None); // A1-B2
         var experiment = new Experiment { Id = Guid.NewGuid(), BaseGlazeId = fresh.Id, ParticipantUserId = f.Ada.Id, Name = "Cups", CreatedBy = f.Admin.Id };
         f.Db.Experiments.Add(experiment);
         await f.Db.SaveChangesAsync();
 
-        var moved = await f.EditAsync("A01-B2", new UpdateBaseGlazeRequest("Not started yet", null, null, null, ParticipantCode: "a02"));
-        Assert.Equal(("A02-B2", "A02", "Not started yet"), (moved.Base.Code, moved.Base.ParticipantCode, moved.Base.Name));
+        var moved = await f.EditAsync("A1-B2", new UpdateBaseGlazeRequest("Not started yet", null, null, null, ParticipantCode: "a02"));
+        Assert.Equal(("A2-B2", "A2", "Not started yet"), (moved.Base.Code, moved.Base.ParticipantCode, moved.Base.Name));
         Assert.Equal(bea.Id, (await f.Db.Experiments.AsNoTracking().SingleAsync(e => e.Id == experiment.Id)).ParticipantUserId);
 
         // Started (its recipes carry the code): it stays.
-        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync(started.Code, new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "A02")));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync(started.Code, new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "A2")));
         Assert.Equal((409, "base_started"), (refused.StatusCode, refused.Code));
-        Assert.Equal("participant_not_found", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A02-B2", new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "Z99")))).Code);
+        Assert.Equal("participant_not_found", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A2-B2", new UpdateBaseGlazeRequest(null, null, null, null, ParticipantCode: "Z99")))).Code);
     }
 
     [Fact]
@@ -391,14 +398,14 @@ public sealed class BaseGlazeEditTests
         f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
             StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
-        Assert.False((await f.GetAsync("A01-B1")).FormulationEditable);
+        Assert.False((await f.GetAsync("A1-B1")).FormulationEditable);
 
-        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 100, "%")], null)));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 100, "%")], null)));
         Assert.Equal((409, "base_in_use"), (refused.StatusCode, refused.Code));
-        Assert.Contains("A01-B1-002", refused.Message);
+        Assert.Contains("A1-B1-2", refused.Message);
 
         // The same rows again (or no rows) is not a change; the other fields go through.
-        var renamed = await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest("Leach clear", "Satin in reduction", Leach, "Typo fixed"));
+        var renamed = await f.EditAsync("A1-B1", new UpdateBaseGlazeRequest("Leach clear", "Satin in reduction", Leach, "Typo fixed"));
         Assert.Equal(("Leach clear", "Satin in reduction", "Typo fixed", 0), (renamed.Base.Name, renamed.Base.Description, renamed.Base.ChangeNote, renamed.VariationsRebuilt));
         Assert.Equal(["Custer Feldspar 40", "Silica 30", "Vapenec Whiting 20", "Kaolin 10", "Ochre 4"], FullRows(await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[1].Id)));
     }
@@ -417,8 +424,8 @@ public sealed class BaseGlazeEditTests
         task.StartedAt = DateTimeOffset.UtcNow.AddMinutes(-5);
         task.DoneAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         await f.Db.SaveChangesAsync();
-        Assert.True((await f.GetAsync("A01-B1")).FormulationEditable);
-        Assert.Equal(2, (await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, changed, null))).VariationsRebuilt);
+        Assert.True((await f.GetAsync("A1-B1")).FormulationEditable);
+        Assert.Equal(2, (await f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, changed, null))).VariationsRebuilt);
         var changedAt = (await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == variations[0].Id)).MixChangedAt;
         Assert.True(changedAt > task.StartedAt); // the participant who started it is told (TileTaskDto.recipeChangedAt)
 
@@ -426,11 +433,11 @@ public sealed class BaseGlazeEditTests
         task.ApprovedAt = DateTimeOffset.UtcNow;
         task.CancelledAt = DateTimeOffset.UtcNow;
         await f.Db.SaveChangesAsync();
-        var base1 = await f.GetAsync("A01-B1");
-        Assert.Equal((false, "A01-B1-001 has been checked and approved"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
-        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, Leach, null)));
+        var base1 = await f.GetAsync("A1-B1");
+        Assert.Equal((false, "A1-B1-1 has been checked and approved"), (base1.FormulationEditable, Assert.Single(base1.FormulationLockedBecause!)));
+        var refused = await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, Leach, null)));
         Assert.Equal("base_in_use", refused.Code);
-        Assert.Contains("A01-B1-001 has been checked and approved", refused.Message);
+        Assert.Contains("A1-B1-1 has been checked and approved", refused.Message);
     }
 
     [Fact]
@@ -456,7 +463,7 @@ public sealed class BaseGlazeEditTests
         task.ApprovedAt = DateTimeOffset.UtcNow;
         await f.Db.SaveChangesAsync();
         var locked = Unwrap(await f.Controller.GetRecipe(variations[0].Id, CancellationToken.None));
-        Assert.Equal((false, "A01-B1-001 has been checked and approved"), (locked.MixEditable, Assert.Single(locked.MixLockedBecause!)));
+        Assert.Equal((false, "A1-B1-1 has been checked and approved"), (locked.MixEditable, Assert.Single(locked.MixLockedBecause!)));
         Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.Controller.UpdateRecipeDetails(variations[0].Id,
             new UpdateRecipeDetailsRequest(null, null, null, Additions: [new MaterialRow("Ochre", 5, "%")]), f.Umf, CancellationToken.None))).Code);
     }
@@ -474,9 +481,9 @@ public sealed class BaseGlazeEditTests
         Assert.NotNull(deleted.DeletedAt);
         Assert.False(deleted.IsActive);
         Assert.NotNull((await f.Db.TileTasks.AsNoTracking().SingleAsync(t => t.Id == task.Id)).CancelledAt);
-        Assert.Equal(["A01-B1-001"], (await f.GetAsync("A01-B1")).Recipes!.Select(r => r.Code));
+        Assert.Equal(["A1-B1-1"], (await f.GetAsync("A1-B1")).Recipes!.Select(r => r.Code));
         // The number stays taken: the next variation is 003, not 002.
-        Assert.Equal("A01-B1-003", (await f.LabCodes.RegisterVariationAsync(b, "+ 6% ochre", null, [new MaterialRow("Ochre", 6, "%")], f.Ada.Id, CancellationToken.None)).Code);
+        Assert.Equal("A1-B1-3", (await f.LabCodes.RegisterVariationAsync(b, "+ 6% ochre", null, [new MaterialRow("Ochre", 6, "%")], f.Ada.Id, CancellationToken.None)).Code);
 
         var restored = Unwrap(await f.Controller.RestoreRecipe(variations[1].Id, CancellationToken.None));
         Assert.Equal((null, true), (restored.DeletedAt, restored.IsActive));
@@ -498,16 +505,16 @@ public sealed class BaseGlazeEditTests
         var (b, variations) = await f.InitAsync();
         Unwrap(await f.Controller.DeleteRecipe(variations[0].Id, CancellationToken.None)); // deleted on its own first
 
-        var deleted = Unwrap(await f.Controller.DeleteBase("A01-B1", CancellationToken.None));
+        var deleted = Unwrap(await f.Controller.DeleteBase("A1-B1", CancellationToken.None));
         Assert.NotNull(deleted.DeletedAt);
         Assert.All(await f.Db.Recipes.AsNoTracking().Where(r => r.BaseGlazeId == b.Id).ToListAsync(), r => Assert.NotNull(r.DeletedAt));
         Assert.Equal("base_deleted", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.RegisterVariationAsync(b, "x", null, [], f.Ada.Id, CancellationToken.None))).Code);
         Assert.Equal("base_deleted", (await Assert.ThrowsAsync<LabCodeException>(() => f.Controller.RestoreRecipe(variations[1].Id, CancellationToken.None))).Code);
 
-        var restored = Unwrap(await f.Controller.RestoreBase("A01-B1", CancellationToken.None));
+        var restored = Unwrap(await f.Controller.RestoreBase("A1-B1", CancellationToken.None));
         Assert.Null(restored.DeletedAt);
         // Only what was deleted with the base comes back; the variation deleted before stays deleted.
-        Assert.Equal(["A01-B1-002"], restored.Recipes!.Select(r => r.Code));
+        Assert.Equal(["A1-B1-2"], restored.Recipes!.Select(r => r.Code));
     }
 
     private static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
@@ -540,7 +547,7 @@ public sealed class BaseGlazeEditTests
     {
         await using var f = new Fixture();
         var (_, variations) = await f.InitAsync();
-        var edited = await f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "10", "reduction"));
+        var edited = await f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, null, null, "10", "reduction"));
         Assert.Equal(("10", "reduction"), (edited.Base.Cone, edited.Base.Atmosphere));
         await f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("11", null), CancellationToken.None);
         await f.Db.SaveChangesAsync();
@@ -549,7 +556,7 @@ public sealed class BaseGlazeEditTests
         f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[1].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
             StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
-        Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, null, null, "6", null)))).Code);
+        Assert.Equal("base_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, null, null, "6", null)))).Code);
         Assert.Equal("recipe_in_use", (await Assert.ThrowsAsync<LabCodeException>(() => f.LabCodes.SetRecipeFiringAsync(variations[1], new FiringInput("", null), CancellationToken.None))).Code);
         await f.LabCodes.SetRecipeFiringAsync(variations[0], new FiringInput("9", null), CancellationToken.None); // no tile of it approved: still free
         Assert.Equal("9", variations[0].Cone);
@@ -560,10 +567,10 @@ public sealed class BaseGlazeEditTests
     {
         await using var f = new Fixture();
         await f.InitAsync();
-        Assert.Equal("invalid_name", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest("  ", null, null, null)))).Code);
-        Assert.Equal("formulation_required", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [], null)))).Code);
-        Assert.Equal("invalid_unit", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A01-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 1, "cups")], null)))).Code);
-        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => f.EditAsync("A01-B9", new UpdateBaseGlazeRequest("x", null, null, null)))).Code);
+        Assert.Equal("invalid_name", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest("  ", null, null, null)))).Code);
+        Assert.Equal("formulation_required", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, [], null)))).Code);
+        Assert.Equal("invalid_unit", (await Assert.ThrowsAsync<LabCodeException>(() => f.EditAsync("A1-B1", new UpdateBaseGlazeRequest(null, null, [new MaterialRow("Silica", 1, "cups")], null)))).Code);
+        Assert.Equal("base_not_found", (await Assert.ThrowsAsync<ApiProblemException>(() => f.EditAsync("A1-B9", new UpdateBaseGlazeRequest("x", null, null, null)))).Code);
     }
 
     [Fact]

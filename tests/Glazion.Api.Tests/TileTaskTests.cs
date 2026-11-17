@@ -17,10 +17,10 @@ public sealed class TileTaskTests
     {
         public GlazionDbContext Db { get; } = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("tasks-" + Guid.NewGuid()).Options);
         public AppUser Admin { get; } = new() { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
-        public AppUser Ada { get; } = new() { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
-        public AppUser Ben { get; } = new() { Id = Guid.NewGuid(), Username = "ben", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A02" };
+        public AppUser Ada { get; } = new() { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A1" };
+        public AppUser Ben { get; } = new() { Id = Guid.NewGuid(), Username = "ben", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A2" };
         public AppUser Pending { get; } = new() { Id = Guid.NewGuid(), Username = "new", Role = UserRole.User, Status = AccountStatus.Pending };
-        public Recipe Celadon { get; } = new() { Id = Guid.NewGuid(), Name = "Celadon", Code = "A01-B1-001" };
+        public Recipe Celadon { get; } = new() { Id = Guid.NewGuid(), Name = "Celadon", Code = "A1-B1-1" };
         public Recipe Shino { get; } = new() { Id = Guid.NewGuid(), Name = "Shino" };
         public TileTaskService Tasks { get; }
 
@@ -314,7 +314,7 @@ public sealed class TileTaskTests
     public async Task The_participants_list_carries_each_recipe_as_mixed()
     {
         await using var f = await new Fixture().InitAsync();
-        var baseGlaze = new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, ParticipantCode = "A01", BaseNumber = 1, Code = "A01-B1", Name = "Leach", Cone = "6", Atmosphere = "oxidation",
+        var baseGlaze = new BaseGlaze { Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, ParticipantCode = "A1", BaseNumber = 1, Code = "A1-B1", Name = "Leach", Cone = "6", Atmosphere = "oxidation",
             FormulationJson = """[{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Kaolin","amount":70,"unit":"%"}]""" };
         f.Db.BaseGlazes.Add(baseGlaze);
         var celadon = await f.Db.Recipes.SingleAsync(r => r.Id == f.Celadon.Id);
@@ -343,7 +343,7 @@ public sealed class TileTaskTests
         Assert.Null(Assert.Single(before).Recipe);
         Assert.Equal((TileTaskStage.Started, true), (started.Stage, started.Recipe is not null));
         var recipe = Assert.Single(list).Recipe!;
-        Assert.Equal(("A01-B1", "Leach", "6", "oxidation"), (recipe.BaseCode, recipe.BaseName, recipe.Cone, recipe.Atmosphere));
+        Assert.Equal(("A1-B1", "Leach", "6", "oxidation"), (recipe.BaseCode, recipe.BaseName, recipe.Cone, recipe.Atmosphere));
         Assert.Equal(["Silica", "Kaolin"], recipe.Base.Select(m => m.Name));
         Assert.Equal(("Ochre", 2m), (Assert.Single(recipe.Additions).Name, recipe.Additions[0].Amount));
         Assert.Equal(3, recipe.Materials.Count);
@@ -449,8 +449,8 @@ public sealed class RegisterBaseWithVariationsTests
     {
         await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-stages-" + Guid.NewGuid()).Options);
         var admin = new AppUser { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
-        var ryan = new AppUser { Id = Guid.NewGuid(), Username = "ryan", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P05" };
-        var olivia = new AppUser { Id = Guid.NewGuid(), Username = "olivia", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P04" };
+        var ryan = new AppUser { Id = Guid.NewGuid(), Username = "ryan", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P5" };
+        var olivia = new AppUser { Id = Guid.NewGuid(), Username = "olivia", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P4" };
         db.Users.AddRange(admin, ryan, olivia);
         await db.SaveChangesAsync();
         var labCodes = new LabCodeService(db);
@@ -472,15 +472,15 @@ public sealed class RegisterBaseWithVariationsTests
         {
             new("Cobalt Carbonate", null, 0.5, 0.5, null, null), new("Titanium Dioxide", "variable", 2, 1, 5, null), new("Chrome Oxide", "constant", null, null, null, 1)
         };
-        var cobaltTit = new RegisterBaseGlazeRequest("P05", null, "Cobalt Tit", null, [new MaterialRow("Alberta Slip", 25, "%"), new MaterialRow("Silica", 75, "%")], null, null, "6", "oxidation");
+        var cobaltTit = new RegisterBaseGlazeRequest("P5", null, "Cobalt Tit", null, [new MaterialRow("Alberta Slip", 25, "%"), new MaterialRow("Silica", 75, "%")], null, null, "6", "oxidation");
         var result = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
             new RegisterBaseWithVariationsRequest(cobaltTit, null, null, null, new Glazion.Api.Experiments.BaseExperimentRequest(ryan.Id, 10, null, null, null, null, null, stages)),
             tasks, experiments, CancellationToken.None)).Result!).Value!;
 
-        Assert.Equal("P05-B1", result.Base.Code);
+        Assert.Equal("P5-B1", result.Base.Code);
         Assert.Empty(result.Variations); // the codes are given as each step starts
         var e = result.Experiment!;
-        Assert.Equal(("Cobalt Tit", "P05-B1", ryan.Id, 10), (e.Name, e.BaseCode, e.ParticipantUserId, e.CupCount));
+        Assert.Equal(("Cobalt Tit", "P5-B1", ryan.Id, 10), (e.Name, e.BaseCode, e.ParticipantUserId, e.CupCount));
         Assert.Equal(["Cobalt Carbonate", "Titanium Dioxide", "Chrome Oxide"], e.Stages.Select(s => s.Material));
         Assert.Equal((0, 3), (e.Progress.StepsDone, e.Progress.StepsTotal)); // one round per stage
         Assert.Equal(e.Id, Assert.Single(await experiments.ListAsync(null, false, CancellationToken.None, "p05-b1")).Id);
@@ -495,7 +495,7 @@ public sealed class RegisterBaseWithVariationsTests
         await experiments.CancelStepAsync(e.Id, olivia.Id, false, CancellationToken.None);
 
         // Deleting the base takes its experiment from the participant; restoring brings it back.
-        var baseGlaze = await db.BaseGlazes.SingleAsync(b => b.Code == "P05-B1");
+        var baseGlaze = await db.BaseGlazes.SingleAsync(b => b.Code == "P5-B1");
         await labCodes.DeleteBaseAsync(baseGlaze, admin.Id, CancellationToken.None);
         Assert.Empty(await experiments.ListAsync(olivia.Id, false, CancellationToken.None));
         await labCodes.RestoreBaseAsync(baseGlaze, admin.Id, CancellationToken.None);
@@ -513,7 +513,7 @@ public sealed class RegisterBaseWithVariationsTests
     {
         await using var db = new GlazionDbContext(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("base-flow-" + Guid.NewGuid()).Options);
         var admin = new AppUser { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
-        var ada = new AppUser { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A01" };
+        var ada = new AppUser { Id = Guid.NewGuid(), Username = "ada", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A1" };
         db.Users.AddRange(admin, ada);
         await db.SaveChangesAsync();
         var tasks = new TileTaskService(db, Options.Create(new IngestionOptions()), NullLogger<TileTaskService>.Instance);
@@ -537,33 +537,33 @@ public sealed class RegisterBaseWithVariationsTests
             new RegisterBaseWithVariationsRequest(bamboo, null, [Iron(1), Iron(2), Iron(3)], new AssignVariationsRequest(ada.Id, ["porcelain"], due, "Dip, two coats")),
             tasks, experiments, CancellationToken.None)).Result!).Value!;
 
-        Assert.Equal("A01-B1", result.Base.Code);
-        Assert.Equal(["A01-B1-001", "A01-B1-002", "A01-B1-003"], result.Variations.Select(v => v.Code));
+        Assert.Equal("A1-B1", result.Base.Code);
+        Assert.Equal(["A1-B1-1", "A1-B1-2", "A1-B1-3"], result.Variations.Select(v => v.Code));
         Assert.Equal(3, result.Assigned!.Created.Count);
         Assert.All(result.Assigned.Created, t => Assert.Equal(("porcelain", ada.Id, (DateOnly?)due), (t.ClayBody, t.AssignedUserId, t.DueOn)));
 
         // A second series on the same base, without assigning: numbered on from the first.
         var more = (RegisterBaseWithVariationsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await controller.RegisterBaseWithVariations(
             new RegisterBaseWithVariationsRequest(null, "a01-b1", [Iron(4)], null), tasks, experiments, CancellationToken.None)).Result!).Value!;
-        Assert.Equal("A01-B1-004", Assert.Single(more.Variations).Code);
+        Assert.Equal("A1-B1-4", Assert.Single(more.Variations).Code);
         Assert.Null(more.Assigned);
 
         // The Recipes page: "bamboo" finds the base's variations, each with who has it and how far it has got.
         Task<PagedResult<RecipeDto>> List(string? search = null, Guid? user = null, bool? assigned = null, TileTaskStage? stage = null) =>
             controller.Recipes(null, null, null, search, null, user, assigned, stage, null, tasks, CancellationToken.None);
         var bambooRecipes = await List("bamboo");
-        Assert.Equal(["A01-B1-004", "A01-B1-003", "A01-B1-002", "A01-B1-001"], bambooRecipes.Items.Select(r => r.Code));
+        Assert.Equal(["A1-B1-4", "A1-B1-3", "A1-B1-2", "A1-B1-1"], bambooRecipes.Items.Select(r => r.Code));
         Assert.All(bambooRecipes.Items, r => Assert.Equal("Bamboo", r.BaseName));
-        var first = bambooRecipes.Items.Single(r => r.Code == "A01-B1-001");
+        var first = bambooRecipes.Items.Single(r => r.Code == "A1-B1-1");
         Assert.Equal(("ada", TileTaskStage.Assigned, "porcelain"), (first.Tasks![0].AssignedUsername, first.Tasks[0].Stage, first.Tasks[0].ClayBody));
-        Assert.Empty(bambooRecipes.Items.Single(r => r.Code == "A01-B1-004").Tasks!);
-        Assert.Equal(["A01-B1-004"], (await List(assigned: false)).Items.Select(r => r.Code));
+        Assert.Empty(bambooRecipes.Items.Single(r => r.Code == "A1-B1-4").Tasks!);
+        Assert.Equal(["A1-B1-4"], (await List(assigned: false)).Items.Select(r => r.Code));
         Assert.Equal(3, (await List(user: ada.Id)).Items.Count);
         Assert.Equal(3, (await List(stage: TileTaskStage.Assigned)).Items.Count);
         Assert.Empty((await List(stage: TileTaskStage.Approved)).Items);
 
         // Either a new base or an existing one, and nothing to assign without variations.
-        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(bamboo, "A01-B1", null, null), tasks, experiments, CancellationToken.None));
-        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(null, "A01-B1", [], new AssignVariationsRequest(ada.Id, null, null, null)), tasks, experiments, CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(bamboo, "A1-B1", null, null), tasks, experiments, CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => controller.RegisterBaseWithVariations(new RegisterBaseWithVariationsRequest(null, "A1-B1", [], new AssignVariationsRequest(ada.Id, null, null, null)), tasks, experiments, CancellationToken.None));
     }
 }

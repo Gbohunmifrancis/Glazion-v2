@@ -76,7 +76,8 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
         var userId = User.GetUserId();
         var ordered = db.BaseGlazes.AsNoTracking()
             .Where(x => x.DeletedAt == null && (x.OwnerUserId == userId || db.Experiments.Any(e => e.BaseGlazeId == x.Id && e.ParticipantUserId == userId && e.DeletedAt == null)))
-            .OrderBy(x => x.Code).Select(x => x.Id);
+            // In number order (codes have no zeros in front, so U1-B10 would sort before U1-B2 as text).
+            .OrderBy(x => x.ParticipantCode.Length).ThenBy(x => x.ParticipantCode).ThenBy(x => x.BaseNumber).Select(x => x.Id);
         return Paging.PageAsync(ordered, cursor, pageSize, ids => Views.BasesAsync(db, ids, cancellationToken), cancellationToken);
     }
 
@@ -96,7 +97,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     public async Task<ActionResult<BaseGlazeResponse>> MyBase(string code, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var found = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == code.Trim().ToUpperInvariant() && x.DeletedAt == null)
+        var found = await db.BaseGlazes.AsNoTracking().Where(x => x.Code == LabCode.BaseKey(code) && x.DeletedAt == null)
             .Select(x => new { x.Id, Mine = x.OwnerUserId == userId, Mixing = db.Experiments.Any(e => e.BaseGlazeId == x.Id && e.ParticipantUserId == userId && e.DeletedAt == null) })
             .SingleOrDefaultAsync(cancellationToken);
         if (found is null || !(found.Mine || found.Mixing)) throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
@@ -109,7 +110,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     public async Task<ActionResult<RecipeDto>> RegisterMyVariation(string code, RegisterVariationRequest request, CancellationToken cancellationToken)
     {
         var userId = User.GetUserId();
-        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId, cancellationToken)
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == LabCode.BaseKey(code) && x.OwnerUserId == userId, cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
         var recipe = (await labCodes.RegisterVariationsAsync(baseGlaze, [new VariationInput(request.Name, request.Description, request.Additions ?? [], new FiringInput(request.Cone, request.Atmosphere))],
             userId, cancellationToken))[0];
@@ -122,7 +123,7 @@ public sealed class MeController(GlazionDbContext db, LabCodeService labCodes) :
     {
         var userId = User.GetUserId();
         if (request.CaptureCodeId is not null) throw ApiProblems.Validation("captureCodeId", "Only an administrator assigns recipes to capture codes.");
-        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant() && x.OwnerUserId == userId, cancellationToken)
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == LabCode.BaseKey(code) && x.OwnerUserId == userId, cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} is not in your register.");
         var recipes = await labCodes.RegisterVariationsAsync(baseGlaze, AdminController.ToInputs(request), userId, cancellationToken);
         return StatusCode(201, recipes.Select(r => Views.Recipe(r, baseGlaze.Code)).ToList());

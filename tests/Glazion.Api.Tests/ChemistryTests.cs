@@ -370,8 +370,8 @@ public sealed class UmfCalculationServiceTests
     {
         await using var db = NewDb();
         var owner = Guid.NewGuid();
-        var recipe = new Recipe { Id = Guid.CreateVersion7(), Name = "A03-B1-001", Code = "A03-B1-001", OwnerUserId = owner,
-            RecipeJson = """{"baseCode":"A03-B1","full":[{"rawName":"Custer Feldspar","amount":40,"unit":"%"},{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Vapenec Whiting","amount":20,"unit":"%"},{"rawName":"Kaolin","amount":10,"unit":"%"}]}""" };
+        var recipe = new Recipe { Id = Guid.CreateVersion7(), Name = "A3-B1-1", Code = "A3-B1-1", OwnerUserId = owner,
+            RecipeJson = """{"baseCode":"A3-B1","full":[{"rawName":"Custer Feldspar","amount":40,"unit":"%"},{"rawName":"Silica","amount":30,"unit":"%"},{"rawName":"Vapenec Whiting","amount":20,"unit":"%"},{"rawName":"Kaolin","amount":10,"unit":"%"}]}""" };
         var image = new ImageAsset { Id = Guid.CreateVersion7(), SourceType = ImageSourceType.UserUpload, UploadId = Guid.NewGuid(), OriginalKey = "k", DeclaredContentType = "image/jpeg",
             ApprovalStatus = ApprovalStatus.Approved, QualityStatus = QualityStatus.Passed, ChemistryStatus = ChemistryStatus.Pending, SourceVersion = 3 };
         db.Recipes.Add(recipe); db.ImageAssets.Add(image); db.RecipeImages.Add(new RecipeImage { RecipeId = recipe.Id, ImageId = image.Id, Verified = true });

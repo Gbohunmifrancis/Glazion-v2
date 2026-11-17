@@ -144,7 +144,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
         if (participantUserId is { } userId) query = query.Where(x => x.ParticipantUserId == userId);
         if (!string.IsNullOrWhiteSpace(baseCode))
         {
-            var code = baseCode.Trim().ToUpperInvariant();
+            var code = LabCode.BaseKey(baseCode);
             query = query.Where(x => x.BaseGlaze.Code == code);
         }
         var ids = await query.OrderByDescending(x => x.CreatedAt).Select(x => x.Id).Take(200).ToListAsync(cancellationToken);
@@ -430,7 +430,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
     private async Task<BaseGlaze> BaseAsync(string? code, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(code)) throw ApiProblems.Validation("baseCode", "Choose the base glaze the cups are made of.");
-        var normalized = code.Trim().ToUpperInvariant();
+        var normalized = LabCode.BaseKey(code);
         return await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == normalized && x.DeletedAt == null, cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
     }

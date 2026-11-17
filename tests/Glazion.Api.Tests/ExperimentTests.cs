@@ -86,7 +86,7 @@ public sealed class ExperimentServiceTests
     {
         public GlazionDbContext Db { get; } = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("experiments-" + Guid.NewGuid()).Options);
         public AppUser Admin { get; } = new() { Id = Guid.NewGuid(), Username = "admin", Role = UserRole.Admin, Status = AccountStatus.Active };
-        public AppUser Emily { get; } = new() { Id = Guid.NewGuid(), Username = "emily", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P02" };
+        public AppUser Emily { get; } = new() { Id = Guid.NewGuid(), Username = "emily", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P2" };
         public LabCodeService LabCodes { get; }
         public ExperimentService Experiments { get; }
         public BaseGlaze Base { get; private set; } = null!;
@@ -123,7 +123,7 @@ public sealed class ExperimentServiceTests
 
         e = await f.Experiments.StartStepAsync(e.Id, f.Emily.Id, false, CancellationToken.None);
         Assert.NotNull(e.Current!.Id);
-        Assert.Equal(["P02-B1-001", "P02-B1-002", "P02-B1-003"], e.Current.Cups.Select(c => c.RecipeCode));
+        Assert.Equal(["P2-B1-1", "P2-B1-2", "P2-B1-3"], e.Current.Cups.Select(c => c.RecipeCode));
         Assert.Equal([0.5, 1.0, 1.5], e.Current.Cups.Select(c => c.AddGrams!.Value));
         Assert.Equal("B1 + 0.5% Cobalt Carbonate", e.Current.Cups[0].RecipeName);
         // Saying Start twice returns the open step.
@@ -258,10 +258,10 @@ public sealed class ExperimentServiceTests
     public async Task A_user_created_without_a_code_gets_the_next_free_one()
     {
         await using var f = await new Fixture().InitAsync(); // Emily is P02
-        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "hannah", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P06" });
-        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "ana", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A03" });
+        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "hannah", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "P6" });
+        f.Db.Users.Add(new AppUser { Id = Guid.NewGuid(), Username = "ana", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A3" });
         await f.Db.SaveChangesAsync();
-        Assert.Equal("P07", await f.LabCodes.NextParticipantCodeAsync(CancellationToken.None));
+        Assert.Equal("P7", await f.LabCodes.NextParticipantCodeAsync(CancellationToken.None));
     }
 
     [Fact]

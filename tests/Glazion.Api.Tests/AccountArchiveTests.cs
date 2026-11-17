@@ -36,9 +36,9 @@ public sealed class AccountArchiveTests : IAsyncDisposable
     /// <summary>Ada, with a conversation, a search and a tile, who then deletes her account.</summary>
     private async Task<(AppUser Ada, Guid ArchiveId)> DeletedAdaAsync()
     {
-        var ada = new AppUser { Id = Guid.NewGuid(), Username = "ada", DisplayName = "Ada Potter", Email = "ada@example.com", ParticipantCode = "A01", Role = UserRole.User,
+        var ada = new AppUser { Id = Guid.NewGuid(), Username = "ada", DisplayName = "Ada Potter", Email = "ada@example.com", ParticipantCode = "A1", Role = UserRole.User,
             Status = AccountStatus.Active, PasswordHash = _passwords.Hash("correct-horse") };
-        var recipe = new Recipe { Id = Guid.NewGuid(), Name = "Celadon", Code = "A01-B1-001" };
+        var recipe = new Recipe { Id = Guid.NewGuid(), Name = "Celadon", Code = "A1-B1-1" };
         var conversation = new Conversation { Id = Guid.NewGuid(), OwnerUserId = ada.Id, Title = "Crazing" };
         _db.AddRange(_admin, ada, recipe, conversation,
             new ChatMessage { Id = Guid.NewGuid(), ConversationId = conversation.Id, Role = "user", Content = "Why does my glaze craze?" },
@@ -59,7 +59,7 @@ public sealed class AccountArchiveTests : IAsyncDisposable
         Assert.Equal(("ada", "ada@example.com", 1, 1), (listed.Username, listed.Email, listed.Tasks, listed.Conversations));
 
         var restored = await Archive.RestoreAsync(archiveId, new RestoreAccountRequest(null), _admin.Id, CancellationToken.None);
-        Assert.Equal(("ada", "Ada Potter", "ada@example.com", "A01", AccountStatus.Active), (restored.User.Username, restored.User.DisplayName, restored.User.Email, restored.User.ParticipantCode, restored.User.AccountStatus));
+        Assert.Equal(("ada", "Ada Potter", "ada@example.com", "A1", AccountStatus.Active), (restored.User.Username, restored.User.DisplayName, restored.User.Email, restored.User.ParticipantCode, restored.User.AccountStatus));
         Assert.True(restored.PasswordLinkEmailed);
         Assert.Empty(await _db.DeletedAccountArchives.ToListAsync());
         Assert.Null((await _db.Users.SingleAsync(x => x.Id == ada.Id)).DeletedAt);
@@ -120,11 +120,11 @@ public sealed class AccountArchiveTests : IAsyncDisposable
         Assert.Equal($"glazion-account-ada-{DateTimeOffset.UtcNow:yyyy-MM-dd}.json", fileName);
         using var json = JsonDocument.Parse(content);
         var root = json.RootElement;
-        Assert.Equal(("deleted", "ada", "ada@example.com", "A01"),
+        Assert.Equal(("deleted", "ada", "ada@example.com", "A1"),
             (root.GetProperty("account").GetProperty("state").GetString(), root.GetProperty("account").GetProperty("username").GetString(),
              root.GetProperty("account").GetProperty("email").GetString(), root.GetProperty("account").GetProperty("participantCode").GetString()));
         Assert.Equal("Why does my glaze craze?", root.GetProperty("conversations")[0].GetProperty("messages")[0].GetProperty("text").GetString());
-        Assert.Equal("A01-B1-001", root.GetProperty("tiles")[0].GetProperty("code").GetString());
+        Assert.Equal("A1-B1-1", root.GetProperty("tiles")[0].GetProperty("code").GetString());
         Assert.Equal(1, root.GetProperty("searches").GetArrayLength());
         Assert.Equal("boss", root.GetProperty("export").GetProperty("exportedBy").GetString());
 
