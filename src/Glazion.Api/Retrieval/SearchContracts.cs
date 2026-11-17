@@ -76,7 +76,8 @@ public sealed record SearchScoreBreakdown(
     double? ChemistryCosine, double? ChemistryDistance, double? ChemistryCoverage, double? TextSimilarity, double? LabelMatch,
     double? ColourantSimilarity = null);
 
-public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily, string? ClayBody = null);
+/// <summary>clayBodies: every tile body in the photo when several tiles were taken together; clayBody is the first.</summary>
+public sealed record SearchTileSummary(string Variant, string? Surface, string? Opacity, string? ColourFamily, string? ClayBody = null, IReadOnlyList<string>? ClayBodies = null);
 public sealed record SearchFiringSummary(decimal? ConeMin, decimal? ConeMax, string? Atmosphere);
 /// <summary>MetadataVisibility is "image_only" unless the requester may see the linked recipe and asked for it.
 /// RecipeName is the recipe's name, so a result can be told apart without a lab code; null with "image_only" or a blank name.

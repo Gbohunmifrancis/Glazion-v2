@@ -74,8 +74,22 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         }
 
         // A photo taken for a tile task takes the task's recipe and clay body (docs/tile-tasks.md).
-        var task = await tasks.ForUploadAsync(userId, request.TaskId, recipe, clayBody, DateTimeOffset.UtcNow, cancellationToken);
+        var now = DateTimeOffset.UtcNow;
+        var task = await tasks.ForUploadAsync(userId, request.TaskId, recipe, clayBody, now, cancellationToken);
         if (task is not null) { recipe ??= task.Recipe; clayBody ??= task.ClayBody; }
+
+        // Other tiles of the same recipe placed beside it in the same photo (meeting 2026-11-17): each is checked as if
+        // photographed alone, and must be a different clay body.
+        var others = new List<TileTask>();
+        foreach (var otherId in (request.ExtraTaskIds ?? []).Distinct().Where(id => id != task?.Id))
+        {
+            if (task is null) throw ApiProblems.Validation("extraTaskIds", "Choose the tile first; other tiles go in the same photo as it.");
+            var other = await tasks.ForUploadAsync(userId, otherId, task.Recipe, null, now, cancellationToken)
+                ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "One of the tiles does not exist, or it was cancelled.");
+            if (other.ClayBody == task.ClayBody || others.Any(o => o.ClayBody == other.ClayBody))
+                throw ApiProblems.Validation("extraTaskIds", $"Two of the tiles are {other.ClayBody.Replace('_', ' ')}: choose one tile of each clay body.");
+            others.Add(other);
+        }
         if (clayBody is null && ingestionOptions.Value.RequireClayBodyAtCapture)
             throw ApiProblems.Validation("clayBody", $"Choose the clay body the tile is made from: {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
         if (recipe is not null && task is null && recipe.OwnerUserId != userId
@@ -93,6 +107,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             Recipe = recipe,
             ClayBody = clayBody,
             TileTaskId = task?.Id,
+            ExtraClayBodies = others.Select(o => o.ClayBody).ToList(),
+            Tiles = others.Select(o => new TileTaskPhoto { TileTaskId = o.Id, UploadId = uploadId }).ToList(),
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = fileName,
             ContentType = contentType,
@@ -105,7 +121,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         };
         db.Uploads.Add(entity);
         try { await db.SaveChangesAsync(cancellationToken); }
-        catch (DbUpdateConcurrencyException) when (task is not null)
+        catch (DbUpdateConcurrencyException) when (task is not null || others.Count > 0)
         {
             throw ApiProblems.Conflict("task_changed", "This task was changed just now (reassigned or updated). Refresh your tasks and try again.");
         }
@@ -207,7 +223,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
 
     public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null, Uri? backUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
-        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId, backUrl);
+        u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId, backUrl,
+        AdminUploadsController.UploadClayBodies(u));
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {

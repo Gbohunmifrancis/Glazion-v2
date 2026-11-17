@@ -273,6 +273,13 @@ public sealed class Upload
     /// <summary>The tile task this photo was taken for, when it was taken from one (or matched one: same recipe, clay body and participant).</summary>
     public Guid? TileTaskId { get; set; }
     public TileTask? TileTask { get; set; }
+    /// <summary>
+    /// Every tile this photo shows (meeting 2026-11-17: tiles placed side by side and taken in one photo), the one in
+    /// TileTaskId included. Written for every photo of a tile, so a tile's stage reads its photos from here.
+    /// </summary>
+    public ICollection<TileTaskPhoto> Tiles { get; set; } = new List<TileTaskPhoto>();
+    /// <summary>The clay bodies of the other tiles in the same photo, besides ClayBody.</summary>
+    public List<string> ExtraClayBodies { get; set; } = [];
 }
 
 /// <summary>
@@ -312,10 +319,21 @@ public sealed class TileTask
     /// <summary>Changes on every write; clients send it back as version so a stale screen cannot overwrite a newer change.</summary>
     public Guid ConcurrencyStamp { get; set; } = Guid.NewGuid();
     public ICollection<Upload> Uploads { get; set; } = new List<Upload>();
+    /// <summary>The photos showing this tile: its own, and any taken together with other tiles.</summary>
+    public ICollection<TileTaskPhoto> Photos { get; set; } = new List<TileTaskPhoto>();
     public ICollection<TileTaskEvent> Events { get; set; } = new List<TileTaskEvent>();
 }
 
 /// <summary>A task's history: who assigned, reassigned, marked done or cancelled it, and when.</summary>
+/// <summary>One tile shown in one photo. A photo of several tiles side by side has one of these for each.</summary>
+public sealed class TileTaskPhoto
+{
+    public Guid TileTaskId { get; set; }
+    public TileTask TileTask { get; set; } = null!;
+    public Guid UploadId { get; set; }
+    public Upload Upload { get; set; } = null!;
+}
+
 public sealed class TileTaskEvent
 {
     public Guid Id { get; set; }
@@ -446,6 +464,11 @@ public sealed class ImageAsset
     /// every tile records it; null means not recorded (images captured before 2026-10-13).
     /// </summary>
     public string? ClayBody { get; set; }
+    /// <summary>The clay bodies of the other tiles in the same photo (several tiles taken together), besides ClayBody.</summary>
+    public List<string> ExtraClayBodies { get; set; } = [];
+
+    /// <summary>Every clay body in the photo: ClayBody, then the others.</summary>
+    public IReadOnlyList<string> ClayBodies() => ClayBody is null ? ExtraClayBodies : [ClayBody, .. ExtraClayBodies.Where(c => c != ClayBody)];
     /// <summary>Controlled labels supplied at ingestion (colourFamily, surface, opacity...). Proposed, not approved, until review.</summary>
     public string LabelsJson { get; set; } = "{}";
     /// <summary>Increments on every label/recipe/approval change. Indexing supersedes an old vector only after a newer SourceVersion is live.</summary>

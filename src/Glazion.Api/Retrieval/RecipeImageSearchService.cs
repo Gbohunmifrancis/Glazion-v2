@@ -478,7 +478,7 @@ public sealed class RecipeImageSearchService(
     private static bool PassesHardFilters(ImageAsset asset, CanonicalQuery query, decimal coneTolerance)
     {
         if (query.TileVariants.Count > 0 && !query.TileVariants.Contains(asset.TileVariantKey, StringComparer.OrdinalIgnoreCase)) return false;
-        if (query.ClayBodies.Count > 0 && (asset.ClayBody is null || !query.ClayBodies.Contains(asset.ClayBody, StringComparer.Ordinal))) return false;
+        if (query.ClayBodies.Count > 0 && !asset.ClayBodies().Any(c => query.ClayBodies.Contains(c, StringComparer.Ordinal))) return false;
         if (!query.Strict) return true;
         if (query.Firing.ConeMin is { } min && query.Firing.ConeMax is { } max)
         {
@@ -607,7 +607,7 @@ public sealed class RecipeImageSearchService(
         var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
             new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch), R(colourant)),
             matched.Distinct().ToList(),
-            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody),
+            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody, asset.ClayBodies()),
             new SearchFiringSummary(asset.ConeMin, asset.ConeMax, asset.Atmosphere),
             source, limitations);
         return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed, primary?.RecipeId ?? asset.Id);
