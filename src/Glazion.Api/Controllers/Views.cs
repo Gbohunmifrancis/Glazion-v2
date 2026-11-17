@@ -54,6 +54,13 @@ public static class Views
         return result;
     }
 
+    // Notes are the lab's own (client, 2026-11-17): a base's notes and change note, a variation's notes and its outcome
+    // reach admins only. Everyone else (participants in capture, customers, the chat) gets the glaze without them.
+    public static RecipeDto WithoutNotes(this RecipeDto r) => r with { Description = string.Empty, OutcomeNote = null };
+
+    public static BaseGlazeResponse WithoutNotes(this BaseGlazeResponse b) =>
+        b with { Description = string.Empty, ChangeNote = null, Recipes = b.Recipes?.Select(WithoutNotes).ToList() };
+
     private static bool IsEmptyJson(string? json) => string.IsNullOrWhiteSpace(json) || json.Trim() is "{}" or "null";
     private static string? NullIfEmpty(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;
 }

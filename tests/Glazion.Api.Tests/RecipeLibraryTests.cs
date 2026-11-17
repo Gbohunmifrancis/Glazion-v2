@@ -156,6 +156,42 @@ public sealed class RecipeLibraryTests
     }
 
     [Fact]
+    public async Task Customers_get_recipes_and_bases_without_the_lab_notes_and_admins_with_them()
+    {
+        await using var f = new Fixture(); await f.InitAsync();
+        f.P01B1.Description = "What this base tests"; f.P01B1.ChangeNote = "Added 2% rutile";
+        foreach (var r in f.Db.Recipes.Where(x => x.BaseGlazeId == f.P01B1.Id)) { r.Description = "Lab note"; r.OutcomeNote = "Crawled at the rim"; }
+        await f.Db.SaveChangesAsync();
+        Glazion.Api.Controllers.RecipesController As(bool admin) => new(f.Service)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        admin ? [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")] : [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "User")], "test"))
+                }
+            }
+        };
+
+        var customer = As(admin: false);
+        var baseGlaze = await customer.Base("P1-B1", CancellationToken.None);
+        Assert.Equal(("Stain Spectrum ∆6 base", string.Empty, (string?)null), (baseGlaze.Name, baseGlaze.Description, baseGlaze.ChangeNote));
+        Assert.All((await customer.Bases(null, null, null, null, CancellationToken.None)).Items, b => Assert.Equal((string.Empty, (string?)null), (b.Description, b.ChangeNote)));
+        var listed = (await customer.Recipes(null, "P1-B1", null, null, CancellationToken.None)).Items;
+        Assert.Equal(2, listed.Count);
+        Assert.All(listed, r => Assert.Equal((string.Empty, (string?)null), (r.Description, r.OutcomeNote)));
+        Assert.All((await customer.BaseRecipes("P1-B1", null, null, null, CancellationToken.None)).Items, r => Assert.Equal((string.Empty, (string?)null), (r.Description, r.OutcomeNote)));
+        var opened = await customer.RecipeByCode("P1-B1-1", CancellationToken.None);
+        Assert.Equal((string.Empty, (string?)null, 3), (opened.Description, opened.OutcomeNote, opened.Materials.Count));
+
+        var admin = As(admin: true);
+        Assert.Equal(("What this base tests", "Added 2% rutile"), ((await admin.Base("P1-B1", CancellationToken.None)).Description, (await admin.Base("P1-B1", CancellationToken.None)).ChangeNote));
+        var adminOpened = await admin.RecipeByCode("P1-B1-1", CancellationToken.None);
+        Assert.Equal(("Lab note", "Crawled at the rim"), (adminOpened.Description, adminOpened.OutcomeNote));
+    }
+
+    [Fact]
     public async Task Retired_and_unknown_recipes_and_unknown_bases_are_not_found()
     {
         await using var f = new Fixture(); await f.InitAsync();

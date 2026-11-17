@@ -289,6 +289,46 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task Notes_on_a_base_and_its_variations_reach_admins_only()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync(); // A1-B1 is Ada's, notes "Clear"
+        var tracked = await f.Db.BaseGlazes.SingleAsync(x => x.Id == b.Id);
+        tracked.ChangeNote = "Added 2% rutile";
+        foreach (var v in await f.Db.Recipes.Where(x => x.BaseGlazeId == b.Id).ToListAsync()) { v.Description = "Lab note on the variation"; v.OutcomeNote = "Crawled at the rim"; }
+        await f.Db.SaveChangesAsync();
+        Glazion.Api.Controllers.MeController As(AppUser user, bool admin = false) => new(f.Db, f.LabCodes)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        admin ? [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, user.Id.ToString()), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")]
+                              : [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, user.Id.ToString())], "test"))
+                }
+            }
+        };
+        static T Unwrap<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+
+        // The participant gets the glaze (name, materials, variations) without any note.
+        var mine = Unwrap(await As(f.Ada).MyBase("A1-B1", CancellationToken.None));
+        Assert.Equal(("Leach 4321", 4, 2), (mine.Name, mine.Formulation.Count, mine.Recipes!.Count));
+        Assert.Equal((string.Empty, (string?)null), (mine.Description, mine.ChangeNote));
+        Assert.All(mine.Recipes!, r => Assert.Equal((string.Empty, (string?)null), (r.Description, r.OutcomeNote)));
+        var listed = Assert.Single((await As(f.Ada).MyBases(null, null, CancellationToken.None)).Items);
+        Assert.Equal((string.Empty, (string?)null), (listed.Description, listed.ChangeNote));
+        var recipe = Unwrap(await As(f.Ada).MyRecipeByCode(variations[0].Code!, CancellationToken.None));
+        Assert.Equal((string.Empty, (string?)null), (recipe.Description, recipe.OutcomeNote));
+        Assert.All((await As(f.Ada).Recipes(null, null, CancellationToken.None)).Items, r => Assert.Equal((string.Empty, (string?)null), (r.Description, r.OutcomeNote)));
+
+        // An admin still reads every note.
+        var admins = Unwrap(await As(f.Ada, admin: true).MyBase("A1-B1", CancellationToken.None));
+        Assert.Equal(("Clear", "Added 2% rutile"), (admins.Description, admins.ChangeNote));
+        Assert.All(admins.Recipes!, r => Assert.Equal(("Lab note on the variation", "Crawled at the rim"), (r.Description, r.OutcomeNote)));
+    }
+
+    [Fact]
     public async Task A_base_goes_to_another_participant_until_stage_1_starts()
     {
         await using var f = new Fixture();

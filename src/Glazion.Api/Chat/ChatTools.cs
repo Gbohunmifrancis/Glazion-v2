@@ -64,7 +64,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
             Description = "Find photos of fired test tiles that match a recipe. Give a stored recipe (recipeId or lab recipeCode such as U1-B2-9), or raw materials.",
             Parameters = Without(s.Parameters, "umf")
         }
-        : s.Name == "get_recipe" ? s with { Description = "Look up a stored glaze recipe with its materials, additions and outcome notes." } : s).ToList();
+        : s.Name == "get_recipe" ? s with { Description = "Look up a stored glaze recipe with its materials and additions." } : s).ToList();
 
     private static JsonObject Without(JsonObject schema, string property)
     {
@@ -189,9 +189,10 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var label = recipe.Code is null ? recipe.Name : $"{recipe.Code} {recipe.Name}";
         return Done("get_recipe", new
         {
-            recipe.Id, recipe.Code, recipe.Name, recipe.Description, baseGlaze = recipe.BaseGlaze?.Code, materials,
+            // Notes and the outcome are the lab's own: only an admin's chat is told them.
+            recipe.Id, recipe.Code, recipe.Name, description = requester.IsAdmin ? recipe.Description : null, baseGlaze = recipe.BaseGlaze?.Code, materials,
             additions = JsonNode.Parse(string.IsNullOrWhiteSpace(recipe.AdditionsJson) ? "[]" : recipe.AdditionsJson),
-            recipe.OutcomeNote, umf = snapshot is null || !requester.IsAdmin ? null : JsonNode.Parse(snapshot.UmfJson)
+            outcomeNote = requester.IsAdmin ? recipe.OutcomeNote : null, umf = snapshot is null || !requester.IsAdmin ? null : JsonNode.Parse(snapshot.UmfJson)
         }, $"Looked up recipe {label}",
         [new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240))]);
     }
@@ -205,7 +206,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
 
     /// <summary>
     /// A recipe as the model is told it up front (a question asked from a tile), so the answer never depends on the
-    /// model looking it up: its materials, additions, firing and notes. Null when the requester can't see it.
+    /// model looking it up: its materials, additions and firing (the outcome note for admins only). Null when the requester can't see it.
     /// </summary>
     public async Task<(string Text, ChatSourceDto Source)?> RecipeBriefAsync(Guid recipeId, SearchRequester requester, CancellationToken cancellationToken)
     {
@@ -216,7 +217,7 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         var parts = new List<string> { $"Its recipe, {label}: " + (materials.Count == 0 ? "materials not recorded" : string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}"))) + "." };
         if (!string.IsNullOrWhiteSpace(recipe.AdditionsJson) && recipe.AdditionsJson.Trim() is not "[]" and not "") parts.Add($"Additions on top of the base: {recipe.AdditionsJson}.");
         if (recipe.FiringCone is not null || recipe.FiringAtmosphere is not null) parts.Add($"Recorded firing: cone {recipe.FiringCone ?? "?"}{(recipe.FiringAtmosphere is null ? "" : ", " + recipe.FiringAtmosphere)}.");
-        if (!string.IsNullOrWhiteSpace(recipe.OutcomeNote)) parts.Add($"Outcome note: {recipe.OutcomeNote}.");
+        if (requester.IsAdmin && !string.IsNullOrWhiteSpace(recipe.OutcomeNote)) parts.Add($"Outcome note: {recipe.OutcomeNote}.");
         if (ColourHint(materials) is { } hint) parts.Add(hint);
         parts.Add("The recipe's name is the studio's label for its test series, not its colour: never describe the colour from the name.");
         var source = new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240));
