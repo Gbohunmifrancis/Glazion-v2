@@ -362,7 +362,7 @@ public sealed class BaseGlazeEditTests
         // Only once it's deleted.
         Assert.Equal((409, "base_not_deleted"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
         await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None);
-        Assert.IsType<NoContentResult>(await f.Controller.PurgeBase(b.Code!, CancellationToken.None));
+        Assert.IsType<NoContentResult>(await f.Controller.PurgeBase(b.Code!, new RecordingStorage(), CancellationToken.None));
 
         Assert.False(await f.Db.BaseGlazes.AnyAsync(x => x.Id == b.Id));
         Assert.Equal((0, 0, 0, 0), (await f.Db.Recipes.CountAsync(r => r.BaseGlazeId == b.Id), await f.Db.TileTasks.CountAsync(), await f.Db.Experiments.CountAsync(), await f.Db.ExperimentSteps.CountAsync()));
@@ -375,6 +375,7 @@ public sealed class BaseGlazeEditTests
     {
         await using var f = new Fixture();
         var (b, variations) = await f.InitAsync();
+        Photo(f, variations[0], UploadStatus.Approved, ApprovalStatus.Approved, "a");
         f.Db.TileTasks.Add(new TileTask { Id = Guid.NewGuid(), RecipeId = variations[0].Id, ClayBody = "porcelain", AssignedUserId = f.Ada.Id, CreatedBy = f.Admin.Id,
             StartedAt = DateTimeOffset.UtcNow, DoneAt = DateTimeOffset.UtcNow, ApprovedAt = DateTimeOffset.UtcNow });
         await f.Db.SaveChangesAsync();
@@ -382,6 +383,79 @@ public sealed class BaseGlazeEditTests
 
         Assert.Equal((409, "base_has_photos"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
         Assert.True(await f.Db.BaseGlazes.AnyAsync(x => x.Id == b.Id));
+    }
+
+    [Fact]
+    public async Task Photos_that_never_reached_the_library_go_with_the_base_and_their_files_are_deleted()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        var (rejected, rejectedAsset) = Photo(f, variations[0], UploadStatus.Rejected, ApprovalStatus.Rejected, "a");
+        var (inReview, _) = Photo(f, variations[1], UploadStatus.NeedsReview, ApprovalStatus.Pending, "b");
+        await f.Db.SaveChangesAsync();
+        await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None, keepPhotos: true);
+
+        // A photo still in review keeps the base.
+        Assert.Equal((409, "base_has_photos"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
+
+        // Rejected too: now only photos that never reached the library are left, and they go with it.
+        inReview.Status = UploadStatus.Rejected;
+        f.Db.ImageAssets.Single(a => a.UploadId == inReview.Id).ApprovalStatus = ApprovalStatus.Rejected;
+        await f.Db.SaveChangesAsync();
+        var storage = new RecordingStorage();
+        Assert.IsType<NoContentResult>(await f.Controller.PurgeBase(b.Code!, storage, CancellationToken.None));
+
+        Assert.Equal((0, 0, 0), (await f.Db.Uploads.CountAsync(), await f.Db.ImageAssets.CountAsync(), await f.Db.RecipeImages.CountAsync()));
+        Assert.False(await f.Db.BaseGlazes.AnyAsync(x => x.Id == b.Id));
+        Assert.Equal(new[] { "a/front.jpg", "a/back.jpg", "a/original.jpg", "a/display.webp", "a/thumb.webp", "b/front.jpg", "b/back.jpg", "b/original.jpg", "b/display.webp", "b/thumb.webp" }.Order(),
+            storage.Deleted.Order());
+        Assert.Equal(rejected.Id, rejectedAsset.UploadId);
+    }
+
+    [Fact]
+    public async Task An_approved_photo_keeps_a_deleted_base_even_when_another_is_rejected()
+    {
+        await using var f = new Fixture();
+        var (b, variations) = await f.InitAsync();
+        Photo(f, variations[0], UploadStatus.Rejected, ApprovalStatus.Rejected, "a");
+        Photo(f, variations[1], UploadStatus.Approved, ApprovalStatus.Approved, "b");
+        await f.Db.SaveChangesAsync();
+        await f.LabCodes.DeleteBaseAsync(b, f.Admin.Id, CancellationToken.None, keepPhotos: true);
+        b.DeletedAt ??= DateTimeOffset.UtcNow;
+
+        Assert.Equal((409, "base_has_photos"), await Refused(() => f.LabCodes.PurgeBaseAsync(b, CancellationToken.None)));
+        Assert.Equal(2, await f.Db.Uploads.CountAsync());
+    }
+
+    private static (Upload Upload, ImageAsset Asset) Photo(Fixture f, Recipe recipe, UploadStatus status, ApprovalStatus approval, string key)
+    {
+        var upload = new Upload
+        {
+            Id = Guid.NewGuid(), OwnerUserId = f.Ada.Id, RecipeId = recipe.Id, ObjectKey = $"{key}/front.jpg", BackObjectKey = $"{key}/back.jpg", OriginalFileName = $"{recipe.Code}.jpg",
+            ContentType = "image/jpeg", Status = status, CreatedAt = DateTimeOffset.UtcNow,
+        };
+        var asset = new ImageAsset
+        {
+            Id = Guid.NewGuid(), SourceType = ImageSourceType.UserUpload, UploadId = upload.Id, OriginalKey = $"{key}/original.jpg", DisplayKey = $"{key}/display.webp",
+            ThumbnailKey = $"{key}/thumb.webp", DeclaredContentType = "image/jpeg", ApprovalStatus = approval,
+        };
+        f.Db.Uploads.Add(upload);
+        f.Db.ImageAssets.Add(asset);
+        f.Db.RecipeImages.Add(new RecipeImage { RecipeId = recipe.Id, ImageId = asset.Id, CreatedAt = DateTimeOffset.UtcNow });
+        return (upload, asset);
+    }
+
+    private sealed class RecordingStorage : IR2ObjectStorage
+    {
+        public List<string> Deleted { get; } = [];
+        public Task<PresignedUpload> CreatePutUrlAsync(string k, string t, IReadOnlyDictionary<string, string>? m, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Uri> CreateGetUrlAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Uri> CreateGetUrlAsync(string k, string? n, CancellationToken ct) => throw new NotSupportedException();
+        public Task<StoredObject?> HeadAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task<Stream> OpenReadAsync(string k, CancellationToken ct) => throw new NotSupportedException();
+        public Task CopyAsync(string s, string d, CancellationToken ct) => throw new NotSupportedException();
+        public Task DeleteAsync(string k, CancellationToken ct) { Deleted.Add(k); return Task.CompletedTask; }
+        public Task PutAsync(string k, byte[] c, string t, CancellationToken ct) => throw new NotSupportedException();
     }
 
     private static async Task<(int, string)> Refused(Func<Task> act)

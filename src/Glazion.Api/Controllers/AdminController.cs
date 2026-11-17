@@ -402,15 +402,22 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
 
     /// <summary>
     /// Removes a deleted base for good, with its variations, their tiles and its cup experiments. 409 base_not_deleted
-    /// unless it was deleted first; 409 base_has_photos while anything in the library depends on it.
+    /// unless it was deleted first; 409 base_has_photos while anything in the library depends on it. Photos that never
+    /// reached the library (rejected, cancelled, failed, never finished) go with it, files included.
     /// </summary>
     [HttpDelete("base-glazes/{code}/permanently")]
-    public async Task<IActionResult> PurgeBase(string code, CancellationToken cancellationToken)
+    public async Task<IActionResult> PurgeBase(string code, [FromServices] IR2ObjectStorage storage, CancellationToken cancellationToken)
     {
         var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == LabCode.BaseKey(code), cancellationToken)
             ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
-        await labCodes.PurgeBaseAsync(baseGlaze, cancellationToken);
-        logger.LogWarning("Admin {AdminId} removed deleted base {Code} for good", User.GetUserId(), LabCode.BaseKey(code));
+        var files = await labCodes.PurgeBaseAsync(baseGlaze, cancellationToken);
+        // The records are gone; a file left behind only takes space, so a failure here is logged, not returned.
+        foreach (var key in files)
+        {
+            try { await storage.DeleteAsync(key, cancellationToken); }
+            catch (Exception ex) when (ex is not OperationCanceledException) { logger.LogWarning(ex, "Could not delete stored file {Key} of purged base {Code}", key, LabCode.BaseKey(code)); }
+        }
+        logger.LogWarning("Admin {AdminId} removed deleted base {Code} for good, with {Files} stored files of photos that never reached the library", User.GetUserId(), LabCode.BaseKey(code), files.Count);
         return NoContent();
     }
 
