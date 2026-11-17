@@ -505,24 +505,59 @@ public sealed class LabCodeService(GlazionDbContext db)
         }
     }
 
+    /// <summary>Upload states that never reached the library: nothing of them is in review, approved or searchable.</summary>
+    private static readonly UploadStatus[] NeverInLibrary = [UploadStatus.Created, UploadStatus.AwaitingUpload, UploadStatus.Rejected, UploadStatus.Cancelled, UploadStatus.Failed];
+
     /// <summary>
     /// Removes a deleted base for good, with its variations, their tiles and its cup experiments (2026-11-17: clearing
-    /// test data out of the Deleted tab). Only a deleted base, and only one nothing in the library depends on: 409
-    /// base_has_photos while any of its variations has a photo or an upload, or was kept for one. Bases made from it, or
-    /// from one of its variations, stay and just lose that link. Its number becomes free again.
+    /// test data out of the Deleted tab), and the photos of its variations that never reached the library: rejected,
+    /// cancelled, failed or never finished uploading (2026-11-17), with their image records. Only a deleted base, and only
+    /// one nothing in the library depends on: 409 base_has_photos while a photo of it is in review or approved, or was ever
+    /// in the search index. Bases made from it, or from one of its variations, stay and just lose that link. Its
+    /// number becomes free again. Returns the stored files of the cleared photos, for the caller to delete from storage.
     /// </summary>
-    public async Task PurgeBaseAsync(BaseGlaze baseGlaze, CancellationToken cancellationToken)
+    public async Task<IReadOnlyList<string>> PurgeBaseAsync(BaseGlaze baseGlaze, CancellationToken cancellationToken)
     {
         if (baseGlaze.DeletedAt is null)
             throw new LabCodeException(409, "base_not_deleted", $"{baseGlaze.Code} isn't deleted. Delete it first; only a deleted base can be removed for good.");
         var variationIds = await db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id).Select(r => r.Id).ToListAsync(cancellationToken);
-        var kept = await db.Recipes.Where(r => r.BaseGlazeId == baseGlaze.Id && r.DeletedAt == null).Select(r => r.Code).ToListAsync(cancellationToken);
-        var photographed = await db.Recipes.Where(r => variationIds.Contains(r.Id) && (db.Uploads.Any(u => u.RecipeId == r.Id) || db.RecipeImages.Any(i => i.RecipeId == r.Id)
-                || db.ImageAssets.Any(i => i.CalculationResultId != null && r.CalculationResults.Any(c => c.Id == i.CalculationResultId))))
-            .Select(r => r.Code).ToListAsync(cancellationToken);
-        var withPhotos = kept.Concat(photographed).Distinct().ToList();
-        if (withPhotos.Count > 0)
-            throw new LabCodeException(409, "base_has_photos", $"{baseGlaze.Code} has photos ({string.Join(", ", withPhotos.Take(3))}{(withPhotos.Count > 3 ? $" and {withPhotos.Count - 3} more" : "")}), so it stays in the records.");
+
+        // The photos of its variations, and whether any of them is (or was) part of the library.
+        var uploads = await db.Uploads.Where(u => u.RecipeId != null && variationIds.Contains(u.RecipeId.Value)).ToListAsync(cancellationToken);
+        var uploadIds = uploads.Select(u => u.Id).ToList();
+        var assets = await db.ImageAssets.Where(a => (a.UploadId != null && uploadIds.Contains(a.UploadId.Value))
+                || db.RecipeImages.Any(i => i.ImageId == a.Id && variationIds.Contains(i.RecipeId))
+                || (a.CalculationResultId != null && db.RecipeCalculationResults.Any(c => c.Id == a.CalculationResultId && variationIds.Contains(c.RecipeId))))
+            .ToListAsync(cancellationToken);
+        var assetIds = assets.Select(a => a.Id).ToList();
+        var indexed = await db.IndexRecords.Where(r => assetIds.Contains(r.EntityId)).Select(r => r.EntityId).Distinct().ToListAsync(cancellationToken);
+        // An image counts as in the library once approved or indexed, or when it came from anywhere but these uploads.
+        var clearable = uploads.Where(u => NeverInLibrary.Contains(u.Status)).Select(u => u.Id).ToHashSet();
+        var inLibrary = uploads.Where(u => !clearable.Contains(u.Id)).Select(u => u.RecipeId)
+            .Concat(assets.Where(a => a.ApprovalStatus == ApprovalStatus.Approved || indexed.Contains(a.Id) || a.UploadId is not { } up || !clearable.Contains(up)).Select(a => (Guid?)a.Id))
+            .ToList();
+        // Variations the deletion kept for their photos block nothing by themselves: only a photo in the library does.
+        if (inLibrary.Count > 0 || await db.SearchFeedback.AnyAsync(f => assetIds.Contains(f.ImageId), cancellationToken))
+        {
+            var libraryImages = assets.Where(a => !(a.UploadId is { } up && clearable.Contains(up)) || a.ApprovalStatus == ApprovalStatus.Approved || indexed.Contains(a.Id)).Select(a => a.Id).ToList();
+            var photographed = uploads.Where(u => !clearable.Contains(u.Id) && u.RecipeId != null).Select(u => u.RecipeId!.Value)
+                .Concat(await db.RecipeImages.Where(i => libraryImages.Contains(i.ImageId)).Select(i => i.RecipeId).ToListAsync(cancellationToken))
+                .ToList();
+            var codes = (await db.Recipes.Where(r => photographed.Contains(r.Id)).Select(r => r.Code).ToListAsync(cancellationToken))
+                .Where(c => c != null).Distinct().ToList();
+            throw new LabCodeException(409, "base_has_photos", $"{baseGlaze.Code} has photos{(codes.Count > 0 ? $" ({string.Join(", ", codes.Take(3))}{(codes.Count > 3 ? $" and {codes.Count - 3} more" : "")})" : "")}, so it stays in the records.");
+        }
+
+        // The photos that never made it, with their files.
+        var files = uploads.SelectMany(u => new[] { u.ObjectKey, u.BackObjectKey })
+            .Concat(assets.SelectMany(a => new[] { a.OriginalKey, a.BackKey, a.DisplayKey, a.ThumbnailKey }))
+            .Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).Distinct().ToList();
+        var entityIds = assetIds.Concat(uploadIds).ToList();
+        db.ProcessingJobs.RemoveRange(await db.ProcessingJobs.Where(j => entityIds.Contains(j.EntityId)).ToListAsync(cancellationToken));
+        db.AiImageCopies.RemoveRange(await db.AiImageCopies.Where(c => assetIds.Contains(c.ImageId)).ToListAsync(cancellationToken));
+        db.RecipeImages.RemoveRange(await db.RecipeImages.Where(i => assetIds.Contains(i.ImageId)).ToListAsync(cancellationToken));
+        db.ImageAssets.RemoveRange(assets);
+        db.Uploads.RemoveRange(uploads);
 
         foreach (var child in await db.BaseGlazes.Where(b => b.DerivedFromBaseId == baseGlaze.Id || (b.PromotedFromRecipeId != null && variationIds.Contains(b.PromotedFromRecipeId.Value))).ToListAsync(cancellationToken))
         {
@@ -536,6 +571,7 @@ public sealed class LabCodeService(GlazionDbContext db)
         db.Recipes.RemoveRange(await db.Recipes.Include(r => r.Codes).Include(r => r.CalculationResults).Where(r => r.BaseGlazeId == baseGlaze.Id).ToListAsync(cancellationToken));
         db.BaseGlazes.Remove(baseGlaze);
         await db.SaveChangesAsync(cancellationToken);
+        return files;
     }
 
     /// <summary>Brings a deleted base back with the variations deleted along with it.</summary>
