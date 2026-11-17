@@ -28,7 +28,7 @@ public sealed record RecipeChemistryDto(IReadOnlyDictionary<string, decimal> Umf
 
 /// <summary>backUrl: the back of the tile (its code), when it was photographed; shown beside the photo, never searched.</summary>
 public sealed record RecipePhotoDto(Guid ImageId, Uri DisplayUrl, Uri ThumbnailUrl, string TileVariant, decimal? ConeMin, decimal? ConeMax,
-    string? Atmosphere, string? ClayBody, bool Verified, Uri? BackUrl = null, IReadOnlyList<string>? ClayBodies = null);
+    string? Atmosphere, string? ClayBody, bool Verified, Uri? BackUrl = null, IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null);
 
 /// <summary>variationCount counts active recipes only; list them with GET /api/v2/recipes?baseCode={code}.</summary>
 public sealed record BaseGlazeSummaryDto(Guid Id, string Code, string Name, string Description, string ParticipantCode, int BaseNumber,
@@ -103,15 +103,15 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         var chemistry = snapshot is null ? null : new RecipeChemistryDto(
             JsonSerializer.Deserialize<Dictionary<string, decimal>>(snapshot.UmfJson, Json) ?? [], snapshot.CalculationProfile, snapshot.CalculationVersion, snapshot.CreatedAt);
 
-        var links = await VisiblePhotos(db.RecipeImages.Where(x => x.RecipeId == recipe.Id))
-            .Include(x => x.Image).OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).ToListAsync(cancellationToken);
+        var links = InSetOrder(await VisiblePhotos(db.RecipeImages.Where(x => x.RecipeId == recipe.Id))
+            .Include(x => x.Image).OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).ToListAsync(cancellationToken));
         var photos = new List<RecipePhotoDto>(links.Count);
         foreach (var link in links)
         {
             var (display, thumbnail) = await TilePhotoUrls.SignAsync(storage, link.Image, recipe.Code, cancellationToken);
             photos.Add(new RecipePhotoDto(link.ImageId, display, thumbnail, link.Image.TileVariantKey, link.Image.ConeMin, link.Image.ConeMax,
                 link.Image.Atmosphere, link.Image.ClayBody, link.Verified, await TilePhotoUrls.BackAsync(storage, link.Image, recipe.Code, cancellationToken),
-                link.Image.ClayBodies()));
+                link.Image.ClayBodies(), link.Image.PhotoSetId));
         }
 
         var additions = Rows(recipe.AdditionsJson);
@@ -125,7 +125,7 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
     {
         var ids = recipes.Select(x => x.Id).ToList();
         var links = await VisiblePhotos(db.RecipeImages.Where(x => ids.Contains(x.RecipeId))).Include(x => x.Image).ToListAsync();
-        var byRecipe = links.GroupBy(x => x.RecipeId).ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).ToList());
+        var byRecipe = links.GroupBy(x => x.RecipeId).ToDictionary(g => g.Key, g => InSetOrder(g.OrderByDescending(x => x.Verified).ThenBy(x => x.CreatedAt).ToList()));
         var result = new List<RecipeSummaryDto>(recipes.Count);
         foreach (var r in recipes)
         {
@@ -145,6 +145,14 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
         return bases.Select(b => new BaseGlazeSummaryDto(b.Id, b.Code, b.Name, b.Description, b.ParticipantCode, b.BaseNumber, Rows(b.FormulationJson),
             counts.GetValueOrDefault(b.Id), b.DerivedFromBase?.Code, b.ChangeNote, b.PromotedFromRecipe?.Code)).ToList();
     }
+
+    /// <summary>
+    /// The photos of a set next to each other, the tiles side by side first, then the single tile (meeting 2026-11-18);
+    /// sets and photos taken on their own keep the order given.
+    /// </summary>
+    internal static List<RecipeImage> InSetOrder(IReadOnlyList<RecipeImage> links) =>
+        links.Select((link, i) => (link, i)).GroupBy(x => x.link.Image.PhotoSetId ?? x.link.ImageId).OrderBy(g => g.Min(x => x.i))
+            .SelectMany(g => g.OrderByDescending(x => x.link.Image.ShowsSeveralTiles).ThenBy(x => x.i).Select(x => x.link)).ToList();
 
     /// <summary>The same photos search may return: approved and not failed on quality.</summary>
     private static IQueryable<RecipeImage> VisiblePhotos(IQueryable<RecipeImage> links) =>

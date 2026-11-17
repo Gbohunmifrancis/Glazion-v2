@@ -278,8 +278,14 @@ public sealed class Upload
     /// TileTaskId included. Written for every photo of a tile, so a tile's stage reads its photos from here.
     /// </summary>
     public ICollection<TileTaskPhoto> Tiles { get; set; } = new List<TileTaskPhoto>();
-    /// <summary>The clay bodies of the other tiles in the same photo, besides ClayBody.</summary>
+    /// <summary>The clay bodies of the other tiles in the same photo, besides ClayBody, left to right after it.</summary>
     public List<string> ExtraClayBodies { get; set; } = [];
+    /// <summary>
+    /// The photos of one recipe taken together (meeting 2026-11-18): the tiles side by side in one photo, and the
+    /// porcelain tile on its own, front and back. Each is its own upload; they share this id, are reviewed as one
+    /// and show as one result. Null for a photo taken on its own.
+    /// </summary>
+    public Guid? SetId { get; set; }
 }
 
 /// <summary>
@@ -464,10 +470,14 @@ public sealed class ImageAsset
     /// every tile records it; null means not recorded (images captured before 2026-10-13).
     /// </summary>
     public string? ClayBody { get; set; }
-    /// <summary>The clay bodies of the other tiles in the same photo (several tiles taken together), besides ClayBody.</summary>
+    /// <summary>The clay bodies of the other tiles in the same photo (several tiles taken together), besides ClayBody, left to right after it.</summary>
     public List<string> ExtraClayBodies { get; set; } = [];
+    /// <summary>The upload's SetId: the other photos of the same set (tiles together, porcelain front and back) share it.</summary>
+    public Guid? PhotoSetId { get; set; }
+    /// <summary>Several tiles side by side in this one photo.</summary>
+    public bool ShowsSeveralTiles => ClayBodies().Count > 1;
 
-    /// <summary>Every clay body in the photo: ClayBody, then the others.</summary>
+    /// <summary>Every clay body in the photo, left to right as the tiles were laid out: ClayBody, then the others.</summary>
     public IReadOnlyList<string> ClayBodies() => ClayBody is null ? ExtraClayBodies : [ClayBody, .. ExtraClayBodies.Where(c => c != ClayBody)];
     /// <summary>Controlled labels supplied at ingestion (colourFamily, surface, opacity...). Proposed, not approved, until review.</summary>
     public string LabelsJson { get; set; } = "{}";

@@ -75,7 +75,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
 
         // A photo taken for a tile task takes the task's recipe and clay body (docs/tile-tasks.md).
         var now = DateTimeOffset.UtcNow;
-        var task = await tasks.ForUploadAsync(userId, request.TaskId, recipe, clayBody, now, cancellationToken);
+        var task = await tasks.ForUploadAsync(userId, request.TaskId, recipe, clayBody, now, cancellationToken, request.SetId);
         if (task is not null) { recipe ??= task.Recipe; clayBody ??= task.ClayBody; }
 
         // Other tiles of the same recipe placed beside it in the same photo (meeting 2026-11-17): each is checked as if
@@ -84,7 +84,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
         foreach (var otherId in (request.ExtraTaskIds ?? []).Distinct().Where(id => id != task?.Id))
         {
             if (task is null) throw ApiProblems.Validation("extraTaskIds", "Choose the tile first; other tiles go in the same photo as it.");
-            var other = await tasks.ForUploadAsync(userId, otherId, task.Recipe, null, now, cancellationToken)
+            var other = await tasks.ForUploadAsync(userId, otherId, task.Recipe, null, now, cancellationToken, request.SetId)
                 ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "One of the tiles does not exist, or it was cancelled.");
             if (other.ClayBody == task.ClayBody || others.Any(o => o.ClayBody == other.ClayBody))
                 throw ApiProblems.Validation("extraTaskIds", $"Two of the tiles are {other.ClayBody.Replace('_', ' ')}: choose one tile of each clay body.");
@@ -97,6 +97,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             && !await tasks.HasLiveTaskAsync(userId, recipe.Id, cancellationToken))
             throw new ApiProblemException(400, "recipe_not_permitted", "Recipe not permitted", $"{recipe.Code ?? recipe.Name} is not yours, not assigned to this capture code and not one of your tasks.");
 
+        if (request.SetId is { } setId) await JoinSetAsync(setId, userId, recipe, severalTiles: others.Count > 0, cancellationToken);
+
         var uploadId = Guid.CreateVersion7();
         var entity = new Upload
         {
@@ -108,6 +110,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             ClayBody = clayBody,
             TileTaskId = task?.Id,
             ExtraClayBodies = others.Select(o => o.ClayBody).ToList(),
+            SetId = request.SetId,
             Tiles = others.Select(o => new TileTaskPhoto { TileTaskId = o.Id, UploadId = uploadId }).ToList(),
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = fileName,
@@ -126,6 +129,25 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             throw ApiProblems.Conflict("task_changed", "This task was changed just now (reassigned or updated). Refresh your tasks and try again.");
         }
         return CreatedAtAction(nameof(Get), new { uploadId }, ToDto(entity, null));
+    }
+
+    /// <summary>
+    /// A photo set (meeting 2026-11-18) holds at most one photo of the tiles together and one of a single tile, all of
+    /// one recipe and sent by one person. A photo of the same kind that was never sent (its create answer lost, say)
+    /// gives way to the new one; a sent one makes the set full.
+    /// </summary>
+    private async Task JoinSetAsync(Guid setId, Guid userId, Recipe? recipe, bool severalTiles, CancellationToken cancellationToken)
+    {
+        var siblings = await db.Uploads.Where(x => x.SetId == setId && x.Status != UploadStatus.Cancelled).ToListAsync(cancellationToken);
+        if (siblings.Any(x => x.OwnerUserId != userId)) throw ApiProblems.Validation("setId", "This photo set was started by someone else. Start a new one.");
+        if (siblings.Any(x => x.RecipeId != recipe?.Id)) throw ApiProblems.Validation("setId", "Every photo in a set is of the same recipe.");
+        foreach (var same in siblings.Where(x => (x.ExtraClayBodies.Count > 0) == severalTiles))
+        {
+            if (same.Status is not (UploadStatus.Created or UploadStatus.AwaitingUpload))
+                throw ApiProblems.Conflict("set_full", severalTiles ? "This set already has its photo of the tiles together." : "This set already has its photo of the single tile.");
+            same.Status = UploadStatus.Cancelled;
+            same.ConcurrencyStamp = Guid.NewGuid();
+        }
     }
 
     [HttpGet("{uploadId:guid}")]
@@ -224,7 +246,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
     public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null, Uri? backUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
         u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId, backUrl,
-        AdminUploadsController.UploadClayBodies(u));
+        AdminUploadsController.UploadClayBodies(u), u.SetId);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {
