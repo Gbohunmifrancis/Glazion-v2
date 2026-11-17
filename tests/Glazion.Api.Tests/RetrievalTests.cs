@@ -120,12 +120,14 @@ public sealed class RecipeImageSearchServiceTests
 
         public async Task InitAsync() { Db.Users.AddRange(Admin, User); await Db.SaveChangesAsync(); }
 
-        public async Task<ImageAsset> AddImageAsync(string? umfJson, string variant = "white", decimal? cone = 6, string? atmosphere = "oxidation", string labels = """{"surface":"glossy","colourFamily":"blue"}""", bool index = true, string? recipeCode = null, string? clayBody = null)
+        public async Task<ImageAsset> AddImageAsync(string? umfJson, string variant = "white", decimal? cone = 6, string? atmosphere = "oxidation", string labels = """{"surface":"glossy","colourFamily":"blue"}""", bool index = true, string? recipeCode = null, string? clayBody = null,
+            Guid? setId = null, List<string>? extraClayBodies = null, string? backKey = null)
         {
             var asset = new ImageAsset
             {
                 Id = Guid.CreateVersion7(), SourceType = ImageSourceType.Import, ImportRecordId = Guid.NewGuid(), OriginalKey = $"prod/originals/default/imports/b/{Guid.NewGuid():N}/source.jpg",
                 DeclaredContentType = "image/jpeg", DeclaredSizeBytes = 1, TileVariantKey = variant, ConeMin = cone, ConeMax = cone, Atmosphere = atmosphere, LabelsJson = labels, ClayBody = clayBody,
+                PhotoSetId = setId, ExtraClayBodies = extraClayBodies ?? [], BackKey = backKey,
                 QualityStatus = QualityStatus.Passed, ApprovalStatus = ApprovalStatus.Approved, SourceVersion = 2, ChemistryStatus = ChemistryStatus.Missing
             };
             if (umfJson is not null)
@@ -222,6 +224,38 @@ public sealed class RecipeImageSearchServiceTests
 
         var bad = await Assert.ThrowsAsync<ApiProblemException>(() => service.SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, null, null, null, ["earthenware"])), f.AsUser, null, CancellationToken.None));
         Assert.Equal(400, bad.Status);
+    }
+
+    [Fact]
+    public async Task A_photo_set_is_one_result_led_by_the_tiles_together_and_found_by_any_of_its_clay_bodies()
+    {
+        // Meeting 2026-11-18: the tiles side by side in one photo, and the porcelain alone, front and back.
+        await using var f = new Fixture(); await f.InitAsync();
+        var set = Guid.NewGuid();
+        var porcelain = await f.AddImageAsync(BlueUmf, clayBody: "porcelain", setId: set, backKey: "prod/uploads/back.jpg");
+        var together = await f.AddImageAsync(BlueUmf, clayBody: "porcelain", setId: set, extraClayBodies: ["stoneware", "red_body"]);
+        var alone = await f.AddImageAsync(BlueUmf, clayBody: "porcelain");
+        var service = f.Service();
+
+        // Stoneware and red clay are only in the photo of the tiles together, and find it; the result still swipes to
+        // the porcelain's front and back.
+        foreach (var body in new[] { "stoneware", "red_body" })
+        {
+            var found = await service.SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, null, null, null, [body])), f.AsUser, null, CancellationToken.None);
+            var item = Assert.Single(found.Items);
+            Assert.Equal(together.Id, item.ImageId);
+            Assert.Equal(["porcelain", "stoneware", "red_body"], item.Tile.ClayBodies);
+            Assert.Equal([("together", together.Id), ("front", porcelain.Id), ("back", porcelain.Id)], item.Photos!.Select(p => (p.Kind, p.ImageId)).ToArray());
+            Assert.Equal(["porcelain", "stoneware", "red_body"], item.Photos![0].ClayBodies);
+            Assert.Equal(["porcelain"], item.Photos![1].ClayBodies);
+        }
+
+        // Porcelain is in both photos of the set: still one result, led by the tiles together; the photo taken alone is its own.
+        var porcelainOnly = await service.SearchAsync(UmfQuery(BlueUmf, filters: new SearchFiltersInput(null, null, null, null, ["porcelain"])), f.AsUser, null, CancellationToken.None);
+        Assert.Equal(2, porcelainOnly.Items.Count);
+        Assert.Equal(together.Id, porcelainOnly.Items.Single(x => x.ImageId != alone.Id).ImageId);
+        Assert.Equal([1, 2], porcelainOnly.Items.Select(x => x.Rank).ToArray());
+        Assert.Equal([("front", alone.Id)], porcelainOnly.Items.Single(x => x.ImageId == alone.Id).Photos!.Select(p => (p.Kind, p.ImageId)).ToArray());
     }
 
     [Fact]

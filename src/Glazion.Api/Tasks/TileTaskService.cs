@@ -476,14 +476,17 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
     /// participant or admin, may then photograph it by its code. Without an id: the caller's task for the same recipe
     /// and clay body, so photos taken the old way (picking the recipe) still count, under the same rule.
     /// </summary>
-    public async Task<TileTask?> ForUploadAsync(Guid userId, Guid? taskId, Recipe? recipe, string? clayBody, DateTimeOffset now, CancellationToken cancellationToken)
+    /// <param name="setId">The photo set the photo is part of: a tile already in review through another photo of the same
+    /// set (the tiles together, or the porcelain on its own) may still be in this one.</param>
+    public async Task<TileTask?> ForUploadAsync(Guid userId, Guid? taskId, Recipe? recipe, string? clayBody, DateTimeOffset now, CancellationToken cancellationToken, Guid? setId = null)
     {
         Row? row;
         if (taskId is { } id)
         {
             row = await Rows(db.TileTasks.Where(t => t.Id == id && t.CancelledAt == null)).SingleOrDefaultAsync(cancellationToken)
                 ?? throw new ApiProblemException(400, "task_not_found", "Task not found", "This tile task does not exist, or it was cancelled.");
-            if (WhyNotPhotographable(row) is { } why) throw Refusal(why, null);
+            if (WhyNotPhotographable(row) is { } why && !(why == "in_review" && setId is not null && await InSetAsync(id, setId.Value, cancellationToken)))
+                throw Refusal(why, null);
             // The photo is of the task's recipe, loaded here so the upload links to it.
             row.Task.Recipe = await db.Recipes.Include(r => r.BaseGlaze).SingleAsync(r => r.Id == row.Task.RecipeId, cancellationToken);
             if (recipe is not null && recipe.Id != row.Task.RecipeId)
@@ -528,6 +531,10 @@ public sealed class TileTaskService(GlazionDbContext db, IOptions<IngestionOptio
             return new CaptureTileDto(t.Id, t.ClayBody, t.Stage, status, t.AssignedUsername, t.AssignedUserId == userId, t.DoneAt, t.RetakeReason);
         }).ToList();
     }
+
+    /// <summary>The tile is in review through a photo of this set.</summary>
+    private Task<bool> InSetAsync(Guid taskId, Guid setId, CancellationToken cancellationToken) =>
+        db.TileTaskPhotos.AnyAsync(p => p.TileTaskId == taskId && p.Upload.SetId == setId && Reviewing.Contains(p.Upload.Status), cancellationToken);
 
     /// <summary>A live task for this recipe with the caller lets them photograph it, as a capture-code assignment does.</summary>
     public Task<bool> HasLiveTaskAsync(Guid userId, Guid recipeId, CancellationToken cancellationToken) =>

@@ -33,13 +33,17 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
                 result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
                     u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
                     u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody, back, u.TileTask?.AssignedUser?.Username,
-                    u.ImageAsset?.ClayBodies() ?? UploadClayBodies(u)));
+                    u.ImageAsset?.ClayBodies() ?? UploadClayBodies(u), u.SetId));
             }
             return (IReadOnlyList<AdminUploadDto>)result;
         }, cancellationToken);
     }
 
-    /// <summary>Approval requires the worker to have inspected the object; it may attach the recipe the curator confirms and queues indexing.</summary>
+    /// <summary>
+    /// Approval requires the worker to have inspected the object; it may attach the recipe the curator confirms and queues indexing.
+    /// A photo of a set (the tiles together, the single tile front and back) is approved with the set's other photos
+    /// that are waiting for review; one still being checked holds the set back. A photo not sent yet is left for later.
+    /// </summary>
     [HttpPost("{uploadId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ApproveUploadRequest? request, CancellationToken cancellationToken)
     {
@@ -47,24 +51,51 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == uploadId, cancellationToken);
         if (asset is null)
             throw ApiProblems.Conflict("not_ready_for_review", upload.Status == UploadStatus.AwaitingUpload ? "This upload has not been completed yet." : "The photo is still being checked. Approve it once validation has finished.");
+        var others = await OthersInSetAsync(upload, [UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview], cancellationToken);
+        if (others.Any(x => x.Status is UploadStatus.Uploaded or UploadStatus.Validating))
+            throw ApiProblems.Conflict("not_ready_for_review", "Another photo of this set is still being checked. Approve the set once it has finished.");
         var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, request?.Note, cancellationToken);
-        return outcome.Succeeded ? NoContent() : throw outcome.ToProblem();
+        if (!outcome.Succeeded) throw outcome.ToProblem();
+        foreach (var other in others)
+        {
+            var otherAsset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == other.Id, cancellationToken);
+            if (otherAsset is null || otherAsset.QualityStatus == QualityStatus.Failed) continue;
+            var next = await approvals.ApproveAsync(otherAsset, User.GetUserId(), request?.RecipeId, null, cancellationToken);
+            if (!next.Succeeded) throw next.ToProblem();
+        }
+        return NoContent();
     }
 
+    /// <summary>The set's other uploads in these states (none for a photo taken on its own).</summary>
+    private async Task<List<Upload>> OthersInSetAsync(Upload upload, UploadStatus[] states, CancellationToken cancellationToken) =>
+        upload.SetId is { } setId
+            ? await db.Uploads.AsNoTracking().Where(x => x.SetId == setId && x.Id != upload.Id && states.Contains(x.Status)).ToListAsync(cancellationToken)
+            : [];
+
+    /// <summary>Rejecting a photo of a set rejects the set's other photos still waiting, so the set is taken again as one.</summary>
     [HttpPost("{uploadId:guid}/reject")]
     public async Task<IActionResult> Reject(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RejectUploadRequest? request, CancellationToken cancellationToken)
+    {
+        var first = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        var waiting = await OthersInSetAsync(first, [UploadStatus.AwaitingUpload, UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview], cancellationToken);
+        await RejectOneAsync(uploadId, request, notify: true, cancellationToken);
+        foreach (var other in waiting) await RejectOneAsync(other.Id, request, notify: false, cancellationToken);
+        return NoContent();
+    }
+
+    private async Task RejectOneAsync(Guid uploadId, RejectUploadRequest? request, bool notify, CancellationToken cancellationToken)
     {
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == uploadId, cancellationToken);
         if (asset is not null)
         {
             var outcome = await approvals.RejectAsync(asset, User.GetUserId(), request?.Reason, cancellationToken);
             if (!outcome.Succeeded) throw outcome.ToProblem();
-            if (this.Notify() is { } notify) await notify.SafelyAsync(() => notify.PhotoRejectedAsync(uploadId, cancellationToken));
-            return NoContent();
+            if (notify && this.Notify() is { } notifier) await notifier.SafelyAsync(() => notifier.PhotoRejectedAsync(uploadId, cancellationToken));
+            return;
         }
         // No asset yet (never completed): reject the bare upload row.
         var upload = await db.Uploads.SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
-        if (upload.Status is UploadStatus.Rejected) return NoContent();
+        if (upload.Status is UploadStatus.Rejected) return;
         if (upload.Status is UploadStatus.Approved or UploadStatus.Indexing or UploadStatus.Indexed or UploadStatus.Cancelled)
             throw ApiProblems.Conflict("invalid_upload_state", $"This upload is {upload.Status} and cannot be rejected.");
         upload.Status = UploadStatus.Rejected;
@@ -73,7 +104,6 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
         upload.ReviewedBy = User.GetUserId();
         upload.ConcurrencyStamp = Guid.NewGuid();
         await db.SaveChangesAsync(cancellationToken);
-        return NoContent();
     }
 
     /// <summary>Every clay body in an upload's photo: its own, then the tiles taken with it.</summary>

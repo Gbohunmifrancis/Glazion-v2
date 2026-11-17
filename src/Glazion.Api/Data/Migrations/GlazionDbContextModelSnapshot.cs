@@ -821,6 +821,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid?>("OwnerUserId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("PhotoSetId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("QualityMetricsJson")
                         .HasColumnType("jsonb");
 
@@ -882,6 +885,8 @@ namespace Glazion.Api.Data.Migrations
 
                     b.HasIndex("OriginalKey")
                         .IsUnique();
+
+                    b.HasIndex("PhotoSetId");
 
                     b.HasIndex("Sha256");
 
@@ -1841,6 +1846,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid?>("ReviewedBy")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("SetId")
+                        .HasColumnType("uuid");
+
                     b.Property<string>("Status")
                         .IsRequired()
                         .HasMaxLength(24)
@@ -1858,6 +1866,8 @@ namespace Glazion.Api.Data.Migrations
                         .IsUnique();
 
                     b.HasIndex("RecipeId");
+
+                    b.HasIndex("SetId");
 
                     b.HasIndex("OwnerUserId", "CreatedAt");
 
