@@ -400,6 +400,20 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return Ok(await Views.BaseAsync(db, baseGlaze.Id, includeRecipes: true, cancellationToken));
     }
 
+    /// <summary>
+    /// Removes a deleted base for good, with its variations, their tiles and its cup experiments. 409 base_not_deleted
+    /// unless it was deleted first; 409 base_has_photos while anything in the library depends on it.
+    /// </summary>
+    [HttpDelete("base-glazes/{code}/permanently")]
+    public async Task<IActionResult> PurgeBase(string code, CancellationToken cancellationToken)
+    {
+        var baseGlaze = await db.BaseGlazes.SingleOrDefaultAsync(x => x.Code == code.Trim().ToUpperInvariant(), cancellationToken)
+            ?? throw new ApiProblemException(404, "base_not_found", "Not found", $"Base {code} does not exist.");
+        await labCodes.PurgeBaseAsync(baseGlaze, cancellationToken);
+        logger.LogWarning("Admin {AdminId} removed deleted base {Code} for good", User.GetUserId(), code.Trim().ToUpperInvariant());
+        return NoContent();
+    }
+
     /// <summary>Brings a deleted base back with the variations (and tiles) deleted along with it.</summary>
     [HttpPost("base-glazes/{code}/restore")]
     public async Task<ActionResult<BaseGlazeResponse>> RestoreBase(string code, CancellationToken cancellationToken)
