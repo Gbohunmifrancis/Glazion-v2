@@ -540,6 +540,14 @@ public sealed class TileTaskTests
         Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal((ApprovalStatus.Approved, (Guid?)set), (a.ApprovalStatus, a.PhotoSetId)));
         Assert.All(created, t => Assert.Equal(TileTaskStage.Approved, f.GetAsync(t.Id).Result.Stage));
 
+        // The decision can be changed, for the set as a whole: rejected instead, then approved again.
+        await admin.Reject(single.Id, new RejectUploadRequest("Wrong lighting"), CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal(ApprovalStatus.Rejected, a.ApprovalStatus));
+        await admin.Approve(single.Id, null, CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal(ApprovalStatus.Approved, a.ApprovalStatus));
+
         // The library shows the set together, the tiles side by side first; the cover is that photo.
         var library = new RecipeLibraryService(f.Db, storage);
         var photos = (await library.GetRecipeByCodeAsync("A1-B1-1", CancellationToken.None)).Photos;

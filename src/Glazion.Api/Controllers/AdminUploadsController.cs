@@ -42,7 +42,8 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
     /// <summary>
     /// Approval requires the worker to have inspected the object; it may attach the recipe the curator confirms and queues indexing.
     /// A photo of a set (the tiles together, the single tile front and back) is approved with the set's other photos
-    /// that are waiting for review; one still being checked holds the set back. A photo not sent yet is left for later.
+    /// waiting for review or rejected ("approve instead" changes the set's decision); one still being checked holds the
+    /// set back. A photo not sent yet is left for later.
     /// </summary>
     [HttpPost("{uploadId:guid}/approve")]
     public async Task<IActionResult> Approve(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] ApproveUploadRequest? request, CancellationToken cancellationToken)
@@ -51,7 +52,7 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
         var asset = await ImageApprovalService.ForApproval(db).SingleOrDefaultAsync(x => x.UploadId == uploadId, cancellationToken);
         if (asset is null)
             throw ApiProblems.Conflict("not_ready_for_review", upload.Status == UploadStatus.AwaitingUpload ? "This upload has not been completed yet." : "The photo is still being checked. Approve it once validation has finished.");
-        var others = await OthersInSetAsync(upload, [UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview], cancellationToken);
+        var others = await OthersInSetAsync(upload, [UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview, UploadStatus.Rejected], cancellationToken);
         if (others.Any(x => x.Status is UploadStatus.Uploaded or UploadStatus.Validating))
             throw ApiProblems.Conflict("not_ready_for_review", "Another photo of this set is still being checked. Approve the set once it has finished.");
         var outcome = await approvals.ApproveAsync(asset, User.GetUserId(), request?.RecipeId, request?.Note, cancellationToken);
@@ -72,12 +73,16 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
             ? await db.Uploads.AsNoTracking().Where(x => x.SetId == setId && x.Id != upload.Id && states.Contains(x.Status)).ToListAsync(cancellationToken)
             : [];
 
-    /// <summary>Rejecting a photo of a set rejects the set's other photos still waiting, so the set is taken again as one.</summary>
+    /// <summary>
+    /// Rejecting a photo of a set rejects the set's other photos, waiting or approved ("reject instead" changes the
+    /// set's decision and takes it out of search), so the set is taken again as one.
+    /// </summary>
     [HttpPost("{uploadId:guid}/reject")]
     public async Task<IActionResult> Reject(Guid uploadId, [FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RejectUploadRequest? request, CancellationToken cancellationToken)
     {
         var first = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
-        var waiting = await OthersInSetAsync(first, [UploadStatus.AwaitingUpload, UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview], cancellationToken);
+        var waiting = await OthersInSetAsync(first, [UploadStatus.AwaitingUpload, UploadStatus.Uploaded, UploadStatus.Validating, UploadStatus.NeedsReview,
+            UploadStatus.Approved, UploadStatus.Indexing, UploadStatus.Indexed], cancellationToken);
         await RejectOneAsync(uploadId, request, notify: true, cancellationToken);
         foreach (var other in waiting) await RejectOneAsync(other.Id, request, notify: false, cancellationToken);
         return NoContent();
