@@ -329,6 +329,49 @@ public sealed class BaseGlazeEditTests
     }
 
     [Fact]
+    public async Task Approving_a_photo_of_a_variation_without_chemistry_calculates_it_so_the_photo_is_indexed_with_it()
+    {
+        await using var f = new Fixture();
+        var (_, variations) = await f.InitAsync(); // two variations, no chemistry stored yet
+        ImageAsset Photo(Recipe recipe)
+        {
+            var asset = new ImageAsset
+            {
+                Id = Guid.CreateVersion7(), SourceType = ImageSourceType.UserUpload, OriginalKey = $"prod/uploads/{Guid.NewGuid():N}.jpg", DeclaredContentType = "image/jpeg",
+                QualityStatus = QualityStatus.Passed, ApprovalStatus = ApprovalStatus.Pending, ChemistryStatus = ChemistryStatus.Pending, ClayBody = "porcelain"
+            };
+            f.Db.ImageAssets.Add(asset);
+            f.Db.RecipeImages.Add(new RecipeImage { RecipeId = recipe.Id, ImageId = asset.Id, Verified = true });
+            return asset;
+        }
+        var first = Photo(variations[0]);
+        var sibling = Photo(variations[0]); // the same recipe's other photo (the tiles together), still in review
+        var unknown = new Recipe { Id = Guid.CreateVersion7(), Name = "Mystery", RecipeJson = """{"materials":[{"material":"Unobtainium","amount":"100"}]}""" };
+        f.Db.Recipes.Add(unknown);
+        var orphan = Photo(unknown);
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+        var approvals = new ImageApprovalService(f.Db, new ImageIngestionService(f.Db), NullLogger<ImageApprovalService>.Instance, f.Umf);
+
+        var asset = await ImageApprovalService.ForApproval(f.Db).SingleAsync(x => x.Id == first.Id);
+        Assert.True((await approvals.ApproveAsync(asset, f.Admin.Id, null, null, CancellationToken.None)).Succeeded);
+        f.Db.ChangeTracker.Clear();
+        var snapshot = await f.Db.RecipeCalculationResults.SingleAsync(x => x.RecipeId == variations[0].Id);
+        foreach (var id in new[] { first.Id, sibling.Id })
+        {
+            var pinned = await f.Db.ImageAssets.SingleAsync(x => x.Id == id);
+            Assert.Equal((ChemistryStatus.Linked, (Guid?)snapshot.Id), (pinned.ChemistryStatus, pinned.CalculationResultId));
+        }
+
+        // Materials that can't be resolved: approved all the same, the photo waits for chemistry.
+        var other = await ImageApprovalService.ForApproval(f.Db).SingleAsync(x => x.Id == orphan.Id);
+        Assert.True((await approvals.ApproveAsync(other, f.Admin.Id, null, null, CancellationToken.None)).Succeeded);
+        f.Db.ChangeTracker.Clear();
+        var waiting = await f.Db.ImageAssets.SingleAsync(x => x.Id == orphan.Id);
+        Assert.Equal((ApprovalStatus.Approved, ChemistryStatus.Pending), (waiting.ApprovalStatus, waiting.ChemistryStatus));
+    }
+
+    [Fact]
     public async Task A_base_goes_to_another_participant_until_stage_1_starts()
     {
         await using var f = new Fixture();
