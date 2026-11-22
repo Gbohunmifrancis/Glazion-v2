@@ -612,7 +612,7 @@ public sealed class RecipeImageSearchService(
         var item = new SearchResultItem(0, ResultTypeRealTile, asset.Id, null, null, Math.Round(score, 4), band,
             new SearchScoreBreakdown(R(chemistry?.Similarity), R(firing.Score), R(labelOrText), imageSimilarity, R(chemistry?.Cosine), R(chemistry?.Distance), R(chemistry?.Coverage), R(textSimilarity), R(labelMatch), R(colourant)),
             matched.Distinct().ToList(),
-            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody, asset.ClayBodies()),
+            new SearchTileSummary(asset.TileVariantKey, labels.GetValueOrDefault("surface"), labels.GetValueOrDefault("opacity"), labels.GetValueOrDefault("colourFamily"), asset.ClayBody, asset.ClayBodies(), asset.GlazeDefect),
             new SearchFiringSummary(asset.ConeMin, asset.ConeMax, asset.Atmosphere),
             source, limitations);
         return new Scored(item, primary?.Verified == true, asset.QualityStatus == QualityStatus.Passed, primary?.RecipeId ?? asset.Id, asset.PhotoSetId ?? asset.Id, asset.ShowsSeveralTiles);

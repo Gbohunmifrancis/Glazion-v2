@@ -12,7 +12,7 @@ namespace Glazion.Api.Experiments;
 
 /// <summary>
 /// Cup experiments (meeting 2026-11-02; docs/cup-experiments.md). An admin sets one up for a participant: a base, the
-/// cups, the tiles dipped after each change and up to five stages. The participant then works step by step: Start gives
+/// cups, the tiles dipped after each change and up to ten stages. The participant then works step by step: Start gives
 /// every cup the grams to add and its own recipe code, then they dip, weigh one cup and say so, and the next step opens
 /// at once. The dipped tiles become tile tasks already marked made, so they wait for the admin's check and then a photo.
 /// </summary>
@@ -25,7 +25,7 @@ public sealed class ExperimentService(GlazionDbContext db, LabCodeService labCod
     /// placeholder until the measured leftovers after stages 1, 2 and 3 replace it.
     /// </summary>
     public const double PlaceholderGramsPerTile = 5;
-    public const int MaxStages = 5;
+    public const int MaxStages = 10;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     /// <summary>A cup as stored in a step.</summary>

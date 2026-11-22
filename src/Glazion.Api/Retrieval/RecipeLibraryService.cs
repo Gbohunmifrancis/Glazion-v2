@@ -28,7 +28,7 @@ public sealed record RecipeChemistryDto(IReadOnlyDictionary<string, decimal> Umf
 
 /// <summary>backUrl: the back of the tile (its code), when it was photographed; shown beside the photo, never searched.</summary>
 public sealed record RecipePhotoDto(Guid ImageId, Uri DisplayUrl, Uri ThumbnailUrl, string TileVariant, decimal? ConeMin, decimal? ConeMax,
-    string? Atmosphere, string? ClayBody, bool Verified, Uri? BackUrl = null, IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null);
+    string? Atmosphere, string? ClayBody, bool Verified, Uri? BackUrl = null, IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null, string? GlazeDefect = null);
 
 /// <summary>variationCount counts active recipes only; list them with GET /api/v2/recipes?baseCode={code}.</summary>
 public sealed record BaseGlazeSummaryDto(Guid Id, string Code, string Name, string Description, string ParticipantCode, int BaseNumber,
@@ -111,7 +111,7 @@ public sealed class RecipeLibraryService(GlazionDbContext db, IR2ObjectStorage s
             var (display, thumbnail) = await TilePhotoUrls.SignAsync(storage, link.Image, recipe.Code, cancellationToken);
             photos.Add(new RecipePhotoDto(link.ImageId, display, thumbnail, link.Image.TileVariantKey, link.Image.ConeMin, link.Image.ConeMax,
                 link.Image.Atmosphere, link.Image.ClayBody, link.Verified, await TilePhotoUrls.BackAsync(storage, link.Image, recipe.Code, cancellationToken),
-                link.Image.ClayBodies(), link.Image.PhotoSetId));
+                link.Image.ClayBodies(), link.Image.PhotoSetId, link.Image.GlazeDefect));
         }
 
         var additions = Rows(recipe.AdditionsJson);

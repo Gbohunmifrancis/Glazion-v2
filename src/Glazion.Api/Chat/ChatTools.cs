@@ -218,6 +218,13 @@ public sealed class ChatTools(GlazionDbContext db, UmfCalculationService umf, Re
         if (!string.IsNullOrWhiteSpace(recipe.AdditionsJson) && recipe.AdditionsJson.Trim() is not "[]" and not "") parts.Add($"Additions on top of the base: {recipe.AdditionsJson}.");
         if (recipe.FiringCone is not null || recipe.FiringAtmosphere is not null) parts.Add($"Recorded firing: cone {recipe.FiringCone ?? "?"}{(recipe.FiringAtmosphere is null ? "" : ", " + recipe.FiringAtmosphere)}.");
         if (requester.IsAdmin && !string.IsNullOrWhiteSpace(recipe.OutcomeNote)) parts.Add($"Outcome note: {recipe.OutcomeNote}.");
+        // The glaze defects its approved photos were recorded with (meeting 2026-11-22: "so the person knows this recipe runs").
+        var defects = await db.RecipeImages.AsNoTracking()
+            .Where(x => x.RecipeId == recipe.Id && x.Image.ApprovalStatus == ApprovalStatus.Approved && x.Image.GlazeDefect != null)
+            .Select(x => x.Image.GlazeDefect!).Distinct().ToListAsync(cancellationToken);
+        var shown = defects.Where(d => d != GlazeDefects.None).Order().ToList();
+        if (shown.Count > 0) parts.Add($"Its fired tiles were photographed with this glaze defect: {string.Join(", ", shown)}. Say so when it matters to the question.");
+        else if (defects.Count > 0) parts.Add("Its fired tiles were photographed with no glaze defect.");
         if (ColourHint(materials) is { } hint) parts.Add(hint);
         parts.Add("The recipe's name is the studio's label for its test series, not its colour: never describe the colour from the name.");
         var source = new ChatSourceDto(recipe.Id.ToString(), "recipe", label, Trim(string.Join(", ", materials.Select(m => $"{m.Name} {m.Amount.ToString("0.##", CultureInfo.InvariantCulture)}")), 240));

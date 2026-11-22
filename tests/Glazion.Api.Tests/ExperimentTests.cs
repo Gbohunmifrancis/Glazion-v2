@@ -173,6 +173,30 @@ public sealed class ExperimentServiceTests
     }
 
     [Fact]
+    public async Task An_experiment_can_have_up_to_ten_stages_and_runs_through_all_of_them()
+    {
+        // 2026-11-22: ten colorant stages "for safety sake", up from five.
+        await using var f = await new Fixture().InitAsync();
+        ExperimentStageInput Stage(int i) => i % 2 == 0
+            ? new ExperimentStageInput($"Cobalt Carbonate", "variable", 0.1, 0.1, null, null)
+            : new ExperimentStageInput("Titanium Dioxide", "constant", null, null, null, i);
+        CreateExperimentRequest Request(int stages) => new(null, f.Base.Code, f.Emily.Id, 2, 100, 60, 1, null, 10, Enumerable.Range(0, stages).Select(Stage).ToList());
+
+        var eleven = await Assert.ThrowsAsync<ApiProblemException>(() => f.Experiments.CreateAsync(Request(11), f.Admin.Id, CancellationToken.None));
+        Assert.Contains("10 stages", eleven.Message);
+
+        var e = await f.Experiments.CreateAsync(Request(10), f.Admin.Id, CancellationToken.None);
+        Assert.Equal(10, e.Stages.Count);
+        for (var stage = 0; stage < 10; stage++)
+        {
+            await f.Experiments.StartStepAsync(e.Id, f.Emily.Id, false, CancellationToken.None);
+            e = await f.Experiments.DippedAsync(e.Id, new DippedRequest(null, null), f.Emily.Id, false, CancellationToken.None);
+        }
+        Assert.True(e.Finished);
+        Assert.Equal(10 * 2, await f.Db.Recipes.CountAsync(r => r.BaseGlazeId == f.Base.Id && r.RecipeNumber != null));
+    }
+
+    [Fact]
     public async Task The_admin_can_change_stages_not_started_and_one_clay_body_makes_one_task()
     {
         await using var f = await new Fixture().InitAsync();

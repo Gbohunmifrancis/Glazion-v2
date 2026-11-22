@@ -170,6 +170,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasOne(x => x.TileTask).WithMany(x => x.Uploads).HasForeignKey(x => x.TileTaskId).OnDelete(DeleteBehavior.SetNull);
             entity.Property(x => x.ExtraClayBodies).HasDefaultValueSql("'{}'::text[]");
             entity.HasIndex(x => x.SetId);
+            entity.Property(x => x.GlazeDefect).HasMaxLength(32);
             entity.HasIndex(x => new { x.TileTaskId, x.CreatedAt });
         });
 
@@ -260,6 +261,7 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.Property(x => x.ClayBody).HasMaxLength(32);
             entity.Property(x => x.ExtraClayBodies).HasDefaultValueSql("'{}'::text[]");
             entity.HasIndex(x => x.PhotoSetId);
+            entity.Property(x => x.GlazeDefect).HasMaxLength(32);
             entity.Property(x => x.ConeMin).HasPrecision(6, 2);
             entity.Property(x => x.ConeMax).HasPrecision(6, 2);
             entity.Property(x => x.QualityReasonsJson).HasColumnType("jsonb");
