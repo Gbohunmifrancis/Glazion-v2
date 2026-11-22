@@ -556,6 +556,63 @@ public sealed class TileTaskTests
     }
 
     [Fact]
+    public async Task A_photo_carries_the_glaze_defect_chosen_in_capture_and_an_admin_corrects_it_for_the_set()
+    {
+        // Meeting 2026-11-22: a glaze defect drop-down in Capture (no defect, running, crazing, crawling, pinholing,
+        // shivering, blistering), so whoever sees the photo knows the recipe runs.
+        await using var f = await new Fixture().InitAsync();
+        var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id], ["porcelain", "stoneware"])).Created;
+        foreach (var t in created) await f.ApprovedAsync(t.Id, f.Ada);
+        f.Db.ChangeTracker.Clear();
+        var storage = new MemoryStorage();
+        var controller = new Glazion.Api.Controllers.UploadsController(f.Db, storage, new ImageIngestionService(f.Db), new LabCodeService(f.Db), f.Tasks,
+            Options.Create(new UploadOptions()), Options.Create(new IngestionOptions()), NullLogger<Glazion.Api.Controllers.UploadsController>.Instance)
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, f.Ada.Id.ToString())], "test"))
+                }
+            }
+        };
+        static T Value<T>(Microsoft.AspNetCore.Mvc.ActionResult<T> result) => result.Value ?? (T)((Microsoft.AspNetCore.Mvc.ObjectResult)result.Result!).Value!;
+        var porcelain = created.Single(t => t.ClayBody == "porcelain");
+        var stoneware = created.Single(t => t.ClayBody == "stoneware");
+        var set = Guid.NewGuid();
+
+        var bad = await Assert.ThrowsAsync<ApiProblemException>(() => controller.Create(new CreateUploadRequest(null, "f.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
+            SetId: set, GlazeDefect: "melting"), CancellationToken.None));
+        Assert.Equal(400, bad.Status);
+
+        var single = Value(await controller.Create(new CreateUploadRequest(null, "f.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
+            SetId: set, GlazeDefect: " Running "), CancellationToken.None));
+        var together = Value(await controller.Create(new CreateUploadRequest(null, "t.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
+            ExtraTaskIds: [stoneware.Id], SetId: set, GlazeDefect: "running"), CancellationToken.None));
+        Assert.Equal(("running", "running"), (single.GlazeDefect, together.GlazeDefect));
+        foreach (var u in new[] { single, together })
+        {
+            var presign = Value(await controller.Presign(u.Id, CancellationToken.None));
+            storage.Objects[presign.ObjectKey] = 1000;
+            Value(await controller.Complete(u.Id, null, CancellationToken.None));
+            f.Db.ChangeTracker.Clear();
+        }
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal("running", a.GlazeDefect));
+
+        // The admin sees crazing, not running: correcting one photo corrects the set.
+        var admin = new Glazion.Api.Controllers.AdminUploadsController(f.Db, storage, new ImageApprovalService(f.Db, new ImageIngestionService(f.Db), NullLogger<ImageApprovalService>.Instance));
+        await Assert.ThrowsAsync<ApiProblemException>(() => admin.SetGlazeDefect(single.Id, new SetGlazeDefectRequest(""), CancellationToken.None));
+        await admin.SetGlazeDefect(single.Id, new SetGlazeDefectRequest("Crazing"), CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.All(await f.Db.Uploads.ToListAsync(), u => Assert.Equal("crazing", u.GlazeDefect));
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal("crazing", a.GlazeDefect));
+        await admin.SetGlazeDefect(together.Id, new SetGlazeDefectRequest("No defect"), CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal(GlazeDefects.None, a.GlazeDefect));
+    }
+
+    [Fact]
     public async Task A_rejected_photo_rejects_its_set_so_it_is_taken_again()
     {
         await using var f = await new Fixture().InitAsync();

@@ -286,6 +286,8 @@ public sealed class Upload
     /// and show as one result. Null for a photo taken on its own.
     /// </summary>
     public Guid? SetId { get; set; }
+    /// <summary>The glaze defect the tile shows (GlazeDefects), as chosen in Capture; null when not recorded.</summary>
+    public string? GlazeDefect { get; set; }
 }
 
 /// <summary>
@@ -474,6 +476,8 @@ public sealed class ImageAsset
     public List<string> ExtraClayBodies { get; set; } = [];
     /// <summary>The upload's SetId: the other photos of the same set (tiles together, porcelain front and back) share it.</summary>
     public Guid? PhotoSetId { get; set; }
+    /// <summary>The glaze defect the tile shows (GlazeDefects): "none", "running", "crazing"...; null when not recorded.</summary>
+    public string? GlazeDefect { get; set; }
     /// <summary>Several tiles side by side in this one photo.</summary>
     public bool ShowsSeveralTiles => ClayBodies().Count > 1;
 

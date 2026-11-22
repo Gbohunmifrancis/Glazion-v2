@@ -33,7 +33,7 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
                 result.Add(new AdminUploadDto(u.Id, u.OwnerUserId, u.OwnerUser?.Username, u.CaptureCodeId, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType,
                     u.DeclaredSizeBytes, u.ActualSizeBytes, u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.ReviewedAt, url,
                     u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, u.ImageAsset?.QualityStatus, thumbnail, u.ImageAsset?.ClayBody ?? u.ClayBody, back, u.TileTask?.AssignedUser?.Username,
-                    u.ImageAsset?.ClayBodies() ?? UploadClayBodies(u), u.SetId));
+                    u.ImageAsset?.ClayBodies() ?? UploadClayBodies(u), u.SetId, u.ImageAsset?.GlazeDefect ?? u.GlazeDefect));
             }
             return (IReadOnlyList<AdminUploadDto>)result;
         }, cancellationToken);
@@ -64,6 +64,35 @@ public sealed class AdminUploadsController(GlazionDbContext db, IR2ObjectStorage
             var next = await approvals.ApproveAsync(otherAsset, User.GetUserId(), request?.RecipeId, null, cancellationToken);
             if (!next.Succeeded) throw next.ToProblem();
         }
+        return NoContent();
+    }
+
+    /// <summary>
+    /// Corrects the glaze defect of a photo, and of the other photos of its set: the defect belongs to the tiles, so
+    /// the set says one thing. The image's record changes with it; search shows it from the next search on.
+    /// </summary>
+    [HttpPut("{uploadId:guid}/glaze-defect")]
+    public async Task<IActionResult> SetGlazeDefect(Guid uploadId, SetGlazeDefectRequest request, CancellationToken cancellationToken)
+    {
+        if (!GlazeDefects.TryNormalize(request.GlazeDefect, out var defect) || defect is null)
+            throw ApiProblems.Validation("glazeDefect", $"Glaze defect must be one of {GlazeDefects.Choices}.");
+        var upload = await db.Uploads.AsNoTracking().SingleOrDefaultAsync(x => x.Id == uploadId, cancellationToken) ?? throw ApiProblems.NotFound("Upload");
+        var ids = upload.SetId is { } setId
+            ? await db.Uploads.Where(x => x.SetId == setId && x.Status != UploadStatus.Cancelled).Select(x => x.Id).ToListAsync(cancellationToken)
+            : [upload.Id];
+        var now = DateTimeOffset.UtcNow;
+        foreach (var u in await db.Uploads.Where(x => ids.Contains(x.Id)).ToListAsync(cancellationToken))
+        {
+            u.GlazeDefect = defect;
+            u.ConcurrencyStamp = Guid.NewGuid();
+        }
+        foreach (var a in await db.ImageAssets.Where(x => x.UploadId != null && ids.Contains(x.UploadId.Value)).ToListAsync(cancellationToken))
+        {
+            a.GlazeDefect = defect;
+            a.UpdatedAt = now;
+            a.ConcurrencyStamp = Guid.NewGuid();
+        }
+        await db.SaveChangesAsync(cancellationToken);
         return NoContent();
     }
 

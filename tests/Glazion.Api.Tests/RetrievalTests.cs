@@ -121,13 +121,13 @@ public sealed class RecipeImageSearchServiceTests
         public async Task InitAsync() { Db.Users.AddRange(Admin, User); await Db.SaveChangesAsync(); }
 
         public async Task<ImageAsset> AddImageAsync(string? umfJson, string variant = "white", decimal? cone = 6, string? atmosphere = "oxidation", string labels = """{"surface":"glossy","colourFamily":"blue"}""", bool index = true, string? recipeCode = null, string? clayBody = null,
-            Guid? setId = null, List<string>? extraClayBodies = null, string? backKey = null)
+            Guid? setId = null, List<string>? extraClayBodies = null, string? backKey = null, string? glazeDefect = null)
         {
             var asset = new ImageAsset
             {
                 Id = Guid.CreateVersion7(), SourceType = ImageSourceType.Import, ImportRecordId = Guid.NewGuid(), OriginalKey = $"prod/originals/default/imports/b/{Guid.NewGuid():N}/source.jpg",
                 DeclaredContentType = "image/jpeg", DeclaredSizeBytes = 1, TileVariantKey = variant, ConeMin = cone, ConeMax = cone, Atmosphere = atmosphere, LabelsJson = labels, ClayBody = clayBody,
-                PhotoSetId = setId, ExtraClayBodies = extraClayBodies ?? [], BackKey = backKey,
+                PhotoSetId = setId, ExtraClayBodies = extraClayBodies ?? [], BackKey = backKey, GlazeDefect = glazeDefect,
                 QualityStatus = QualityStatus.Passed, ApprovalStatus = ApprovalStatus.Approved, SourceVersion = 2, ChemistryStatus = ChemistryStatus.Missing
             };
             if (umfJson is not null)
@@ -233,7 +233,7 @@ public sealed class RecipeImageSearchServiceTests
         await using var f = new Fixture(); await f.InitAsync();
         var set = Guid.NewGuid();
         var porcelain = await f.AddImageAsync(BlueUmf, clayBody: "porcelain", setId: set, backKey: "prod/uploads/back.jpg");
-        var together = await f.AddImageAsync(BlueUmf, clayBody: "porcelain", setId: set, extraClayBodies: ["stoneware", "red_body"]);
+        var together = await f.AddImageAsync(BlueUmf, clayBody: "porcelain", setId: set, extraClayBodies: ["stoneware", "red_body"], glazeDefect: "running");
         var alone = await f.AddImageAsync(BlueUmf, clayBody: "porcelain");
         var service = f.Service();
 
@@ -245,6 +245,7 @@ public sealed class RecipeImageSearchServiceTests
             var item = Assert.Single(found.Items);
             Assert.Equal(together.Id, item.ImageId);
             Assert.Equal(["porcelain", "stoneware", "red_body"], item.Tile.ClayBodies);
+            Assert.Equal("running", item.Tile.GlazeDefect);
             Assert.Equal([("together", together.Id), ("front", porcelain.Id), ("back", porcelain.Id)], item.Photos!.Select(p => (p.Kind, p.ImageId)).ToArray());
             Assert.Equal(["porcelain", "stoneware", "red_body"], item.Photos![0].ClayBodies);
             Assert.Equal(["porcelain"], item.Photos![1].ClayBodies);

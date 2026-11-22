@@ -13,7 +13,7 @@ public sealed record ExperimentStageInput(string? Material, string? Mode, double
 /// A new experiment for one participant on one base. cups: 1–20 (10 by default). dryGrams/waterGrams per cup (100 g and
 /// 60 g). tilesPerStep: dipped after every change (3). clayBodies: the clay bodies of those tiles, one tile task per
 /// distinct one (all three by default; one clay body means every tile is that clay). minReserveGrams: a cup asks for
-/// fresh glaze when the next dip would leave less (10 g). stages: 1–5.
+/// fresh glaze when the next dip would leave less (10 g). stages: 1–10 (raised from 5, 2026-11-22).
 /// </summary>
 public sealed record CreateExperimentRequest(string? Name, string? BaseCode, Guid ParticipantUserId, int? Cups, double? DryGrams, double? WaterGrams,
     int? TilesPerStep, IReadOnlyList<string>? ClayBodies, double? MinReserveGrams, IReadOnlyList<ExperimentStageInput>? Stages);

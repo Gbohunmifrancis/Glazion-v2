@@ -803,6 +803,10 @@ namespace Glazion.Api.Data.Migrations
                         .HasMaxLength(16)
                         .HasColumnType("character varying(16)");
 
+                    b.Property<string>("GlazeDefect")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<int?>("Height")
                         .HasColumnType("integer");
 
@@ -1820,6 +1824,10 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<string>("FailureReason")
                         .HasColumnType("text");
+
+                    b.Property<string>("GlazeDefect")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
 
                     b.Property<string>("ObjectKey")
                         .IsRequired()
