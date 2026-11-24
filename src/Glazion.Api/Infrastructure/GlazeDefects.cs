@@ -24,4 +24,14 @@ public static class GlazeDefects
     }
 
     public static string Choices => string.Join(", ", All);
+
+    /// <summary>The longest defect note kept (2026-11-24: an optional note with the defect, by the photographer or an admin).</summary>
+    public const int MaxNoteLength = 1000;
+
+    /// <summary>A note as kept: trimmed, null when blank. False when it is longer than MaxNoteLength.</summary>
+    public static bool TryNormalizeNote(string? value, out string? note)
+    {
+        note = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        return note is null || note.Length <= MaxNoteLength;
+    }
 }

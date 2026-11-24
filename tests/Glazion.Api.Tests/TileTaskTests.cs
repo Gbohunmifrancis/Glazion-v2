@@ -587,10 +587,11 @@ public sealed class TileTaskTests
         Assert.Equal(400, bad.Status);
 
         var single = Value(await controller.Create(new CreateUploadRequest(null, "f.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
-            SetId: set, GlazeDefect: " Running "), CancellationToken.None));
+            SetId: set, GlazeDefect: " Running ", DefectNote: "  Runs off the stoneware tile  "), CancellationToken.None));
         var together = Value(await controller.Create(new CreateUploadRequest(null, "t.jpg", "image/jpeg", 1000, null, null, null, null, porcelain.Id,
             ExtraTaskIds: [stoneware.Id], SetId: set, GlazeDefect: "running"), CancellationToken.None));
         Assert.Equal(("running", "running"), (single.GlazeDefect, together.GlazeDefect));
+        Assert.Equal(("Runs off the stoneware tile", (string?)null), (single.DefectNote, together.DefectNote));
         foreach (var u in new[] { single, together })
         {
             var presign = Value(await controller.Presign(u.Id, CancellationToken.None));
@@ -610,6 +611,77 @@ public sealed class TileTaskTests
         await admin.SetGlazeDefect(together.Id, new SetGlazeDefectRequest("No defect"), CancellationToken.None);
         f.Db.ChangeTracker.Clear();
         Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal(GlazeDefects.None, a.GlazeDefect));
+
+        // 2026-11-24: an optional note with the defect, by the photographer or an admin, for the set; the defect stays.
+        Assert.Equal("Runs off the stoneware tile", (await f.Db.ImageAssets.SingleAsync(a => a.UploadId == single.Id)).DefectNote);
+        await admin.SetGlazeDefect(together.Id, new SetGlazeDefectRequest(null, "Fine crazing on the red clay only"), CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.All(await f.Db.ImageAssets.ToListAsync(), a => Assert.Equal((GlazeDefects.None, "Fine crazing on the red clay only"), (a.GlazeDefect, a.DefectNote)));
+        await Assert.ThrowsAsync<ApiProblemException>(() => admin.SetGlazeDefect(single.Id, new SetGlazeDefectRequest(null, new string('x', 1001)), CancellationToken.None));
+        await Assert.ThrowsAsync<ApiProblemException>(() => admin.SetGlazeDefect(single.Id, new SetGlazeDefectRequest(null, null), CancellationToken.None));
+
+        // The No note list: photos sent or approved without a note; a blank note clears it and puts the set there.
+        Assert.Empty((await admin.List(null, null, null, null, CancellationToken.None, noNote: true)).Items);
+        await admin.SetGlazeDefect(single.Id, new SetGlazeDefectRequest(null, "  "), CancellationToken.None);
+        f.Db.ChangeTracker.Clear();
+        Assert.Equal(2, (await admin.List(null, null, null, null, CancellationToken.None, noNote: true)).Items.Count);
+    }
+
+    [Fact]
+    public async Task An_admin_approves_several_photos_at_once_and_ones_still_being_checked_are_skipped()
+    {
+        // 2026-11-24: mass approve in Upload review. Each photo is approved as alone would be, its set with it.
+        await using var f = await new Fixture().InitAsync();
+        var created = (await f.AssignAsync(f.Ada, [f.Celadon.Id, f.Shino.Id], ["porcelain", "stoneware"])).Created;
+        foreach (var t in created) await f.ApprovedAsync(t.Id, f.Ada);
+        var set = Guid.NewGuid();
+        TileTask Task(Guid recipe, string body) => f.Db.TileTasks.Single(t => t.RecipeId == recipe && t.ClayBody == body);
+        (Upload Upload, ImageAsset Asset) Photo(TileTask task, Guid? setId, QualityStatus quality, List<string>? extra = null)
+        {
+            var id = Guid.CreateVersion7();
+            var upload = new Upload
+            {
+                Id = id, OwnerUserId = f.Ada.Id, RecipeId = task.RecipeId, ClayBody = task.ClayBody, TileTaskId = task.Id, SetId = setId, ExtraClayBodies = extra ?? [],
+                ObjectKey = $"k/{id:N}", OriginalFileName = "p.jpg", ContentType = "image/jpeg", DeclaredSizeBytes = 1, CreatedAt = DateTimeOffset.UtcNow,
+                Status = quality == QualityStatus.Pending ? UploadStatus.Validating : UploadStatus.NeedsReview
+            };
+            var asset = new ImageAsset
+            {
+                Id = Guid.CreateVersion7(), UploadId = id, SourceType = ImageSourceType.UserUpload, OriginalKey = upload.ObjectKey, DeclaredContentType = "image/jpeg",
+                QualityStatus = quality, ApprovalStatus = ApprovalStatus.Pending, ClayBody = task.ClayBody, PhotoSetId = setId
+            };
+            f.Db.Uploads.Add(upload);
+            f.Db.ImageAssets.Add(asset);
+            f.Db.RecipeImages.Add(new RecipeImage { RecipeId = task.RecipeId, ImageId = asset.Id });
+            return (upload, asset);
+        }
+        var front = Photo(Task(f.Celadon.Id, "porcelain"), set, QualityStatus.Passed);
+        var both = Photo(Task(f.Celadon.Id, "porcelain"), set, QualityStatus.Passed, ["stoneware"]);
+        var alone = Photo(Task(f.Shino.Id, "porcelain"), null, QualityStatus.Passed);
+        var checking = Photo(Task(f.Shino.Id, "stoneware"), null, QualityStatus.Pending);
+        await f.Db.SaveChangesAsync();
+        f.Db.ChangeTracker.Clear();
+        var admin = new Glazion.Api.Controllers.AdminUploadsController(f.Db, new MemoryStorage(), new ImageApprovalService(f.Db, new ImageIngestionService(f.Db), NullLogger<ImageApprovalService>.Instance))
+        {
+            ControllerContext = new Microsoft.AspNetCore.Mvc.ControllerContext
+            {
+                HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext
+                {
+                    User = new System.Security.Claims.ClaimsPrincipal(new System.Security.Claims.ClaimsIdentity(
+                        [new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, f.Admin.Id.ToString()), new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Role, "Admin")], "test"))
+                }
+            }
+        };
+
+        await Assert.ThrowsAsync<ApiProblemException>(() => admin.ApproveMany(new ApproveUploadsRequest([]), CancellationToken.None));
+        var result = (ApproveUploadsResponse)((Microsoft.AspNetCore.Mvc.ObjectResult)(await admin.ApproveMany(
+            new ApproveUploadsRequest([front.Upload.Id, alone.Upload.Id, checking.Upload.Id, both.Upload.Id]), CancellationToken.None)).Result!).Value!;
+        Assert.Equal(new[] { front.Upload.Id, both.Upload.Id, alone.Upload.Id }.Order(), result.Approved.Order());
+        Assert.Equal(checking.Upload.Id, Assert.Single(result.Skipped).UploadId);
+        f.Db.ChangeTracker.Clear();
+        var assets = await f.Db.ImageAssets.ToDictionaryAsync(a => a.Id);
+        Assert.Equal((ApprovalStatus.Approved, ApprovalStatus.Approved, ApprovalStatus.Approved, ApprovalStatus.Pending),
+            (assets[front.Asset.Id].ApprovalStatus, assets[both.Asset.Id].ApprovalStatus, assets[alone.Asset.Id].ApprovalStatus, assets[checking.Asset.Id].ApprovalStatus));
     }
 
     [Fact]

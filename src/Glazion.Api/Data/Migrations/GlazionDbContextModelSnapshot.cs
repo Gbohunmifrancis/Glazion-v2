@@ -776,6 +776,10 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<long>("DeclaredSizeBytes")
                         .HasColumnType("bigint");
 
+                    b.Property<string>("DefectNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
                     b.Property<DateTimeOffset?>("DerivativesCreatedAt")
                         .HasColumnType("timestamp with time zone");
 
@@ -1812,6 +1816,10 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<long>("DeclaredSizeBytes")
                         .HasColumnType("bigint");
+
+                    b.Property<string>("DefectNote")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
 
                     b.Property<string>("ETag")
                         .HasColumnType("text");
