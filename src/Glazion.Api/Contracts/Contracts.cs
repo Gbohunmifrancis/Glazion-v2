@@ -75,20 +75,28 @@ public sealed record CaptureContextDto(Guid CodeId, string MaskedSuffix, string?
 /// of the same recipe and sent by the same person. They are reviewed as one and show as one result.
 /// </summary>
 public sealed record CreateUploadRequest(Guid? CaptureCodeId, string? FileName, string? ContentType, long SizeBytes, string? Sha256, Guid? RecipeId, string? RecipeCode, string? ClayBody = null,
-    Guid? TaskId = null, UploadBackInput? Back = null, IReadOnlyList<Guid>? ExtraTaskIds = null, Guid? SetId = null, string? GlazeDefect = null);
-/// <summary>glazeDefect: none, running, crazing, crawling, pinholing, shivering or blistering (GlazeDefects).</summary>
-public sealed record SetGlazeDefectRequest(string? GlazeDefect);
+    Guid? TaskId = null, UploadBackInput? Back = null, IReadOnlyList<Guid>? ExtraTaskIds = null, Guid? SetId = null, string? GlazeDefect = null, string? DefectNote = null);
+/// <summary>
+/// glazeDefect: none, running, crazing, crawling, pinholing, shivering or blistering (GlazeDefects); left out, it stays.
+/// note: the defect note; left out it stays, blank clears it. At least one of the two.
+/// </summary>
+public sealed record SetGlazeDefectRequest(string? GlazeDefect, string? Note = null);
+/// <summary>The uploads to approve, each as Approve would (with its set). At most 200.</summary>
+public sealed record ApproveUploadsRequest(IReadOnlyList<Guid>? UploadIds);
+/// <summary>approved: the uploads approved, set partners included; skipped: the ones that could not be, and why.</summary>
+public sealed record ApproveUploadsResponse(IReadOnlyList<Guid> Approved, IReadOnlyList<SkippedUpload> Skipped);
+public sealed record SkippedUpload(Guid UploadId, string Reason);
 /// <summary>The back of the tile: its own file, presigned and stored next to the front.</summary>
 public sealed record UploadBackInput(string? FileName, string? ContentType, long SizeBytes);
 public sealed record UploadDto(Guid Id, UploadStatus Status, string ObjectKey, string FileName, string ContentType, long DeclaredSizeBytes, long? ActualSizeBytes,
     string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? CompletedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
     Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, string? NextAction, Uri? ThumbnailUrl, string? ClayBody = null, Guid? TaskId = null, Uri? BackUrl = null,
-    IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null, string? GlazeDefect = null);
+    IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null, string? GlazeDefect = null, string? DefectNote = null);
 /// <summary>owner: who took the photo. madeByUsername: who made the tile, when it was taken for a tile task. backUrl: the back of the tile.</summary>
 public sealed record AdminUploadDto(Guid Id, Guid OwnerUserId, string? OwnerUsername, Guid? CaptureCodeId, UploadStatus Status, string ObjectKey, string FileName, string ContentType,
     long DeclaredSizeBytes, long? ActualSizeBytes, string? FailureReason, string? ReviewNote, DateTimeOffset CreatedAt, DateTimeOffset? UploadedAt, DateTimeOffset? ReviewedAt, Uri? DownloadUrl,
     Guid? RecipeId, string? RecipeName, string? RecipeCode, Guid? ImageId, QualityStatus? QualityStatus, Uri? ThumbnailUrl, string? ClayBody = null, Uri? BackUrl = null, string? MadeByUsername = null,
-    IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null, string? GlazeDefect = null);
+    IReadOnlyList<string>? ClayBodies = null, Guid? SetId = null, string? GlazeDefect = null, string? DefectNote = null);
 /// <summary>PresignDto.</summary>
 /// <summary>back: a second PUT for the back of the tile, when the upload has one.</summary>
 public sealed record PresignResponse(Guid UploadId, string Method, string Url, string ObjectKey, DateTimeOffset ExpiresAt, IReadOnlyDictionary<string, string> Headers,

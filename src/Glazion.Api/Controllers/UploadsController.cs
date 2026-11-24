@@ -46,6 +46,8 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             throw ApiProblems.Validation("clayBody", $"Clay body must be one of {string.Join(", ", ingestionOptions.Value.AllowedClayBodies)}.");
         if (!GlazeDefects.TryNormalize(request.GlazeDefect, out var glazeDefect))
             throw ApiProblems.Validation("glazeDefect", $"Glaze defect must be one of {GlazeDefects.Choices}.");
+        if (!GlazeDefects.TryNormalizeNote(request.DefectNote, out var defectNote))
+            throw ApiProblems.Validation("defectNote", $"Keep the note to {GlazeDefects.MaxNoteLength} characters.");
 
         // The back of the tile, with its code on it: its own file, checked like the front.
         string? backType = null;
@@ -114,6 +116,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
             ExtraClayBodies = others.Select(o => o.ClayBody).ToList(),
             SetId = request.SetId,
             GlazeDefect = glazeDefect,
+            DefectNote = defectNote,
             Tiles = others.Select(o => new TileTaskPhoto { TileTaskId = o.Id, UploadId = uploadId }).ToList(),
             ObjectKey = ObjectKeyPolicy.UploadOriginal(uploadId, contentType),
             OriginalFileName = fileName,
@@ -249,7 +252,7 @@ public sealed class UploadsController(GlazionDbContext db, IR2ObjectStorage stor
     public static UploadDto ToDto(Upload u, Uri? url, Uri? thumbnailUrl = null, Uri? backUrl = null) => new(u.Id, u.Status, u.ObjectKey, u.OriginalFileName, u.ContentType, u.DeclaredSizeBytes, u.ActualSizeBytes,
         u.FailureReason, u.ReviewNote, u.CreatedAt, u.UploadedAt, u.CompletedAt, u.ReviewedAt, url,
         u.RecipeId, u.Recipe?.Name, u.Recipe?.Code, u.ImageAsset?.Id, NextActionFor(u.Status), thumbnailUrl, u.ClayBody, u.TileTaskId, backUrl,
-        AdminUploadsController.UploadClayBodies(u), u.SetId, u.GlazeDefect);
+        AdminUploadsController.UploadClayBodies(u), u.SetId, u.GlazeDefect, u.DefectNote);
 
     private static string? NextActionFor(UploadStatus status) => status switch
     {

@@ -27,7 +27,7 @@ public sealed class RecipesController(RecipeLibraryService library) : Controller
     [HttpGet("recipes/by-code/{code}")]
     public async Task<RecipeDetailDto> RecipeByCode(string code, CancellationToken cancellationToken) => ForViewer(await library.GetRecipeByCodeAsync(code, cancellationToken));
 
-    private RecipeDetailDto ForViewer(RecipeDetailDto recipe) => User.IsAdmin() ? recipe : recipe with { Chemistry = null, Description = string.Empty, OutcomeNote = null };
+    private RecipeDetailDto ForViewer(RecipeDetailDto recipe) => User.IsAdmin() ? recipe : recipe with { Chemistry = null, Description = string.Empty, OutcomeNote = null, Photos = recipe.Photos.Select(p => p with { DefectNote = null }).ToList() };
 
     private RecipeSummaryDto ForViewer(RecipeSummaryDto recipe) => User.IsAdmin() ? recipe : recipe with { Description = string.Empty, OutcomeNote = null };
 

@@ -288,6 +288,8 @@ public sealed class Upload
     public Guid? SetId { get; set; }
     /// <summary>The glaze defect the tile shows (GlazeDefects), as chosen in Capture; null when not recorded.</summary>
     public string? GlazeDefect { get; set; }
+    /// <summary>An optional note on the defect, by the photographer or an admin; admins only see it on results.</summary>
+    public string? DefectNote { get; set; }
 }
 
 /// <summary>
@@ -478,6 +480,8 @@ public sealed class ImageAsset
     public Guid? PhotoSetId { get; set; }
     /// <summary>The glaze defect the tile shows (GlazeDefects): "none", "running", "crazing"...; null when not recorded.</summary>
     public string? GlazeDefect { get; set; }
+    /// <summary>The upload's DefectNote: lab information, never shown to customers.</summary>
+    public string? DefectNote { get; set; }
     /// <summary>Several tiles side by side in this one photo.</summary>
     public bool ShowsSeveralTiles => ClayBodies().Count > 1;
 

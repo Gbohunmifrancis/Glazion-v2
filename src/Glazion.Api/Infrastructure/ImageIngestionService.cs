@@ -38,7 +38,8 @@ public sealed class ImageIngestionService(GlazionDbContext db) : IImageIngestion
             ClayBody = upload.ClayBody,
             ExtraClayBodies = [.. upload.ExtraClayBodies],
             PhotoSetId = upload.SetId,
-            GlazeDefect = upload.GlazeDefect
+            GlazeDefect = upload.GlazeDefect,
+            DefectNote = upload.DefectNote
         };
         db.ImageAssets.Add(asset);
 
