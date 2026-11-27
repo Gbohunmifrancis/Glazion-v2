@@ -500,7 +500,7 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         ExperimentDto? experiment = null;
         if (request.Experiment is { } x)
             experiment = await experiments.CreateAsync(new CreateExperimentRequest(string.IsNullOrWhiteSpace(x.Name) ? (string.IsNullOrWhiteSpace(baseGlaze.Name) ? null : baseGlaze.Name) : x.Name,
-                baseGlaze.Code, x.ParticipantUserId, x.Cups, x.DryGrams, x.WaterGrams, x.TilesPerStep, x.ClayBodies, x.MinReserveGrams, x.Stages), User.GetUserId(), cancellationToken);
+                baseGlaze.Code, x.ParticipantUserId, x.Cups, x.DryGrams, x.WaterGrams, x.TilesPerStep, x.ClayBodies, x.MinReserveGrams, x.Stages, x.Blend), User.GetUserId(), cancellationToken);
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
         if (this.Notify() is { } notify)
             await notify.SafelyAsync(async () =>
