@@ -22,6 +22,8 @@ public sealed partial class ExperimentService
     private sealed class BlendState
     {
         public string Kind { get; set; } = BlendMath.Triaxial;
+        /// <summary>"colorants" (on top of the base) or "materials" (base materials sharing TotalPercent of the glaze).</summary>
+        public string Applies { get; set; } = Colorants;
         public List<string> Materials { get; set; } = [];
         public double TotalPercent { get; set; }
         public int Size { get; set; }
@@ -66,7 +68,23 @@ public sealed partial class ExperimentService
         public double? WetBefore { get; set; }
     }
 
+    private const string Colorants = "colorants";
+    private const string BaseMaterials = "materials";
+
     private static bool IsBlend(Experiment e) => e.Kind is BlendMath.Triaxial or BlendMath.Quadriaxial;
+
+    private static bool IsMaterials(BlendState b) => b.Applies == BaseMaterials;
+
+    /// <summary>A base-materials blend at 100%: the corner materials are the whole glaze.</summary>
+    private static bool IsWhole(BlendState b) => IsMaterials(b) && b.TotalPercent >= 100;
+
+    /// <summary>
+    /// A corner material in a cup as the recipe holds it. Colorants: its % of the dry base. Base materials below 100%: its
+    /// grams per 100 g of base (its share of the glaze over the base's share), so the cup is the base plus these. At 100%:
+    /// its % of the glaze, with no base.
+    /// </summary>
+    private static double RecipeAmount(BlendState b, double percent) =>
+        IsMaterials(b) && !IsWhole(b) ? ExperimentMath.Round(percent * 100 / (100 - b.TotalPercent)) : percent;
 
     private static BlendState BlendOf(Experiment e) => JsonSerializer.Deserialize<BlendState>(e.BlendJson ?? "{}", Json) ?? new BlendState();
 
@@ -85,6 +103,8 @@ public sealed partial class ExperimentService
     {
         var kind = input.Kind?.Trim().ToLowerInvariant();
         if (kind is not (BlendMath.Triaxial or BlendMath.Quadriaxial)) throw ApiProblems.Validation("blend.kind", "Choose triaxial or quadriaxial.");
+        var applies = string.IsNullOrWhiteSpace(input.Applies) ? Colorants : input.Applies.Trim().ToLowerInvariant();
+        if (applies is not (Colorants or BaseMaterials)) throw ApiProblems.Validation("blend.applies", "Blend colorants or base materials.");
         var count = BlendMath.MaterialCount(kind);
         var materials = (input.Materials ?? []).Select(m => m?.Trim() ?? string.Empty).ToList();
         if (materials.Count != count || materials.Any(string.IsNullOrEmpty))
@@ -92,12 +112,16 @@ public sealed partial class ExperimentService
         if (materials.Any(m => m.Length > 255)) throw ApiProblems.Validation("blend.materials", "Keep each material name to 255 characters.");
         if (materials.Distinct(StringComparer.OrdinalIgnoreCase).Count() != count) throw ApiProblems.Validation("blend.materials", "Choose a different material for each corner.");
         if (input.TotalPercent is not { } total || !(total > 0) || total > 100)
-            throw ApiProblems.Validation("blend.totalPercent", "Give the total of the materials in each cup, above 0 and at most 100% of the dry base.");
+            throw ApiProblems.Validation("blend.totalPercent", applies == BaseMaterials
+                ? "Give the share of the glaze the materials make up, above 0 and at most 100%."
+                : "Give the total of the materials in each cup, above 0 and at most 100% of the dry base.");
         var (min, max) = kind == BlendMath.Triaxial ? (BlendMath.MinRows, BlendMath.MaxRows) : (BlendMath.MinSide, BlendMath.MaxSide);
         if (input.Size is not { } size || size < min || size > max)
             throw ApiProblems.Validation("blend.size", kind == BlendMath.Triaxial ? $"Use {min} to {max} rows." : $"Use a square of {min} by {min} up to {max} by {max}.");
         var stages = new List<BlendStage>();
         var inputs = input.Stages ?? [];
+        // Agreed 2026-11-27: with base materials in the corners there are no colorants, so no later stages.
+        if (applies == BaseMaterials && inputs.Count > 0) throw ApiProblems.Validation("blend.stages", "A blend of base materials has no colorant stages.");
         if (inputs.Count > MaxStages - 1) throw ApiProblems.Validation("blend.stages", $"Use at most {MaxStages - 1} stages after the {kind} (stage 1).");
         for (var i = 0; i < inputs.Count; i++)
         {
@@ -110,7 +134,7 @@ public sealed partial class ExperimentService
         total = ExperimentMath.Round(total);
         return new BlendState
         {
-            Kind = kind, Materials = materials, TotalPercent = total, Size = size, Stages = stages,
+            Kind = kind, Applies = applies, Materials = materials, TotalPercent = total, Size = size, Stages = stages,
             Cups = BlendMath.Points(kind, size).Select(p => new BlendCup
             {
                 Number = p.Number, Row = p.Row, Column = p.Column, Percents = [.. BlendMath.Percents(p, total)],
@@ -125,7 +149,7 @@ public sealed partial class ExperimentService
     /// </summary>
     private static List<MaterialRow> Rows(BlendState blend, BlendCup cup, int stage)
     {
-        var rows = blend.Materials.Select((m, i) => (Material: m, Percent: cup.Percents[i])).Where(x => x.Percent > 0).ToList();
+        var rows = blend.Materials.Select((m, i) => (Material: m, Percent: RecipeAmount(blend, cup.Percents[i]))).Where(x => x.Percent > 0).ToList();
         foreach (var s in blend.Stages.Take(stage))
         {
             var i = rows.FindIndex(r => string.Equals(r.Material, s.Material, StringComparison.OrdinalIgnoreCase));
@@ -136,14 +160,14 @@ public sealed partial class ExperimentService
     }
 
     /// <summary>What a mix is, whatever order its rows are in: each material (case aside) with its % to 4 decimals.</summary>
-    private static string Signature(IEnumerable<MaterialRow> rows) =>
-        string.Join("|", rows.Where(r => r.Amount > 0 && r.Unit.Trim() == "%")
+    private static string Signature(IEnumerable<MaterialRow> rows, bool whole = false) =>
+        (whole ? "whole|" : "") + string.Join("|", rows.Where(r => r.Amount > 0 && r.Unit.Trim() == "%")
             .Select(r => $"{r.RawName.Trim().ToLowerInvariant()}:{Math.Round(r.Amount, 4, MidpointRounding.AwayFromZero).ToString("0.####", CultureInfo.InvariantCulture)}")
             .OrderBy(x => x, StringComparer.Ordinal));
 
     /// <summary>Whether a cup's step means the same mix in two designs: the same blend and the same stages up to it.</summary>
     private static bool SameStep(BlendState a, BlendState b, int stage) =>
-        a.Kind == b.Kind && a.Size == b.Size && a.TotalPercent == b.TotalPercent && a.Materials.Count == b.Materials.Count
+        a.Kind == b.Kind && a.Applies == b.Applies && a.Size == b.Size && a.TotalPercent == b.TotalPercent && a.Materials.Count == b.Materials.Count
         && a.Materials.Zip(b.Materials).All(x => string.Equals(x.First, x.Second, StringComparison.OrdinalIgnoreCase))
         && a.Stages.Count >= stage && b.Stages.Count >= stage
         && a.Stages.Take(stage).Zip(b.Stages.Take(stage)).All(x => string.Equals(x.First.Material, x.Second.Material, StringComparison.OrdinalIgnoreCase) && x.First.Percent == x.Second.Percent);
@@ -155,10 +179,11 @@ public sealed partial class ExperimentService
     private async Task AssignRecipesAsync(Experiment experiment, BaseGlaze baseGlaze, BlendState blend, CancellationToken cancellationToken)
     {
         var existing = await db.Recipes.AsNoTracking().Where(r => r.BaseGlazeId == baseGlaze.Id && r.DeletedAt == null)
-            .OrderBy(r => r.RecipeNumber).Select(r => new { r.Id, r.Code, r.Name, r.AdditionsJson }).ToListAsync(cancellationToken);
+            .OrderBy(r => r.RecipeNumber).Select(r => new { r.Id, r.Code, r.Name, r.AdditionsJson, r.RecipeJson }).ToListAsync(cancellationToken);
         var bySignature = new Dictionary<string, (Guid Id, string? Code, string Name)>();
         foreach (var r in existing)
-            bySignature.TryAdd(Signature(JsonSerializer.Deserialize<List<MaterialRow>>(r.AdditionsJson, Json) ?? []), (r.Id, r.Code, r.Name));
+            bySignature.TryAdd(Signature(JsonSerializer.Deserialize<List<MaterialRow>>(r.AdditionsJson, Json) ?? [], LabCodeService.IsWholeGlaze(r.RecipeJson)), (r.Id, r.Code, r.Name));
+        var whole = IsWhole(blend);
 
         var fresh = new List<(BlendStep Step, string Signature, VariationInput Input)>();
         var made = new Dictionary<string, BlendStep>();
@@ -168,7 +193,7 @@ public sealed partial class ExperimentService
                 var step = cup.Steps[stage];
                 if (step.RecipeId is not null) continue;
                 var rows = Rows(blend, cup, stage);
-                var signature = Signature(rows);
+                var signature = Signature(rows, whole);
                 if (bySignature.TryGetValue(signature, out var found))
                 {
                     (step.RecipeId, step.RecipeCode, step.RecipeName, step.Reused) = (found.Id, found.Code, found.Name, true);
@@ -181,8 +206,13 @@ public sealed partial class ExperimentService
                     continue;
                 }
                 made[signature] = step;
-                var name = $"B{baseGlaze.BaseNumber} + {string.Join(" + ", rows.Select(r => $"{Percent((double)r.Amount)}% {r.RawName}"))}";
-                fresh.Add((step, signature, new VariationInput(name, $"{experiment.Name}: {blend.Kind} cup {cup.Number} (row {cup.Row}, cup {cup.Column}), stage {stage + 1}.", rows)));
+                // Base materials read as shares of the glaze: "B1 80% + 20% Silica", or the corners alone at 100%.
+                var shares = blend.Materials.Select((m, i) => (m, p: cup.Percents[i])).Where(x => x.p > 0).Select(x => $"{Percent(x.p)}% {x.m}");
+                var name = !IsMaterials(blend)
+                    ? $"B{baseGlaze.BaseNumber} + {string.Join(" + ", rows.Select(r => $"{Percent((double)r.Amount)}% {r.RawName}"))}"
+                    : whole ? string.Join(" + ", shares) : $"B{baseGlaze.BaseNumber} {Percent(100 - blend.TotalPercent)}% + {string.Join(" + ", shares)}";
+                fresh.Add((step, signature, new VariationInput(name, $"{experiment.Name}: {blend.Kind} cup {cup.Number} (row {cup.Row}, cup {cup.Column}), stage {stage + 1}.", rows,
+                    WholeGlaze: whole)));
             }
         // At most 100 per call; the calls run in order, so the codes still follow the cups.
         foreach (var chunk in fresh.Chunk(LabCodeService.MaxVariationsPerRequest))
@@ -195,7 +225,7 @@ public sealed partial class ExperimentService
             foreach (var step in cup.Steps.Where(s => s.RecipeId is null))
             {
                 var stage = cup.Steps.IndexOf(step);
-                var twin = made[Signature(Rows(blend, cup, stage))];
+                var twin = made[Signature(Rows(blend, cup, stage), whole)];
                 (step.RecipeId, step.RecipeCode, step.RecipeName, step.Reused) = (twin.RecipeId, twin.RecipeCode, twin.RecipeName, true);
             }
     }
@@ -268,6 +298,13 @@ public sealed partial class ExperimentService
         experiment.BlendJson = JsonSerializer.Serialize(blend, Json);
     }
 
+    /// <summary>
+    /// The grams of the corner materials weighed into a cup on top of its dry base (none at 100% base materials, where
+    /// the dry glaze is the materials themselves).
+    /// </summary>
+    private static double CornerGrams(Experiment e, BlendState blend, BlendCup cup) =>
+        IsWhole(blend) ? 0 : cup.Percents.Sum(p => RecipeAmount(blend, p)) * e.DryGrams / 100;
+
     /// <summary>Glaze one dipped tile takes out of a cup (the line blend's placeholder), times one tile per clay body.</summary>
     private static double GramsPerDip(Experiment e) => PlaceholderGramsPerTile * Math.Max(1, (JsonSerializer.Deserialize<List<string>>(e.ClayBodiesJson, Json) ?? []).Distinct().Count());
 
@@ -284,8 +321,7 @@ public sealed partial class ExperimentService
         else
         {
             // Not mixed yet: stage 1 as it will be mixed, then dipped.
-            var oxides = cup.Percents.Sum() * e.DryGrams / 100;
-            (dry, wet) = (e.DryGrams, e.DryGrams + e.WaterGrams + oxides);
+            (dry, wet) = (e.DryGrams, e.DryGrams + e.WaterGrams + CornerGrams(e, blend, cup));
             var r = wet > 0 ? Math.Max(0, wet - used) / wet : 0;
             (dry, wet) = (dry * r, wet * r);
         }
@@ -324,7 +360,7 @@ public sealed partial class ExperimentService
         var used = GramsPerDip(experiment);
         if (stage == 1)
         {
-            var wet = experiment.DryGrams + experiment.WaterGrams + cup.Percents.Sum() * experiment.DryGrams / 100;
+            var wet = experiment.DryGrams + experiment.WaterGrams + CornerGrams(experiment, blend, cup);
             var r = wet > 0 ? Math.Max(0, wet - used) / wet : 0;
             (cup.Dry, cup.Wet) = (experiment.DryGrams * r, wet * r);
         }
@@ -399,10 +435,10 @@ public sealed partial class ExperimentService
             var later = blend.Stages.Select((s, i) => new BlendCupStageDto(i + 2, s.Material, s.Percent, Grams(plan[i].Add), c.Steps[i + 1].RecipeId, c.Steps[i + 1].RecipeCode,
                 c.Steps[i + 1].RecipeName, c.Steps[i + 1].Reused, c.Steps[i + 1].MixedAt, Who(c.Steps[i + 1]))).ToList();
             return new BlendCupDto(c.Number, c.Row, c.Column,
-                blend.Materials.Select((m, i) => (m, p: c.Percents[i])).Where(x => x.p > 0).Select(x => new BlendShareDto(x.m, x.p, Grams(e.DryGrams * x.p / 100))).ToList(),
+                blend.Materials.Select((m, i) => (m, p: c.Percents[i])).Where(x => x.p > 0).Select(x => new BlendShareDto(x.m, x.p, Grams(e.DryGrams * RecipeAmount(blend, x.p) / 100))).ToList(),
                 first.RecipeId, first.RecipeCode, first.RecipeName, first.Reused, first.MixedAt, Who(first), later);
         }).ToList();
         var stages = blend.Stages.Select((s, i) => new BlendStageDto(i + 2, s.Material, s.Percent, blend.Cups.Count(c => c.Steps[i + 1].MixedAt is not null))).ToList();
-        return new BlendDto(blend.Kind, blend.Materials, blend.TotalPercent, blend.Size, cups, blend.Cups.Count(c => c.Steps[0].MixedAt is not null), stages);
+        return new BlendDto(blend.Kind, blend.Materials, blend.TotalPercent, blend.Size, cups, blend.Cups.Count(c => c.Steps[0].MixedAt is not null), stages, blend.Applies, IsWhole(blend));
     }
 }

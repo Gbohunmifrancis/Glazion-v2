@@ -324,4 +324,56 @@ public sealed class BlendExperimentTests
         ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 4, [new BlendStageInput(" ", 2)])));
         Assert.Contains("blend.stages[0]", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
     }
+
+    private static readonly string[] BaseThree = ["Silica", "Kaolin", "Custer Feldspar"];
+
+    [Fact]
+    public async Task Base_materials_sharing_part_of_the_glaze_make_the_base_plus_their_grams_per_100_g_of_base()
+    {
+        await using var f = await new Fixture().InitAsync();
+        // The three materials share 20% of the glaze; the base keeps its own proportions in the other 80%.
+        var e = await f.CreateAsync(new BlendInput("triaxial", BaseThree, 20, 3, Applies: "materials"));
+        Assert.Equal(("materials", false), (e.Blend!.Applies, e.Blend.WholeGlaze));
+        // Top corner: all 20% silica, which is 25 g on 100 g of base (20 of 100 over 80 of 100).
+        var top = e.Blend.Cups[0];
+        Assert.Equal(("Silica", 20d, 25d), (top.Materials[0].Material, top.Materials[0].Percent, top.Materials[0].Grams));
+        Assert.Equal("B1 80% + 20% Silica", top.RecipeName);
+        var recipe = await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == top.RecipeId);
+        Assert.Contains("\"amount\":25", recipe.AdditionsJson);
+        Assert.False(LabCodeService.IsWholeGlaze(recipe.RecipeJson));
+        // The base's own silica and the corner's go together in the full recipe: 30 + 25 parts silica, 70 kaolin.
+        Assert.Contains("\"rawName\":\"Silica\",\"amount\":55", recipe.RecipeJson);
+    }
+
+    [Fact]
+    public async Task Base_materials_at_100_percent_are_the_whole_glaze_with_none_of_the_base()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.CreateAsync(new BlendInput("triaxial", BaseThree, 100, 3, Applies: "materials"));
+        Assert.True(e.Blend!.WholeGlaze);
+        var top = e.Blend.Cups[0];
+        Assert.Equal(("100% Silica", 100d), (top.RecipeName, top.Materials[0].Grams)); // 100 g of silica, no base
+        var middle = e.Blend.Cups[4]; // row 3 middle: half kaolin, half feldspar
+        Assert.Equal("50% Kaolin + 50% Custer Feldspar", middle.RecipeName);
+        var recipe = await f.Db.Recipes.AsNoTracking().SingleAsync(r => r.Id == top.RecipeId);
+        Assert.True(LabCodeService.IsWholeGlaze(recipe.RecipeJson));
+        Assert.DoesNotContain("Kaolin", recipe.RecipeJson.Split("\"full\"")[1]); // the base's kaolin isn't in it
+
+        // A colorant blend reusing the same names is a different mix: no reuse across the two.
+        var colorant = await f.CreateAsync(new BlendInput("triaxial", BaseThree, 100, 3));
+        Assert.All(colorant.Blend!.Cups, c => Assert.False(c.Reused));
+        // Mixed: 100 g of materials and 60 g of water, nothing else.
+        e = await f.Experiments.MixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None);
+        Assert.NotNull(e.Blend!.Cups[0].MixedAt);
+    }
+
+    [Fact]
+    public async Task A_base_materials_blend_has_no_colorant_stages()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", BaseThree, 20, 3, [new BlendStageInput("Rutile", 1)], "materials")));
+        Assert.Contains("blend.stages", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+        ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", BaseThree, 20, 3, Applies: "glazes")));
+        Assert.Contains("blend.applies", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+    }
 }
