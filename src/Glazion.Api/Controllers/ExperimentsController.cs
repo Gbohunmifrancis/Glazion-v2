@@ -36,7 +36,7 @@ public sealed class AdminExperimentsController(ExperimentService experiments, Gl
     public async Task<ExperimentDto> Update(Guid id, UpdateExperimentRequest request, CancellationToken cancellationToken)
     {
         var before = await experiments.GetAsync(id, null, cancellationToken);
-        var updated = await experiments.UpdateAsync(id, request, cancellationToken);
+        var updated = await experiments.UpdateAsync(id, request, cancellationToken, User.GetUserId());
         if (this.Notify() is { } notify)
             await notify.SafelyAsync(async () =>
             {
@@ -69,7 +69,8 @@ public sealed class AdminExperimentsController(ExperimentService experiments, Gl
     private static bool WhatTheyMixChanged(ExperimentDto before, ExperimentDto after) =>
         before.CupCount != after.CupCount || before.DryGrams != after.DryGrams || before.WaterGrams != after.WaterGrams || before.TilesPerStep != after.TilesPerStep
         || !before.ClayBodies.SequenceEqual(after.ClayBodies)
-        || !before.Stages.Select(s => (s.Material, s.Mode, s.Start, s.Step, s.Levels, s.Constant)).SequenceEqual(after.Stages.Select(s => (s.Material, s.Mode, s.Start, s.Step, s.Levels, s.Constant)));
+        || !before.Stages.Select(s => (s.Material, s.Mode, s.Start, s.Step, s.Levels, s.Constant)).SequenceEqual(after.Stages.Select(s => (s.Material, s.Mode, s.Start, s.Step, s.Levels, s.Constant)))
+        || !(before.Blend?.Cups.Select(c => c.RecipeCode) ?? []).SequenceEqual(after.Blend?.Cups.Select(c => c.RecipeCode) ?? []);
 
     [HttpPost("{id:guid}/restore")]
     public Task<ExperimentDto> Restore(Guid id, CancellationToken cancellationToken) => experiments.DeleteAsync(id, true, cancellationToken);
@@ -86,6 +87,14 @@ public sealed class AdminExperimentsController(ExperimentService experiments, Gl
     [HttpPost("{id:guid}/cups/{cup:int}/refill")]
     public Task<ExperimentDto> Refill(Guid id, int cup, RefillRequest request, CancellationToken cancellationToken) =>
         experiments.RefillAsync(id, cup, request, User.GetUserId(), true, cancellationToken);
+
+    /// <summary>A blend's cup mixed and its tiles dipped (for the participant, or by the admin on their behalf).</summary>
+    [HttpPost("{id:guid}/cups/{cup:int}/mixed")]
+    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.MixCupAsync(id, cup, User.GetUserId(), true, cancellationToken);
+
+    /// <summary>Takes back a blend cup marked mixed by mistake, before its tiles are checked or photographed.</summary>
+    [HttpPost("{id:guid}/cups/{cup:int}/unmixed")]
+    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.UnmixCupAsync(id, cup, User.GetUserId(), true, cancellationToken);
 }
 
 /// <summary>
@@ -132,4 +141,12 @@ public sealed class MyExperimentsController(ExperimentService experiments, Glazi
     [HttpPost("{id:guid}/cups/{cup:int}/refill")]
     public Task<ExperimentDto> Refill(Guid id, int cup, RefillRequest request, CancellationToken cancellationToken) =>
         experiments.RefillAsync(id, cup, request, User.GetUserId(), false, cancellationToken);
+
+    /// <summary>A blend's cup is mixed and its tiles dipped: they wait for the admin's check, then a photo. Saying it twice changes nothing.</summary>
+    [HttpPost("{id:guid}/cups/{cup:int}/mixed")]
+    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.MixCupAsync(id, cup, User.GetUserId(), false, cancellationToken);
+
+    /// <summary>Takes back "mixed" said by mistake, until the admin checks its tiles.</summary>
+    [HttpPost("{id:guid}/cups/{cup:int}/unmixed")]
+    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.UnmixCupAsync(id, cup, User.GetUserId(), false, cancellationToken);
 }

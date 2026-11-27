@@ -592,6 +592,9 @@ namespace Glazion.Api.Data.Migrations
                     b.Property<Guid>("BaseGlazeId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("BlendJson")
+                        .HasColumnType("jsonb");
+
                     b.Property<string>("ClayBodiesJson")
                         .IsRequired()
                         .HasColumnType("jsonb");
@@ -614,6 +617,13 @@ namespace Glazion.Api.Data.Migrations
 
                     b.Property<double>("DryGrams")
                         .HasColumnType("double precision");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)")
+                        .HasDefaultValue("line");
 
                     b.Property<double>("MinReserveGrams")
                         .HasColumnType("double precision");
@@ -647,7 +657,7 @@ namespace Glazion.Api.Data.Migrations
 
                     b.ToTable("Experiments", "glazion", t =>
                         {
-                            t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 20");
+                            t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 200");
                         });
                 });
 
