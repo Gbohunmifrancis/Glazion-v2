@@ -431,7 +431,10 @@ public sealed class GlazionDbContext(DbContextOptions<GlazionDbContext> options)
             entity.HasOne(x => x.BaseGlaze).WithMany().HasForeignKey(x => x.BaseGlazeId).OnDelete(DeleteBehavior.Restrict);
             entity.HasOne(x => x.Participant).WithMany().HasForeignKey(x => x.ParticipantUserId).OnDelete(DeleteBehavior.Restrict);
             entity.HasIndex(x => x.ParticipantUserId);
-            entity.ToTable(t => t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 20"));
+            entity.Property(x => x.Kind).HasMaxLength(16).IsRequired().HasDefaultValue("line");
+            entity.Property(x => x.BlendJson).HasColumnType("jsonb");
+            // A line blend has up to 20 cups; a triaxial of 15 rows has 120 and a quadriaxial of 10 by 10 has 100.
+            entity.ToTable(t => t.HasCheckConstraint("CK_Experiments_Cups", "\"CupCount\" BETWEEN 1 AND 200"));
         });
 
         modelBuilder.Entity<ExperimentStep>(entity =>

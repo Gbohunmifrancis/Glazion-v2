@@ -186,6 +186,17 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
     {
         var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(x => x.Id == experiment.ParticipantUserId, cancellationToken);
         if (user is null) return;
+        if (experiment.Blend is { } blend)
+        {
+            Send(user.Email, $"New {blend.Kind} blend to mix: {experiment.BaseCode}", "experiment_assigned", $"{experiment.Name}: {blend.Cups.Count} cups.", $"A new {blend.Kind} blend to mix",
+                [
+                    P($"Hi {FirstName(user)},"),
+                    P($"Your admin has given you a {blend.Kind} blend on {experiment.BaseCode} · {experiment.Name}: {blend.Cups.Count} cups of {string.Join(", ", blend.Materials)}, {blend.TotalPercent.ToString("0.####", CultureInfo.InvariantCulture)}% in total in each."),
+                    P("Each cup is mixed fresh. Open Capture to see what to weigh for every cup."),
+                ],
+                ("Open in Capture", $"{O.CaptureAppUrl.TrimEnd('/')}/experiments/{experiment.Id}"));
+            return;
+        }
         Send(user.Email, $"New base glaze to mix: {experiment.BaseCode}", "experiment_assigned", $"{experiment.Name}: {experiment.Stages.Count} colorant stages.", "A new base glaze to mix",
             [
                 P($"Hi {FirstName(user)},"),
