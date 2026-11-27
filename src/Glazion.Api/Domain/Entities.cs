@@ -776,10 +776,6 @@ public sealed class Experiment
     public string StagesJson { get; set; } = "[]";
     /// <summary>Each cup now (ExperimentCup): what is in it, in grams.</summary>
     public string CupsJson { get; set; } = "[]";
-    /// <summary>"line" (colorant stages), "triaxial" or "quadriaxial" (a blend, 2026-11-27).</summary>
-    public string Kind { get; set; } = "line";
-    /// <summary>A blend's settings and cups as JSON (BlendState); null for a line blend.</summary>
-    public string? BlendJson { get; set; }
     public Guid CreatedBy { get; set; }
     public DateTimeOffset CreatedAt { get; set; } = DateTimeOffset.UtcNow;
     public DateTimeOffset UpdatedAt { get; set; } = DateTimeOffset.UtcNow;
