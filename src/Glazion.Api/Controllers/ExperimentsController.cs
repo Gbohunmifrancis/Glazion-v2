@@ -88,13 +88,15 @@ public sealed class AdminExperimentsController(ExperimentService experiments, Gl
     public Task<ExperimentDto> Refill(Guid id, int cup, RefillRequest request, CancellationToken cancellationToken) =>
         experiments.RefillAsync(id, cup, request, User.GetUserId(), true, cancellationToken);
 
-    /// <summary>A blend's cup mixed and its tiles dipped (for the participant, or by the admin on their behalf).</summary>
+    /// <summary>A blend's cup mixed at a stage (?stage=, 1 by default) and its tiles dipped, for the participant or on their behalf.</summary>
     [HttpPost("{id:guid}/cups/{cup:int}/mixed")]
-    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.MixCupAsync(id, cup, User.GetUserId(), true, cancellationToken);
+    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken, [FromQuery] int stage = 1) =>
+        experiments.MixCupAsync(id, cup, User.GetUserId(), true, cancellationToken, stage);
 
     /// <summary>Takes back a blend cup marked mixed by mistake, before its tiles are checked or photographed.</summary>
     [HttpPost("{id:guid}/cups/{cup:int}/unmixed")]
-    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.UnmixCupAsync(id, cup, User.GetUserId(), true, cancellationToken);
+    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken, [FromQuery] int stage = 1) =>
+        experiments.UnmixCupAsync(id, cup, User.GetUserId(), true, cancellationToken, stage);
 }
 
 /// <summary>
@@ -142,11 +144,13 @@ public sealed class MyExperimentsController(ExperimentService experiments, Glazi
     public Task<ExperimentDto> Refill(Guid id, int cup, RefillRequest request, CancellationToken cancellationToken) =>
         experiments.RefillAsync(id, cup, request, User.GetUserId(), false, cancellationToken);
 
-    /// <summary>A blend's cup is mixed and its tiles dipped: they wait for the admin's check, then a photo. Saying it twice changes nothing.</summary>
+    /// <summary>A blend's cup is mixed at a stage (?stage=, 1 by default) and its tiles dipped: they wait for the admin's check, then a photo. Saying it twice changes nothing.</summary>
     [HttpPost("{id:guid}/cups/{cup:int}/mixed")]
-    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.MixCupAsync(id, cup, User.GetUserId(), false, cancellationToken);
+    public Task<ExperimentDto> CupMixed(Guid id, int cup, CancellationToken cancellationToken, [FromQuery] int stage = 1) =>
+        experiments.MixCupAsync(id, cup, User.GetUserId(), false, cancellationToken, stage);
 
     /// <summary>Takes back "mixed" said by mistake, until the admin checks its tiles.</summary>
     [HttpPost("{id:guid}/cups/{cup:int}/unmixed")]
-    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken) => experiments.UnmixCupAsync(id, cup, User.GetUserId(), false, cancellationToken);
+    public Task<ExperimentDto> CupUnmixed(Guid id, int cup, CancellationToken cancellationToken, [FromQuery] int stage = 1) =>
+        experiments.UnmixCupAsync(id, cup, User.GetUserId(), false, cancellationToken, stage);
 }

@@ -22,10 +22,14 @@ public sealed record CreateExperimentRequest(string? Name, string? BaseCode, Gui
 /// A triaxial or quadriaxial blend instead of colorant stages (2026-11-27). kind: "triaxial" (three materials: top,
 /// bottom left, bottom right) or "quadriaxial" (four: top left, top right, bottom left, bottom right). totalPercent: the
 /// materials together in every cup, in % of the dry base. size: rows of the triangle (3–15) or the side of the square
-/// (3–10). Every cup gets its recipe code when the experiment is created; a cup whose mix the base already has takes that
-/// recipe instead of a new one.
+/// (3–10). stages: stage 2 onwards, each a colorant added at a fixed % to every cup after the stage before is dipped
+/// (2026-11-27: later stages are fixed, never a series). Every cup gets its recipe code for every stage when the experiment
+/// is created; a mix the base already has takes that recipe instead of a new one.
 /// </summary>
-public sealed record BlendInput(string? Kind, IReadOnlyList<string>? Materials, double? TotalPercent, int? Size);
+public sealed record BlendInput(string? Kind, IReadOnlyList<string>? Materials, double? TotalPercent, int? Size, IReadOnlyList<BlendStageInput>? Stages = null);
+
+/// <summary>A later stage of a blend: the colorant and the % of the dry base added to every cup.</summary>
+public sealed record BlendStageInput(string? Material, double? Percent);
 
 /// <summary>
 /// Only what is sent changes. stages replaces the list; a stage whose first step was started can't change (only gain
@@ -97,8 +101,23 @@ public sealed record BlendShareDto(string Material, double Percent, double Grams
 /// A cup of a blend, row by row from the top (row and column from 1). materials: only those in it (a corner holds one).
 /// reused: the base already had this mix, so the cup takes that recipe. mixedAt: mixed and its tiles dipped.
 /// </summary>
+/// <remarks>The recipe, mixedAt and the rest are stage 1's; stages: the cup at stage 2 onwards.</remarks>
 public sealed record BlendCupDto(int Number, int Row, int Column, IReadOnlyList<BlendShareDto> Materials, Guid? RecipeId, string? RecipeCode, string? RecipeName, bool Reused,
+    DateTimeOffset? MixedAt, string? MixedByUsername, IReadOnlyList<BlendCupStageDto>? Stages = null);
+
+/// <summary>
+/// A cup at a later stage: the colorant and % added, the grams to add (worked out from the glaze left in the cup; the
+/// grams added once mixed), and the recipe it makes.
+/// </summary>
+public sealed record BlendCupStageDto(int Stage, string Material, double Percent, double AddGrams, Guid? RecipeId, string? RecipeCode, string? RecipeName, bool Reused,
     DateTimeOffset? MixedAt, string? MixedByUsername);
 
-/// <summary>A triaxial or quadriaxial blend: materials in corner order (see BlendInput), the total %, the size, its cups and how many are mixed.</summary>
-public sealed record BlendDto(string Kind, IReadOnlyList<string> Materials, double TotalPercent, int Size, IReadOnlyList<BlendCupDto> Cups, int Mixed);
+/// <summary>A later stage of a blend and how many cups have it mixed.</summary>
+public sealed record BlendStageDto(int Number, string Material, double Percent, int Mixed);
+
+/// <summary>
+/// A triaxial or quadriaxial blend: materials in corner order (see BlendInput), the total %, the size, its cups, how many
+/// have stage 1 mixed, and its later stages.
+/// </summary>
+public sealed record BlendDto(string Kind, IReadOnlyList<string> Materials, double TotalPercent, int Size, IReadOnlyList<BlendCupDto> Cups, int Mixed,
+    IReadOnlyList<BlendStageDto>? Stages = null);

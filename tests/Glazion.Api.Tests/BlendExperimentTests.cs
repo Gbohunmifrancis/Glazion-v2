@@ -238,4 +238,90 @@ public sealed class BlendExperimentTests
         Assert.Equal("Copper corner test", (await f.Experiments.UpdateAsync(e.Id, new UpdateExperimentRequest("Copper corner test", null, null, null, null), CancellationToken.None)).Name);
         Assert.Equal("validation_error", await CodeOf(f.Experiments.UpdateAsync(e.Id, new UpdateExperimentRequest(null, [new ExperimentStageInput("Chrome Oxide", null, 1, 1, null, null)], null, null, null), CancellationToken.None)));
     }
+
+    private static readonly BlendStageInput[] TwoStages = [new("Titanium Dioxide", 2), new("Rutile", 1)];
+
+    [Fact]
+    public async Task Later_stages_add_a_fixed_amount_to_every_cup_with_a_code_for_every_cup_at_every_stage()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 4, TwoStages));
+        Assert.Equal((10, 30, 30), (e.Blend!.Cups.Count, e.Progress.StepsTotal, e.Progress.Recipes));
+        Assert.Equal([(2, "Titanium Dioxide", 2.0, 0), (3, "Rutile", 1.0, 0)], e.Blend.Stages!.Select(s => (s.Number, s.Material, s.Percent, s.Mixed)));
+        // Codes stage by stage: stage 1 is 1–10, stage 2 11–20, stage 3 21–30.
+        Assert.Equal("P2-B1-1", e.Blend.Cups[0].RecipeCode);
+        Assert.Equal(["P2-B1-11", "P2-B1-21"], e.Blend.Cups[0].Stages!.Select(s => s.RecipeCode));
+        Assert.Equal("P2-B1-30", e.Blend.Cups[9].Stages![1].RecipeCode);
+        Assert.Equal("B1 + 6% Cobalt Carbonate + 2% Titanium Dioxide", e.Blend.Cups[0].Stages![0].RecipeName);
+        Assert.Equal("B1 + 6% Cobalt Carbonate + 2% Titanium Dioxide + 1% Rutile", e.Blend.Cups[0].Stages![1].RecipeName);
+
+        // Stage 2's grams come from the glaze left after stage 1's dip: 166 g, 15 g dipped (3 tiles), so 2% of 90.96 g dry.
+        Assert.Equal(1.82, e.Blend.Cups[0].Stages![0].AddGrams);
+
+        // A stage needs the one before it in that cup.
+        Assert.Equal("stage_before_open", await CodeOf(f.Experiments.MixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None, stage: 2)));
+        e = await f.Experiments.MixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None);
+        e = await f.Experiments.MixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None, stage: 2);
+        Assert.NotNull(e.Blend!.Cups[0].Stages![0].MixedAt);
+        Assert.Equal((2, 1), (e.Progress.StepsDone, e.Blend.Stages![0].Mixed));
+        var stage2Recipe = e.Blend.Cups[0].Stages![0].RecipeId;
+        Assert.Equal(3, await f.Db.TileTasks.CountAsync(t => t.RecipeId == stage2Recipe));
+        // Stage 3 now works from what is left after stage 2's dip.
+        Assert.True(e.Blend.Cups[0].Stages![1].AddGrams < 0.91);
+
+        // Stage 1 can't be taken back under a mixed stage 2; stage 2 can, and the cup is as it was.
+        Assert.Equal("stage_after_mixed", await CodeOf(f.Experiments.UnmixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None)));
+        e = await f.Experiments.UnmixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None, stage: 2);
+        Assert.Null(e.Blend!.Cups[0].Stages![0].MixedAt);
+        Assert.Equal(1.82, e.Blend.Cups[0].Stages![0].AddGrams);
+
+        // Every cup at every stage: finished.
+        foreach (var stage in new[] { 1, 2, 3 })
+            foreach (var n in Enumerable.Range(1, 10)) e = await f.Experiments.MixCupAsync(e.Id, n, f.Emily.Id, false, CancellationToken.None, stage);
+        Assert.True(e.Finished);
+        Assert.Equal(90, e.Progress.Tiles);
+    }
+
+    [Fact]
+    public async Task A_later_stage_of_a_corner_colorant_adds_to_it_and_a_mix_already_made_keeps_its_one_code()
+    {
+        await using var f = await new Fixture().InitAsync();
+        // +1% cobalt: cup 1 (6% cobalt) becomes 7%; and since 3 rows step by 3%, no other cup matches it.
+        var e = await f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 3, [new BlendStageInput("cobalt carbonate", 1)]));
+        Assert.Equal("B1 + 7% Cobalt Carbonate", e.Blend!.Cups[0].Stages![0].RecipeName);
+        Assert.Equal(12, await f.Db.Recipes.CountAsync());
+        // A stage adding 3% copper to the 3%/3% cobalt-copper cup makes 3% cobalt + 6% copper; the bottom right corner is 6% copper on its own, so they differ.
+        Assert.Equal(12, e.Progress.Recipes);
+    }
+
+    [Fact]
+    public async Task Stages_can_be_added_after_cups_are_mixed_but_a_mixed_stage_stays_as_it_is()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.TriaxialAsync(rows: 3);
+        e = await f.Experiments.MixCupAsync(e.Id, 1, f.Emily.Id, false, CancellationToken.None);
+        // Adding a stage 2 keeps stage 1 (and cup 1's mix); its six new codes follow.
+        e = await f.Experiments.UpdateAsync(e.Id, new UpdateExperimentRequest(null, null, null, null, null, Blend: new BlendInput("triaxial", Fixture.Three, 6, 3, [new BlendStageInput("Titanium Dioxide", 2)])),
+            CancellationToken.None, f.Admin.Id);
+        Assert.NotNull(e.Blend!.Cups[0].MixedAt);
+        Assert.Equal("P2-B1-1", e.Blend.Cups[0].RecipeCode);
+        Assert.Equal(Enumerable.Range(7, 6).Select(n => $"P2-B1-{n}"), e.Blend.Cups.Select(c => c.Stages![0].RecipeCode));
+        // Changing stage 1 now is refused; changing stage 2 isn't, until it is mixed.
+        Assert.Equal("blend_started", await CodeOf(f.Experiments.UpdateAsync(e.Id,
+            new UpdateExperimentRequest(null, null, null, null, null, Blend: new BlendInput("triaxial", Fixture.Three, 5, 3)), CancellationToken.None, f.Admin.Id)));
+        e = await f.Experiments.UpdateAsync(e.Id, new UpdateExperimentRequest(null, null, null, null, null, Blend: new BlendInput("triaxial", Fixture.Three, 6, 3, [new BlendStageInput("Rutile", 1)])),
+            CancellationToken.None, f.Admin.Id);
+        Assert.Equal("P2-B1-13", e.Blend!.Cups[0].Stages![0].RecipeCode);
+        Assert.Equal(6, await f.Db.Recipes.CountAsync(r => r.DeletedAt != null));
+    }
+
+    [Fact]
+    public async Task A_later_stage_needs_a_colorant_and_an_amount()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 4, [new BlendStageInput("Rutile", 0)])));
+        Assert.Contains("blend.stages[0]", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+        ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 4, [new BlendStageInput(" ", 2)])));
+        Assert.Contains("blend.stages[0]", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+    }
 }

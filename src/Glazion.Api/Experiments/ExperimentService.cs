@@ -339,11 +339,15 @@ public sealed partial class ExperimentService(GlazionDbContext db, LabCodeServic
         if (IsBlend(e))
         {
             var blend = await BlendDtoAsync(e, cancellationToken);
-            var tilesMade = blend.Mixed * clayBodyList.Distinct().Count();
+            // Progress counts every cup at every stage; recipes the distinct ones (a reused mix counts once).
+            var stagesMixed = blend.Mixed + (blend.Stages ?? []).Sum(st => st.Mixed);
+            var stepsTotal = blend.Cups.Count * (1 + (blend.Stages?.Count ?? 0));
+            var recipeIds = blend.Cups.SelectMany(c => new[] { c.RecipeId }.Concat((c.Stages ?? []).Select(st => st.RecipeId))).Where(x => x != null).Distinct().Count();
+            var tilesMade = stagesMixed * clayBodyList.Distinct().Count();
             return new ExperimentDto(e.Id, e.Name, e.BaseGlaze.Code, e.BaseGlaze.Name, e.ParticipantUserId, e.Participant.Username,
                 string.IsNullOrWhiteSpace(e.Participant.DisplayName) ? null : e.Participant.DisplayName, e.Participant.ParticipantCode, e.CupCount, e.DryGrams, e.WaterGrams,
-                e.TilesPerStep, clayBodyList, e.MinReserveGrams, [], [], null, [], new ExperimentProgressDto(blend.Mixed, blend.Cups.Count, blend.Cups.Count, tilesMade),
-                blend.Mixed == blend.Cups.Count, e.CreatedAt, e.UpdatedAt, e.DeletedAt, e.Kind, blend);
+                e.TilesPerStep, clayBodyList, e.MinReserveGrams, [], [], null, [], new ExperimentProgressDto(stagesMixed, stepsTotal, recipeIds, tilesMade),
+                stagesMixed == stepsTotal, e.CreatedAt, e.UpdatedAt, e.DeletedAt, e.Kind, blend);
         }
         var stages = StagesOf(e);
         var cups = CupsOf(e);
@@ -412,7 +416,7 @@ public sealed partial class ExperimentService(GlazionDbContext db, LabCodeServic
         }
         if (request.TilesPerStep is not null) experiment.TilesPerStep = TilesPerStep(request.TilesPerStep);
         if (request.ClayBodies is not null) experiment.ClayBodiesJson = JsonSerializer.Serialize(ClayBodies(request.ClayBodies), Json);
-        var started = BlendOf(experiment).Cups.Any(c => c.MixedAt is not null);
+        var started = BlendOf(experiment).Cups.Any(c => c.Steps.Any(st => st.MixedAt is not null));
         var dry = request.DryGrams ?? experiment.DryGrams;
         var water = request.WaterGrams ?? experiment.WaterGrams;
         var participantId = request.ParticipantUserId ?? experiment.ParticipantUserId;
