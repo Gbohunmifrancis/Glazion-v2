@@ -140,7 +140,9 @@ public sealed partial class Notifications
             Send(user.Email, $"{experiment.BaseCode} was changed", "experiment_changed", "Check it again before your next step.", "A base glaze was changed",
                 [
                     P($"Hi {FirstName(user)},"),
-                    P($"Your admin changed {experiment.BaseCode} · {experiment.Name}. Open it in Capture and check the stages and amounts before your next step."),
+                    P(experiment.Blend is { } blend
+                        ? $"Your admin changed {experiment.BaseCode} · {experiment.Name}. Open it in Capture and check what goes in each cup before you mix the next one: {blend.Cups.Count} cups of {string.Join(", ", blend.Materials)}."
+                        : $"Your admin changed {experiment.BaseCode} · {experiment.Name}. Open it in Capture and check the stages and amounts before your next step."),
                     Rows(experiment.Stages.Select(s => ($"Stage {s.Number}", $"{s.Material} · {s.Summary}"))),
                 ],
                 ("Open in Capture", Capture($"/experiments/{experiment.Id}")));

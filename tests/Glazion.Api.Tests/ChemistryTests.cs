@@ -357,6 +357,23 @@ public sealed class UmfCalculationServiceTests
     }
 
     [Fact]
+    public void Analysis_is_complete_only_when_every_material_is_analysed_and_used()
+    {
+        using var db = NewDb();
+        var complete = Service(db).Calculate(new UmfCalculateRequest(TestChemistry.Leach, "6"));
+        Assert.True(complete.AnalysisComplete);                       // so a B₂O₃ missing from the UMF is a real zero
+        Assert.Empty(complete.MaterialsWithoutAnalysis!);
+
+        var bare = Service(db).Calculate(new UmfCalculateRequest([.. TestChemistry.Leach, TestChemistry.Row("Bare Clay", 5)], "6"));
+        Assert.False(bare.AnalysisComplete);                          // its oxides are unknown, not zero
+        Assert.Equal(["Bare Clay"], bare.MaterialsWithoutAnalysis!);
+
+        var skipped = Service(db).Calculate(new UmfCalculateRequest([.. TestChemistry.Leach, TestChemistry.Row("Rutile", 2)], "6"));
+        Assert.False(skipped.AnalysisComplete);                       // a row left out leaves the analysis incomplete too
+        Assert.False(Service(db).Calculate(new UmfCalculateRequest([], "6")).AnalysisComplete);
+    }
+
+    [Fact]
     public void Calculator_reports_unavailable_when_data_is_missing()
     {
         using var db = NewDb();

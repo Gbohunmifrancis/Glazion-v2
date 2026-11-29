@@ -102,7 +102,8 @@ public static partial class LabCode
 
 public sealed record MaterialRow(string RawName, decimal Amount, string Unit);
 
-public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions, FiringInput? Firing = null);
+/// <summary>WholeGlaze: the additions are the whole glaze, none of the base in it (a base-materials blend at 100%, 2026-11-27).</summary>
+public sealed record VariationInput(string Name, string? Description, IReadOnlyList<MaterialRow>? Additions, FiringInput? Firing = null, bool WholeGlaze = false);
 
 /// <summary>Only the fields sent change. formulation replaces the whole base formulation.</summary>
 public sealed record BaseGlazeEdit(string? Name, string? Description, IReadOnlyList<MaterialRow>? Formulation, string? ChangeNote, FiringInput? Firing = null);
@@ -196,7 +197,7 @@ public sealed class LabCodeService(GlazionDbContext db)
             : $"Promoted from {variation.Code}: {parent.Code} + {Describe(additions)}";
         if (changeNote.Length > 500) changeNote = changeNote[..497] + "...";
         return await CreateBaseAsync(owner, string.IsNullOrWhiteSpace(name) ? variation.Name : name, description ?? variation.Description,
-            Combine(baseRows, additions), parent, changeNote, variation.Id, variation.Cone ?? parent.Cone, variation.Atmosphere ?? parent.Atmosphere, actorId, cancellationToken);
+            IsWholeGlaze(variation.RecipeJson) ? additions : Combine(baseRows, additions), parent, changeNote, variation.Id, variation.Cone ?? parent.Cone, variation.Atmosphere ?? parent.Atmosphere, actorId, cancellationToken);
     }
 
     /// <summary>"2.5% Shell Pink 6000, 1% Iron Oxide".</summary>
@@ -348,9 +349,16 @@ public sealed class LabCodeService(GlazionDbContext db)
         recipeJson["baseCode"] = baseCode;
         recipeJson["baseFormulation"] = JsonSerializer.SerializeToNode(baseRows, Json);
         recipeJson["additions"] = JsonSerializer.SerializeToNode(additions, Json);
-        recipeJson["full"] = JsonSerializer.SerializeToNode(Combine(baseRows, additions), Json);
+        // A whole-glaze recipe (a base-materials blend at 100%) has none of the base in it, whatever the base becomes.
+        recipeJson["full"] = JsonSerializer.SerializeToNode(IsWholeGlaze(recipeJson) ? additions : Combine(baseRows, additions), Json);
         variation.RecipeJson = recipeJson.ToJsonString(Json);
     }
+
+    private static bool IsWholeGlaze(JsonObject recipeJson) => recipeJson["wholeGlaze"] is JsonValue v && v.TryGetValue<bool>(out var whole) && whole;
+
+    /// <summary>Whether a recipe is a whole glaze in itself, without its base (a base-materials blend at 100%).</summary>
+    public static bool IsWholeGlaze(string? recipeJson) =>
+        !string.IsNullOrWhiteSpace(recipeJson) && JsonNode.Parse(recipeJson) is JsonObject o && IsWholeGlaze(o);
 
     /// <summary>What goes into every variation of the base has changed (its firing): participants who started one are told.</summary>
     private async Task MarkMixChangedAsync(Guid baseId, CancellationToken cancellationToken)
@@ -677,7 +685,9 @@ public sealed class LabCodeService(GlazionDbContext db)
                     AdditionsJson = JsonSerializer.Serialize(additionRows, Json),
                     Cone = cone == baseGlaze.Cone ? null : cone,
                     Atmosphere = atmosphere == baseGlaze.Atmosphere ? null : atmosphere,
-                    RecipeJson = JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = Combine(baseRows, additionRows) }, Json)
+                    RecipeJson = v.WholeGlaze
+                        ? JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = additionRows, wholeGlaze = true }, Json)
+                        : JsonSerializer.Serialize(new { baseCode = baseGlaze.Code, baseFormulation = baseRows, additions = additionRows, full = Combine(baseRows, additionRows) }, Json)
                 };
             }).ToList();
             db.Recipes.AddRange(entities);
