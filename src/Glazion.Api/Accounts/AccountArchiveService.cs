@@ -150,6 +150,13 @@ public sealed class AccountArchiveService(GlazionDbContext db, IPasswordService 
             var runIds = runs.Select(x => x.Id).ToList();
             db.SearchFeedback.RemoveRange(await db.SearchFeedback.Where(x => x.RequesterUserId == userId || runIds.Contains(x.SearchRunId)).ToListAsync(cancellationToken));
             db.SearchRuns.RemoveRange(runs);
+            // Its names were kept on its work, marked "(deleted)": now they go too.
+            if (await db.Users.SingleOrDefaultAsync(u => u.Id == userId, cancellationToken) is { } user)
+            {
+                user.Username = $"deleted-{Guid.NewGuid():N}"[..24];
+                user.DisplayName = "Deleted user";
+                user.UpdatedAt = now;
+            }
             db.DeletedAccountArchives.Remove(archive);
             Audit(userId, "purged", Guid.Empty, "Retention period over: conversations, searches and identity removed", now);
         }

@@ -108,6 +108,10 @@ public sealed class AccountArchiveTests : IAsyncDisposable
         Assert.Equal((0, 0, 0), (await _db.Conversations.CountAsync(), await _db.ChatMessages.CountAsync(), await _db.SearchRuns.CountAsync()));
         Assert.Empty(await _db.DeletedAccountArchives.ToListAsync());
         Assert.Equal(1, await _db.TileTasks.CountAsync()); // lab work stays, belonging to no one
+        // The "Ada (deleted)" kept on that work goes too.
+        var forgotten = await _db.Users.AsNoTracking().SingleAsync(x => x.Id == ada.Id);
+        Assert.Equal("Deleted user", forgotten.DisplayName);
+        Assert.StartsWith("deleted-", forgotten.Username);
         Assert.Equal(["purged", "legal_hold_off", "legal_hold_on", "deleted"], (await Archive.HistoryAsync(ada.Id, CancellationToken.None)).Select(h => h.Kind));
     }
 
