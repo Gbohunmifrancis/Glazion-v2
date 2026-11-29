@@ -24,6 +24,8 @@ public sealed record UserDto(Guid Id, string Username, string? DisplayName, User
 public sealed record CreateUserRequest(string Username, string Password, string? DisplayName, string? ParticipantCode, string? Email);
 public sealed record UpdateUserRequest(string? ParticipantCode, string? DisplayName);
 public sealed record SetStatusRequest(AccountStatus Status);
+/// <summary>confirmUsername: the username of the account being deleted, as the admin typed it to confirm.</summary>
+public sealed record AdminDeleteUserRequest(string? ConfirmUsername);
 public sealed record SetPasswordRequest(string? Password);
 /// <summary>App: where the person asked from (main, capture, admin or mobile), so the reset page can send them back there.</summary>
 public sealed record ForgotPasswordRequest(string? UsernameOrEmail, string? App = null);

@@ -131,7 +131,20 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
         return Ok(Views.User(user));
     }
 
-    private static ApiProblemException Deleted() => ApiProblems.Conflict("account_deleted", "This account was deleted by its owner. Restore it first (Users, Deleted accounts).");
+    /// <summary>
+    /// Deletes someone's account, as they could from the app: they can't sign in again, and their work stays under
+    /// "Ada (deleted)". It moves to Users, Deleted, where it can be restored for the retention period.
+    /// confirmUsername must be the account's username, as typed in the admin's confirmation.
+    /// 409 cannot_delete_self, last_admin or account_deleted; 400 when the username doesn't match.
+    /// </summary>
+    [HttpPost("users/{userId:guid}/delete")]
+    public async Task<IActionResult> DeleteUser(Guid userId, AdminDeleteUserRequest request, CancellationToken cancellationToken)
+    {
+        await auth.DeleteByAdminAsync(userId, User.GetUserId(), request.ConfirmUsername, cancellationToken);
+        return NoContent();
+    }
+
+    private static ApiProblemException Deleted() => ApiProblems.Conflict("account_deleted", "This account is deleted. Restore it first (Users, Deleted).");
 
     // ---- Recipes ----
 
