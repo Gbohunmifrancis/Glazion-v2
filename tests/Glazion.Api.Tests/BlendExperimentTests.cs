@@ -51,6 +51,17 @@ public sealed class BlendMathTests
         Assert.Equal([3.0, 3, 0, 0], BlendMath.Percents(points[2], 6)); // top edge, middle
         Assert.Equal([1.5, 1.5, 1.5, 1.5], BlendMath.Percents(points[12], 6)); // centre
     }
+
+    [Fact]
+    public void With_a_percent_per_corner_each_colorant_takes_its_share_of_its_own_percent_to_one_decimal()
+    {
+        var triangle = BlendMath.Triangle(6);
+        Assert.Equal([2.0, 0, 0], BlendMath.Percents(triangle[0], [2, 4, 6]));     // top corner: all of A
+        Assert.Equal([1.2, 0.8, 1.2], BlendMath.Percents(triangle[4], [2, 4, 6])); // cup 5: 3/5, 1/5, 1/5
+        // Thirds: 5% × 1/3 = 1.666… shows and is weighed as 1.7.
+        Assert.Equal([1.7, 1.7, 1.7], BlendMath.Percents(BlendMath.Triangle(4)[4], [5, 5, 5]));
+        Assert.Equal([0.5, 1, 1.5, 2], BlendMath.Percents(BlendMath.Square(3)[4], [2, 4, 6, 8])); // centre: a quarter of each
+    }
 }
 
 public sealed class BlendExperimentTests
@@ -199,6 +210,57 @@ public sealed class BlendExperimentTests
         var names = new[] { "Cobalt Carbonate", "Red Iron Oxide", "Copper Carbonate", "Chrome Oxide" }.Take(materials).ToList();
         var ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput(kind, names, total, size)));
         Assert.Contains(field, ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+    }
+
+    [Fact]
+    public async Task Each_colorant_can_have_its_own_percent_and_the_cups_follow_it()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.CreateAsync(new BlendInput("triaxial", Fixture.Three, null, 6, CornerPercents: [2, 4, 6]));
+        Assert.Equal([2.0, 4, 6], e.Blend!.CornerPercents!);
+        Assert.Equal(6, e.Blend.TotalPercent); // the most any cup holds, for anything that knows one total
+        Assert.Equal([("Cobalt Carbonate", 2.0)], e.Blend.Cups[0].Materials.Select(m => (m.Material, m.Percent)));
+        Assert.Equal([("Copper Carbonate", 6.0)], e.Blend.Cups[20].Materials.Select(m => (m.Material, m.Percent)));
+        Assert.Equal([1.2, 0.8, 1.2], e.Blend.Cups[4].Materials.Select(m => m.Percent));
+        Assert.Equal([1.2, 0.8, 1.2], e.Blend.Cups[4].Materials.Select(m => m.Grams)); // of 100 g dry base
+        Assert.Equal("B1 + 1.2% Cobalt Carbonate + 0.8% Red Iron Oxide + 1.2% Copper Carbonate", e.Blend.Cups[4].RecipeName);
+
+        var quad = await f.CreateAsync(new BlendInput("quadriaxial", [.. Fixture.Three, "Chrome Oxide"], null, 3, CornerPercents: [2, 4, 6, 8]));
+        Assert.Equal([0.5, 1, 1.5, 2], quad.Blend!.Cups[4].Materials.Select(m => m.Percent));
+    }
+
+    [Fact]
+    public async Task A_blend_with_one_total_works_as_before()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 5, 4));
+        Assert.Null(e.Blend!.CornerPercents);
+        Assert.Equal([1.6667, 1.6667, 1.6667], e.Blend.Cups[4].Materials.Select(m => m.Percent));
+    }
+
+    [Theory]
+    [InlineData("colorants", new[] { 2.0, 4 })]
+    [InlineData("colorants", new[] { 2.0, 0, 6 })]
+    [InlineData("colorants", new[] { 2.0, 120, 6 })]
+    [InlineData("colorants", new[] { 2.0, 0.04, 6 })]
+    [InlineData("materials", new[] { 20.0, 20, 20 })]
+    public async Task A_percent_per_corner_needs_one_for_each_colorant_in_range_and_only_for_colorants(string applies, double[] corners)
+    {
+        await using var f = await new Fixture().InitAsync();
+        var ex = await Assert.ThrowsAsync<ApiProblemException>(() => f.CreateAsync(new BlendInput("triaxial", Fixture.Three, 6, 4, Applies: applies, CornerPercents: corners)));
+        Assert.Contains("blend.cornerPercents", ((Dictionary<string, string[]>)ex.Extensions["errors"]!).Keys);
+    }
+
+    [Fact]
+    public async Task Changing_a_corner_percent_gives_new_recipes_for_the_cups_it_changes()
+    {
+        await using var f = await new Fixture().InitAsync();
+        var e = await f.CreateAsync(new BlendInput("triaxial", Fixture.Three, null, 3, CornerPercents: [2, 4, 6]));
+        Assert.Equal("P2-B1-6", e.Blend!.Cups[5].RecipeCode);
+        e = await f.Experiments.UpdateAsync(e.Id, new UpdateExperimentRequest(null, null, null, null, null, Blend: new BlendInput("triaxial", Fixture.Three, null, 3, CornerPercents: [2, 4, 8])),
+            CancellationToken.None, f.Admin.Id);
+        Assert.Equal(8, e.Blend!.Cups[5].Materials.Single().Percent);
+        Assert.Equal("P2-B1-7", e.Blend.Cups[0].RecipeCode);
     }
 
     [Fact]

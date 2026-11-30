@@ -26,6 +26,8 @@ public sealed partial class ExperimentService
         public string Applies { get; set; } = Colorants;
         public List<string> Materials { get; set; } = [];
         public double TotalPercent { get; set; }
+        /// <summary>Each corner colorant's own %, in corner order (2026-11-30); null when TotalPercent is shared by all.</summary>
+        public List<double>? CornerPercents { get; set; }
         public int Size { get; set; }
         /// <summary>Stage 2 onwards: a colorant and the fixed % of it added to every cup.</summary>
         public List<BlendStage> Stages { get; set; } = [];
@@ -111,10 +113,23 @@ public sealed partial class ExperimentService
             throw ApiProblems.Validation("blend.materials", kind == BlendMath.Triaxial ? "Choose three materials: top, bottom left and bottom right." : "Choose four materials, one for each corner.");
         if (materials.Any(m => m.Length > 255)) throw ApiProblems.Validation("blend.materials", "Keep each material name to 255 characters.");
         if (materials.Distinct(StringComparer.OrdinalIgnoreCase).Count() != count) throw ApiProblems.Validation("blend.materials", "Choose a different material for each corner.");
-        if (input.TotalPercent is not { } total || !(total > 0) || total > 100)
+        List<double>? corners = null;
+        double total;
+        if (input.CornerPercents is { Count: > 0 } given)
+        {
+            if (applies == BaseMaterials) throw ApiProblems.Validation("blend.cornerPercents", "A blend of base materials shares one total: give totalPercent instead.");
+            if (given.Count != count) throw ApiProblems.Validation("blend.cornerPercents", $"Give a % for each of the {count} colorants.");
+            if (given.Any(p => !(p > 0) || p > 100)) throw ApiProblems.Validation("blend.cornerPercents", "Give each colorant above 0 and at most 100% of the dry base.");
+            corners = given.Select(ExperimentMath.RoundToTenth).ToList();
+            if (corners.Any(p => p <= 0)) throw ApiProblems.Validation("blend.cornerPercents", "Give each colorant at least 0.1% of the dry base.");
+            // The most of any colorant a cup holds: read by anything that only knows one total.
+            total = corners.Max();
+        }
+        else if (input.TotalPercent is not { } t || !(t > 0) || t > 100)
             throw ApiProblems.Validation("blend.totalPercent", applies == BaseMaterials
                 ? "Give the share of the glaze the materials make up, above 0 and at most 100%."
                 : "Give the total of the materials in each cup, above 0 and at most 100% of the dry base.");
+        else total = t;
         var (min, max) = kind == BlendMath.Triaxial ? (BlendMath.MinRows, BlendMath.MaxRows) : (BlendMath.MinSide, BlendMath.MaxSide);
         if (input.Size is not { } size || size < min || size > max)
             throw ApiProblems.Validation("blend.size", kind == BlendMath.Triaxial ? $"Use {min} to {max} rows." : $"Use a square of {min} by {min} up to {max} by {max}.");
@@ -134,10 +149,10 @@ public sealed partial class ExperimentService
         total = ExperimentMath.Round(total);
         return new BlendState
         {
-            Kind = kind, Applies = applies, Materials = materials, TotalPercent = total, Size = size, Stages = stages,
+            Kind = kind, Applies = applies, Materials = materials, TotalPercent = total, CornerPercents = corners, Size = size, Stages = stages,
             Cups = BlendMath.Points(kind, size).Select(p => new BlendCup
             {
-                Number = p.Number, Row = p.Row, Column = p.Column, Percents = [.. BlendMath.Percents(p, total)],
+                Number = p.Number, Row = p.Row, Column = p.Column, Percents = [.. corners is null ? BlendMath.Percents(p, total) : BlendMath.Percents(p, corners)],
                 Steps = Enumerable.Range(0, stages.Count + 1).Select(_ => new BlendStep()).ToList()
             }).ToList()
         };
@@ -168,6 +183,7 @@ public sealed partial class ExperimentService
     /// <summary>Whether a cup's step means the same mix in two designs: the same blend and the same stages up to it.</summary>
     private static bool SameStep(BlendState a, BlendState b, int stage) =>
         a.Kind == b.Kind && a.Applies == b.Applies && a.Size == b.Size && a.TotalPercent == b.TotalPercent && a.Materials.Count == b.Materials.Count
+        && a.Cups.Count == b.Cups.Count && a.Cups.Zip(b.Cups).All(x => x.First.Percents.SequenceEqual(x.Second.Percents))
         && a.Materials.Zip(b.Materials).All(x => string.Equals(x.First, x.Second, StringComparison.OrdinalIgnoreCase))
         && a.Stages.Count >= stage && b.Stages.Count >= stage
         && a.Stages.Take(stage).Zip(b.Stages.Take(stage)).All(x => string.Equals(x.First.Material, x.Second.Material, StringComparison.OrdinalIgnoreCase) && x.First.Percent == x.Second.Percent);
@@ -439,6 +455,7 @@ public sealed partial class ExperimentService
                 first.RecipeId, first.RecipeCode, first.RecipeName, first.Reused, first.MixedAt, Who(first), later);
         }).ToList();
         var stages = blend.Stages.Select((s, i) => new BlendStageDto(i + 2, s.Material, s.Percent, blend.Cups.Count(c => c.Steps[i + 1].MixedAt is not null))).ToList();
-        return new BlendDto(blend.Kind, blend.Materials, blend.TotalPercent, blend.Size, cups, blend.Cups.Count(c => c.Steps[0].MixedAt is not null), stages, blend.Applies, IsWhole(blend));
+        return new BlendDto(blend.Kind, blend.Materials, blend.TotalPercent, blend.Size, cups, blend.Cups.Count(c => c.Steps[0].MixedAt is not null), stages, blend.Applies, IsWhole(blend),
+            blend.CornerPercents);
     }
 }

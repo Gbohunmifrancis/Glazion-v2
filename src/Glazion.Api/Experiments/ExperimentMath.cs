@@ -86,4 +86,7 @@ public static class ExperimentMath
 
     /// <summary>Percentages kept to 4 decimals (what a recipe stores), so 2% of a weighed cup reads 2, not 1.9999999.</summary>
     public static double Round(double value) => Math.Round(value, 4, MidpointRounding.AwayFromZero);
+
+    /// <summary>To 1 decimal, halves up: how the cup experiments show their amounts (the client, 2026-11-30).</summary>
+    public static double RoundToTenth(double value) => Math.Round(value, 1, MidpointRounding.AwayFromZero);
 }
