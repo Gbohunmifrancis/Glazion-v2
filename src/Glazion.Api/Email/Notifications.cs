@@ -24,9 +24,21 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
     /// <summary>The app a person works in: participants in Capture, admins in the admin site.</summary>
     private string AppFor(AppUser u) => (u.Role == UserRole.Admin ? O.AdminAppUrl : O.CaptureAppUrl).TrimEnd('/');
 
+    /// <summary>The emails about someone's account, which always go out. Every other email is about the lab work, and goes out only with Email:WorkEmails on.</summary>
+    public static readonly IReadOnlySet<string> AccountTags = new HashSet<string>(StringComparer.Ordinal)
+    {
+        "password_reset", "password_changed", "registration_received", "admin_new_signup", "account_approved", "account_created",
+        "account_deleted", "account_deleted_by_admin", "account_restored",
+    };
+
     private void Send(string? to, string subject, string tag, string preheader, string heading, IReadOnlyList<Block> blocks, (string, string)? button, string footer = AccountFooter)
     {
         if (string.IsNullOrWhiteSpace(to)) return;
+        if (!O.WorkEmails && !AccountTags.Contains(tag))
+        {
+            logger.LogDebug("Email {Tag} not sent: work emails are off (Email:WorkEmails)", tag);
+            return;
+        }
         var (html, text) = Render(Logo, preheader, heading, blocks, button, footer);
         outbox.Enqueue(new EmailMessage(to, subject, html, text, tag));
     }
@@ -119,6 +131,18 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
                 P($"Hi {name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name},"),
                 P("Your Glazion account has been deleted, as you asked, and you've been signed out everywhere."),
                 P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you change your mind, contact your Glazion admin: they can restore the account during that time."),
+            ],
+            ("Read the privacy policy", $"{O.MainAppUrl.TrimEnd('/')}/privacy"), "This is the last email you'll receive about this account.");
+    }
+
+    /// <summary>An admin deleted someone's account: they can't sign in any more, and an admin can restore it.</summary>
+    public void AccountDeletedByAdmin(string? email, string name)
+    {
+        Send(email, "Your Glazion account has been deleted", "account_deleted_by_admin", "A Glazion admin has deleted your account.", "Your account has been deleted",
+            [
+                P($"Hi {name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name},"),
+                P("A Glazion admin has deleted your account, and you've been signed out everywhere."),
+                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you think this is a mistake, contact your Glazion admin: they can restore the account during that time."),
             ],
             ("Read the privacy policy", $"{O.MainAppUrl.TrimEnd('/')}/privacy"), "This is the last email you'll receive about this account.");
     }

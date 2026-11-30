@@ -133,6 +133,40 @@ public sealed class EmailTests
     }
 
     [Fact]
+    public async Task Only_account_emails_go_out_unless_work_emails_are_turned_on()
+    {
+        var ada = await AddUserAsync("ada", "ada@example.com");
+
+        // Off by default (the client's choice): a lab-work email is dropped, an account email still goes.
+        Notify.PhotoRejected(ada, "A1-B1-3", "Too dark", Guid.NewGuid());
+        Notify.AccountApproved(ada);
+        Assert.Equal(["account_approved"], Sent().Select(m => m.Tag));
+
+        // Turned on, the lab-work emails go out again.
+        var on = new Notifications(_db, _outbox, Options.Create(new EmailOptions { MainAppUrl = "https://main.test/", WorkEmails = true }), NullLogger<Notifications>.Instance);
+        on.PhotoRejected(ada, "A1-B1-3", "Too dark", Guid.NewGuid());
+        Assert.Equal(["photo_rejected"], Sent().Select(m => m.Tag));
+
+        // Every account email is on the list that always goes out.
+        foreach (var tag in new[] { "password_reset", "password_changed", "registration_received", "admin_new_signup", "account_approved", "account_created", "account_deleted", "account_deleted_by_admin", "account_restored" })
+            Assert.Contains(tag, Notifications.AccountTags);
+    }
+
+    [Fact]
+    public void An_admin_deleting_an_account_tells_its_owner()
+    {
+        Notify.AccountDeletedByAdmin("ada@example.com", "Ada Potter");
+        var mail = Assert.Single(Sent());
+        Assert.Equal(("ada@example.com", "account_deleted_by_admin", "Your Glazion account has been deleted"), (mail.To, mail.Tag, mail.Subject));
+        Assert.Contains("Hi Ada,", mail.Text);
+        Assert.Contains("A Glazion admin has deleted your account", mail.Text);
+        Assert.Contains("contact your Glazion admin", mail.Text);
+        // No address, no email.
+        Notify.AccountDeletedByAdmin(null, "Ada Potter");
+        Assert.Empty(Sent());
+    }
+
+    [Fact]
     public void Emails_are_branded_and_escape_what_people_typed()
     {
         var (html, text) = EmailTemplates.Render("https://main.test/mark.png", "Preview", "Hello <there>",

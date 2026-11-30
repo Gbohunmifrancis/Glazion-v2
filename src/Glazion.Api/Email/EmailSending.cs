@@ -22,7 +22,13 @@ public sealed class EmailOptions
     public string AdminAppUrl { get; set; } = "https://glazion-admin.vercel.app";
     /// <summary>How long a password reset link works.</summary>
     public int PasswordResetMinutes { get; set; } = 60;
-    /// <summary>Reminders about stuck work and the admins' daily summary. Off: only the emails people's actions cause.</summary>
+    /// <summary>
+    /// Emails about the lab work: tiles and base glazes given, changed or sent back, photos rejected, tiles ready to
+    /// check, stages finished, reminders and the admins' daily summary. Off (the client's choice, 2026-11-30): only the
+    /// account emails go out (Notifications.AccountTags). Turn on to send them all again, with no code change.
+    /// </summary>
+    public bool WorkEmails { get; set; }
+    /// <summary>Reminders about stuck work and the admins' daily summary, when WorkEmails is on. Off: only the emails people's actions cause.</summary>
     public bool Reminders { get; set; } = true;
     /// <summary>The hour (UTC) the admins' daily summary goes out. 7 is 8am in Lagos.</summary>
     public int DigestHourUtc { get; set; } = 7;
