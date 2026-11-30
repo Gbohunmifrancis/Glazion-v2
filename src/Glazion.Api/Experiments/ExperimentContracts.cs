@@ -31,8 +31,14 @@ public sealed record CreateExperimentRequest(string? Name, string? BaseCode, Gui
 /// base materials there. For materials, totalPercent is the share of the glaze the corner materials make up: at 100 they
 /// are the whole glaze (none of the base); below, the rest of the base keeps its own proportions in the other part, so a
 /// cup is the base plus each material's grams per 100 g of base. A materials blend has no later stages.
+/// <para>
+/// cornerPercents (2026-11-30, colorants only): each corner colorant's own % of the dry base, in corner order, instead of
+/// one total shared by all. A cup holds each colorant at its share of that corner's %, to 1 decimal. Without it,
+/// totalPercent works as before; with it, totalPercent may be left out.
+/// </para>
 /// </remarks>
-public sealed record BlendInput(string? Kind, IReadOnlyList<string>? Materials, double? TotalPercent, int? Size, IReadOnlyList<BlendStageInput>? Stages = null, string? Applies = null);
+public sealed record BlendInput(string? Kind, IReadOnlyList<string>? Materials, double? TotalPercent, int? Size, IReadOnlyList<BlendStageInput>? Stages = null, string? Applies = null,
+    IReadOnlyList<double>? CornerPercents = null);
 
 /// <summary>A later stage of a blend: the colorant and the % of the dry base added to every cup.</summary>
 public sealed record BlendStageInput(string? Material, double? Percent);
@@ -125,6 +131,10 @@ public sealed record BlendStageDto(int Number, string Material, double Percent, 
 /// A triaxial or quadriaxial blend: materials in corner order (see BlendInput), the total %, the size, its cups, how many
 /// have stage 1 mixed, and its later stages.
 /// </summary>
-/// <remarks>applies: "colorants" or "materials"; wholeGlaze: a materials blend at 100%, no base in the cups. For materials, a cup's percent is its share of the glaze.</remarks>
+/// <remarks>
+/// applies: "colorants" or "materials"; wholeGlaze: a materials blend at 100%, no base in the cups. For materials, a cup's
+/// percent is its share of the glaze. cornerPercents: each corner's own %, in corner order, when the blend was set up that
+/// way (null when one total is shared; totalPercent is then the largest corner %).
+/// </remarks>
 public sealed record BlendDto(string Kind, IReadOnlyList<string> Materials, double TotalPercent, int Size, IReadOnlyList<BlendCupDto> Cups, int Mixed,
-    IReadOnlyList<BlendStageDto>? Stages = null, string Applies = "colorants", bool WholeGlaze = false);
+    IReadOnlyList<BlendStageDto>? Stages = null, string Applies = "colorants", bool WholeGlaze = false, IReadOnlyList<double>? CornerPercents = null);

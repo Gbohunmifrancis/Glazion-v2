@@ -56,4 +56,11 @@ public static class BlendMath
 
     /// <summary>Each material's % of the dry base in a cup: its share of the total, kept to 4 decimals like a recipe.</summary>
     public static IReadOnlyList<double> Percents(Point point, double totalPercent) => point.Shares.Select(s => ExperimentMath.Round(totalPercent * s)).ToList();
+
+    /// <summary>
+    /// Each colorant's % of the dry base in a cup when every corner has its own % (the client, 2026-11-30): its share of
+    /// that corner's %, to 1 decimal like the rest of the cup experiments. A corner cup holds its colorant at the full %.
+    /// </summary>
+    public static IReadOnlyList<double> Percents(Point point, IReadOnlyList<double> cornerPercents) =>
+        point.Shares.Select((s, i) => ExperimentMath.RoundToTenth(cornerPercents[i] * s)).ToList();
 }

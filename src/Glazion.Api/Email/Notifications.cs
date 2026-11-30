@@ -215,7 +215,9 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
             Send(user.Email, $"New {blend.Kind} blend to mix: {experiment.BaseCode}", "experiment_assigned", $"{experiment.Name}: {blend.Cups.Count} cups.", $"A new {blend.Kind} blend to mix",
                 [
                     P($"Hi {FirstName(user)},"),
-                    P($"Your admin has given you a {blend.Kind} blend on {experiment.BaseCode} · {experiment.Name}: {blend.Cups.Count} cups of {string.Join(", ", blend.Materials)}, {blend.TotalPercent.ToString("0.####", CultureInfo.InvariantCulture)}% in total in each."),
+                    P($"Your admin has given you a {blend.Kind} blend on {experiment.BaseCode} · {experiment.Name}: {blend.Cups.Count} cups of {(blend.CornerPercents is { } corners
+                        ? string.Join(", ", blend.Materials.Zip(corners, (m, p) => $"{m} up to {p.ToString("0.#", CultureInfo.InvariantCulture)}%")) + "."
+                        : $"{string.Join(", ", blend.Materials)}, {blend.TotalPercent.ToString("0.####", CultureInfo.InvariantCulture)}% in total in each.")}"),
                     P("Each cup is mixed fresh. Open Capture to see what to weigh for every cup."),
                 ],
                 ("Open in Capture", $"{O.CaptureAppUrl.TrimEnd('/')}/experiments/{experiment.Id}"));
