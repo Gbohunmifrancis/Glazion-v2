@@ -26,7 +26,7 @@ public sealed partial class Notifications
 
     private string Capture(string path = "") => O.CaptureAppUrl.TrimEnd('/') + path;
     private string Admin(string path = "") => O.AdminAppUrl.TrimEnd('/') + path;
-    private const string AdminFooter = "You're receiving this because you're a Glazion admin.";
+    private const string AdminFooter = "You're receiving this because you're a Glazion Lab admin.";
 
     private async Task<List<AppUser>> AdminsAsync(CancellationToken cancellationToken) =>
         await db.Users.AsNoTracking().Where(x => x.Role == UserRole.Admin && x.Status == AccountStatus.Active && x.Email != null).ToListAsync(cancellationToken);
@@ -44,7 +44,7 @@ public sealed partial class Notifications
     {
         var kinds = (changed.Count > 0 ? 1 : 0) + (removed.Count > 0 ? 1 : 0) + (approved.Count > 0 ? 1 : 0) + (restored.Count > 0 ? 1 : 0);
         if (kinds == 0) return;
-        var (subject, heading) = kinds > 1 ? ("Changes to your Glazion tiles", "Changes to your tiles")
+        var (subject, heading) = kinds > 1 ? ("Changes to your Glazion Lab tiles", "Changes to your tiles")
             : approved.Count > 0 ? (approved.Count == 1 ? $"{approved[0].Code} is ready to fire and photograph" : $"{approved.Count} tiles are ready to fire and photograph", "Ready to fire and photograph")
             : removed.Count > 0 ? (removed.Count == 1 ? $"{removed[0].Tile.Code} was taken off your list" : $"{removed.Count} tiles were taken off your list", "Taken off your list")
             : changed.Count > 0 ? (changed.Count == 1 ? $"{changed[0].Tile.Code} was changed" : $"{changed.Count} of your tiles were changed", "Your admin changed your tiles")
@@ -197,8 +197,8 @@ public sealed partial class Notifications
             blocks.Add(Strong("Stuck"));
             blocks.Add(Rows(stuck));
         }
-        Send(admin.Email, "Glazion today: what's waiting", "admin_summary", "What's waiting for you and what's stuck.", "Today in Glazion", blocks,
-            ("Open Glazion admin", Admin()), "You're receiving this daily summary because you're a Glazion admin.");
+        Send(admin.Email, "Glazion Lab today: what's waiting", "admin_summary", "What's waiting for you and what's stuck.", "Today in Glazion Lab", blocks,
+            ("Open Glazion Lab admin", Admin()), "You're receiving this daily summary because you're a Glazion Lab admin.");
     }
 
     // ---- Reminders to a participant ----

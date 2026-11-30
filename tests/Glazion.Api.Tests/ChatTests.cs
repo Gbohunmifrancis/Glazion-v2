@@ -205,7 +205,7 @@ public sealed class ChatServiceTests
         var tools = model.Requests[0].Tools;
         Assert.Contains(tools, t => t.Name == "calculate_umf");
         Assert.False((tools.Single(t => t.Name == "search_recipe_images").Parameters["properties"] as System.Text.Json.Nodes.JsonObject)!.ContainsKey("umf"));
-        Assert.Contains(model.Requests[0].Turns, t => t.Role == "system" && t.Content!.Contains("Never explain how Glazion finds or ranks matching tiles"));
+        Assert.Contains(model.Requests[0].Turns, t => t.Role == "system" && t.Content!.Contains("Never explain how Glazion Lab finds or ranks matching tiles"));
         var recipe = model.Requests[1].Turns.Last(t => t.Role == "tool").Content!;
         Assert.Contains("\"umf\":null", recipe.Replace(" ", ""));
     }

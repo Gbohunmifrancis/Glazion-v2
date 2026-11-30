@@ -61,7 +61,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
 
         await Work.ProcessTaskEventsAsync(Later(2), CancellationToken.None);
         var email = Assert.Single(Sent());
-        Assert.Equal(("ada@example.com", "tile_changes", "Changes to your Glazion tiles"), (email.To, email.Tag, email.Subject));
+        Assert.Equal(("ada@example.com", "tile_changes", "Changes to your Glazion Lab tiles"), (email.To, email.Tag, email.Subject));
         Assert.Contains("Due 20 Jan 2030 · Note: Thin coat this time", email.Text);
         Assert.Contains("A1-B1-2 We have enough of this one", email.Text);
 

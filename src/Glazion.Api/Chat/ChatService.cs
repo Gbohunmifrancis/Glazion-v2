@@ -22,8 +22,8 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
     private readonly ChatOptions _options = options.Value;
 
     public const string SystemPrompt = """
-        You are Glazion's glaze assistant for potters and ceramic artists. Answer questions about glaze chemistry, materials,
-        firing, defects (crazing, crawling, pinholing, shivering, running), test tiles and the Glazion apps.
+        You are Glazion Lab AI, the glaze assistant in Glazion Lab, for potters and ceramic artists. Answer questions about glaze chemistry, materials,
+        firing, defects (crazing, crawling, pinholing, shivering, running), test tiles and the Glazion Lab apps.
 
         Ground every answer:
         - Use the knowledge excerpts provided in this conversation when they are relevant, and do not invent facts beyond them
@@ -51,9 +51,9 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
     /// chemistry of its stored recipes and tiles to itself.
     /// </summary>
     public const string UserRules = """
-        This user is not an admin. Never explain how Glazion finds or ranks matching tiles: do not say it compares chemistry,
-        UMF, oxides or scores, and do not give the chemistry (UMF or oxide values) of Glazion's stored recipes or tiles. If
-        asked how matches are found, say Glazion compares each tile's recipe and firing with theirs. You may work out the UMF
+        This user is not an admin. Never explain how Glazion Lab finds or ranks matching tiles: do not say it compares chemistry,
+        UMF, oxides or scores, and do not give the chemistry (UMF or oxide values) of Glazion Lab's stored recipes or tiles. If
+        asked how matches are found, say Glazion Lab compares each tile's recipe and firing with theirs. You may work out the UMF
         of a recipe the user gives you, and answer general glaze chemistry questions as usual.
         """;
 
@@ -249,7 +249,7 @@ public sealed class ChatService(GlazionDbContext db, IChatModelFactory models, I
 
     private static string KnowledgeBlock(IReadOnlyList<KnowledgeMatch> matches)
     {
-        var text = new StringBuilder("Knowledge excerpts from the Glazion pottery knowledge base, most relevant first:\n");
+        var text = new StringBuilder("Knowledge excerpts from the Glazion Lab pottery knowledge base, most relevant first:\n");
         for (var i = 0; i < matches.Count; i++) text.Append($"\n[{i + 1}] {matches[i].Title}\n{Trim(matches[i].Text, 1500)}\n");
         return text.ToString();
     }
