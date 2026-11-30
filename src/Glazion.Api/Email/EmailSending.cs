@@ -13,7 +13,7 @@ public sealed class EmailOptions
 {
     public string Provider { get; set; } = "Resend";
     public string ApiKey { get; set; } = string.Empty;
-    public string From { get; set; } = "Glazion <no-reply@glazion.potterybytolu.com>";
+    public string From { get; set; } = "Glazion Lab <no-reply@glazion.potterybytolu.com>";
     /// <summary>Where replies go; empty for none.</summary>
     public string ReplyTo { get; set; } = string.Empty;
     /// <summary>The apps the emails link to.</summary>

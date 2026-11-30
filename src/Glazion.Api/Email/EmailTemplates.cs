@@ -64,19 +64,19 @@ public static class EmailTemplates
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{Canvas}"><tr><td align="center" style="padding:32px 16px">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">
 <tr><td style="padding:28px 32px;border-radius:20px 20px 0 0;background:{Navy};background-image:linear-gradient(135deg,{Navy} 0%,#0c2f7a 55%,#0a55c4 100%)">
-<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="width:44px;height:44px;border-radius:12px;background:#ffffff;text-align:center;vertical-align:middle"><img src="{e(logoUrl)}" alt="" width="30" height="30" style="display:inline-block;width:30px;height:30px;border:0;vertical-align:middle"></td><td style="padding-left:12px;font:800 22px/1 {Font};letter-spacing:-0.4px;color:#ffffff">Glazion</td></tr></table>
+<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="width:44px;height:44px;border-radius:12px;background:#ffffff;text-align:center;vertical-align:middle"><img src="{e(logoUrl)}" alt="" width="30" height="30" style="display:inline-block;width:30px;height:30px;border:0;vertical-align:middle"></td><td style="padding-left:12px;font:800 22px/1 {Font};letter-spacing:-0.4px;color:#ffffff">Glazion Lab</td></tr></table>
 </td></tr>
 <tr><td style="padding:32px;border-radius:0 0 20px 20px;background:#ffffff">
 <h1 style="margin:0 0 20px;font:800 24px/1.25 {Font};letter-spacing:-0.4px;color:{Ink}">{e(heading)}</h1>
 {body}{cta}
 </td></tr>
-<tr><td style="padding:20px 32px;font:12px/1.6 {Font};color:{Muted};text-align:center">{e(footer)}<br>Glazion · glaze research</td></tr>
+<tr><td style="padding:20px 32px;font:12px/1.6 {Font};color:{Muted};text-align:center">{e(footer)}<br>Glazion Lab · glaze research</td></tr>
 </table></td></tr></table></body></html>
 """;
         var text = new StringBuilder($"{heading}\n\n");
         foreach (var b in blocks) text.Append(b.Kind == "rows" ? string.Join("\n", b.Text.Split('\n').Select(l => "  " + l.Replace('\t', ' '))) + "\n\n" : b.Text + "\n\n");
         if (button is { } bt2) text.Append($"{bt2.Label}: {bt2.Url}\n\n");
-        text.Append($"--\n{footer}\nGlazion");
+        text.Append($"--\n{footer}\nGlazion Lab");
         return (html, text.ToString());
     }
 }

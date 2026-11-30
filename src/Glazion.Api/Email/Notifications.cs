@@ -17,7 +17,7 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
 {
     private EmailOptions O => options.Value;
     private string Logo => $"{O.MainAppUrl.TrimEnd('/')}/mark.png";
-    private const string AccountFooter = "You're receiving this because you have a Glazion account.";
+    private const string AccountFooter = "You're receiving this because you have a Glazion Lab account.";
 
     private static string FirstName(AppUser u) => (string.IsNullOrWhiteSpace(u.DisplayName) ? u.Username : u.DisplayName).Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? u.Username;
 
@@ -56,35 +56,35 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
     {
         var back = app?.Trim().ToLowerInvariant() is { } a && ResetApps.Contains(a) ? $"&app={a}" : "";
         var link = $"{O.MainAppUrl.TrimEnd('/')}/reset-password?token={Uri.EscapeDataString(token)}{back}";
-        Send(user.Email, "Reset your Glazion password", "password_reset", "Use this link to set a new password.", "Reset your password",
+        Send(user.Email, "Reset your Glazion Lab password", "password_reset", "Use this link to set a new password.", "Reset your password",
             [
                 P($"Hi {FirstName(user)},"),
-                P($"Someone asked to reset the password for the Glazion account {user.Username}. Choose a new password with the button below."),
+                P($"Someone asked to reset the password for the Glazion Lab account {user.Username}. Choose a new password with the button below."),
                 Note($"The link works once and expires in {O.PasswordResetMinutes} minutes."),
                 P("If you didn't ask for this, you can ignore this email: your password stays as it is."),
             ],
-            ("Choose a new password", link), "You're receiving this because a password reset was requested for your Glazion account.");
+            ("Choose a new password", link), "You're receiving this because a password reset was requested for your Glazion Lab account.");
     }
 
     public void PasswordChanged(AppUser user, bool byAdmin)
     {
-        Send(user.Email, "Your Glazion password was changed", "password_changed", "Your password has been changed.", "Your password was changed",
+        Send(user.Email, "Your Glazion Lab password was changed", "password_changed", "Your password has been changed.", "Your password was changed",
             [
                 P($"Hi {FirstName(user)},"),
                 P(byAdmin
-                    ? $"A Glazion admin set a new password for your account {user.Username}. You've been signed out everywhere; sign in again with the new password."
+                    ? $"A Glazion Lab admin set a new password for your account {user.Username}. You've been signed out everywhere; sign in again with the new password."
                     : $"The password for your account {user.Username} has just been changed, and you've been signed out on your other devices."),
-                P("If this wasn't you, contact your Glazion admin straight away."),
+                P("If this wasn't you, contact your Glazion Lab admin straight away."),
             ],
             ("Sign in", AppFor(user)));
     }
 
     public void RegistrationReceived(AppUser user)
     {
-        Send(user.Email, "Welcome to Glazion", "registration_received", "Your account is waiting for approval.", "Thanks for signing up",
+        Send(user.Email, "Welcome to Glazion Lab", "registration_received", "Your account is waiting for approval.", "Thanks for signing up",
             [
                 P($"Hi {FirstName(user)},"),
-                P($"Your Glazion account {user.Username} has been created. An admin needs to approve it before you can use Glazion."),
+                P($"Your Glazion Lab account {user.Username} has been created. An admin needs to approve it before you can use Glazion Lab."),
                 P("We'll email you as soon as it's approved."),
             ],
             null);
@@ -97,40 +97,40 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
             Send(admin.Email, $"New sign-up waiting: {user.DisplayName}", "admin_new_signup", "A new account is waiting for approval.", "A new account is waiting for approval",
                 [
                     P($"Hi {FirstName(admin)},"),
-                    P("Someone has signed up to Glazion and is waiting for you to approve the account."),
+                    P("Someone has signed up to Glazion Lab and is waiting for you to approve the account."),
                     Rows([("Name", user.DisplayName), ("Username", user.Username), ("Email", user.Email ?? "—")]),
                 ],
-                ("Review in Users", $"{O.AdminAppUrl.TrimEnd('/')}/users"), "You're receiving this because you're a Glazion admin.");
+                ("Review in Users", $"{O.AdminAppUrl.TrimEnd('/')}/users"), "You're receiving this because you're a Glazion Lab admin.");
     }
 
     public void AccountApproved(AppUser user)
     {
-        Send(user.Email, "Your Glazion account is approved", "account_approved", "You can sign in now.", "You're in",
+        Send(user.Email, "Your Glazion Lab account is approved", "account_approved", "You can sign in now.", "You're in",
             [
                 P($"Hi {FirstName(user)},"),
-                P($"Your Glazion account {user.Username} has been approved. You can sign in now."),
+                P($"Your Glazion Lab account {user.Username} has been approved. You can sign in now."),
             ],
-            ("Sign in to Glazion", AppFor(user)));
+            ("Sign in to Glazion Lab", AppFor(user)));
     }
 
     public void AccountCreatedByAdmin(AppUser user)
     {
-        Send(user.Email, "Your Glazion account is ready", "account_created", "An admin has created your account.", "Your account is ready",
+        Send(user.Email, "Your Glazion Lab account is ready", "account_created", "An admin has created your account.", "Your account is ready",
             [
                 P($"Hi {FirstName(user)},"),
-                P($"A Glazion admin has created an account for you. Your username is {user.Username}" + (user.ParticipantCode is null ? "." : $", and your participant code is {user.ParticipantCode}.")),
+                P($"A Glazion Lab admin has created an account for you. Your username is {user.Username}" + (user.ParticipantCode is null ? "." : $", and your participant code is {user.ParticipantCode}.")),
                 P("Your admin will give you your password. You can change it any time with \"Forgot password?\" on the sign-in screen."),
             ],
-            ("Open Glazion", AppFor(user)));
+            ("Open Glazion Lab", AppFor(user)));
     }
 
     public void AccountDeleted(string? email, string name)
     {
-        Send(email, "Your Glazion account has been deleted", "account_deleted", "Your account has been deleted.", "Your account has been deleted",
+        Send(email, "Your Glazion Lab account has been deleted", "account_deleted", "Your account has been deleted.", "Your account has been deleted",
             [
                 P($"Hi {name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name},"),
-                P("Your Glazion account has been deleted, as you asked, and you've been signed out everywhere."),
-                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you change your mind, contact your Glazion admin: they can restore the account during that time."),
+                P("Your Glazion Lab account has been deleted, as you asked, and you've been signed out everywhere."),
+                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you change your mind, contact your Glazion Lab admin: they can restore the account during that time."),
             ],
             ("Read the privacy policy", $"{O.MainAppUrl.TrimEnd('/')}/privacy"), "This is the last email you'll receive about this account.");
     }
@@ -138,11 +138,11 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
     /// <summary>An admin deleted someone's account: they can't sign in any more, and an admin can restore it.</summary>
     public void AccountDeletedByAdmin(string? email, string name)
     {
-        Send(email, "Your Glazion account has been deleted", "account_deleted_by_admin", "A Glazion admin has deleted your account.", "Your account has been deleted",
+        Send(email, "Your Glazion Lab account has been deleted", "account_deleted_by_admin", "A Glazion Lab admin has deleted your account.", "Your account has been deleted",
             [
                 P($"Hi {name.Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? name},"),
-                P("A Glazion admin has deleted your account, and you've been signed out everywhere."),
-                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you think this is a mistake, contact your Glazion admin: they can restore the account during that time."),
+                P("A Glazion Lab admin has deleted your account, and you've been signed out everywhere."),
+                P("Its records are kept in a restricted archive for 10 years, as the privacy policy explains, and then removed. If you think this is a mistake, contact your Glazion Lab admin: they can restore the account during that time."),
             ],
             ("Read the privacy policy", $"{O.MainAppUrl.TrimEnd('/')}/privacy"), "This is the last email you'll receive about this account.");
     }
@@ -151,14 +151,14 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
     public void AccountRestored(AppUser user, string token, int minutes)
     {
         var link = $"{O.MainAppUrl.TrimEnd('/')}/reset-password?token={Uri.EscapeDataString(token)}" + (user.Role == UserRole.Admin ? "&app=admin" : "&app=capture");
-        Send(user.Email, "Your Glazion account has been restored", "account_restored", "Choose a new password to sign in again.", "Your account is back",
+        Send(user.Email, "Your Glazion Lab account has been restored", "account_restored", "Choose a new password to sign in again.", "Your account is back",
             [
                 P($"Hi {FirstName(user)},"),
-                P($"A Glazion admin has restored your account {user.Username}, with everything it had before it was deleted."),
+                P($"A Glazion Lab admin has restored your account {user.Username}, with everything it had before it was deleted."),
                 P("Choose a new password to sign in again."),
                 Note(minutes >= 120 ? $"The link works once and expires in {minutes / 60} hours." : $"The link works once and expires in {minutes} minutes."),
             ],
-            ("Choose a password", link), "You're receiving this because your Glazion account was restored.");
+            ("Choose a password", link), "You're receiving this because your Glazion Lab account was restored.");
     }
 
     // ---- Lab work ----
@@ -174,7 +174,7 @@ public sealed partial class Notifications(GlazionDbContext db, EmailOutbox outbo
             var shown = list.Take(12).Select(t => (t.RecipeCode ?? t.RecipeName, $"{t.RecipeName} · {Clay(t.ClayBody)}")).ToList();
             var more = list.Count - shown.Count;
             Send(user.Email, list.Count == 1 ? "You have a new tile to make" : $"You have {list.Count} new tiles to make", "tasks_assigned",
-                $"{list.Count} new {(list.Count == 1 ? "tile" : "tiles")} in Glazion.", list.Count == 1 ? "A new tile to make" : $"{list.Count} new tiles to make",
+                $"{list.Count} new {(list.Count == 1 ? "tile" : "tiles")} in Glazion Lab.", list.Count == 1 ? "A new tile to make" : $"{list.Count} new tiles to make",
                 [
                     P($"Hi {FirstName(user)},"),
                     P($"Your admin has given you {(list.Count == 1 ? "a tile" : $"{list.Count} tiles")} to make" + (due is null ? "." : $", due {Due(due)}.")),

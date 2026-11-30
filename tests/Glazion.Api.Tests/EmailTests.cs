@@ -157,10 +157,10 @@ public sealed class EmailTests
     {
         Notify.AccountDeletedByAdmin("ada@example.com", "Ada Potter");
         var mail = Assert.Single(Sent());
-        Assert.Equal(("ada@example.com", "account_deleted_by_admin", "Your Glazion account has been deleted"), (mail.To, mail.Tag, mail.Subject));
+        Assert.Equal(("ada@example.com", "account_deleted_by_admin", "Your Glazion Lab account has been deleted"), (mail.To, mail.Tag, mail.Subject));
         Assert.Contains("Hi Ada,", mail.Text);
-        Assert.Contains("A Glazion admin has deleted your account", mail.Text);
-        Assert.Contains("contact your Glazion admin", mail.Text);
+        Assert.Contains("A Glazion Lab admin has deleted your account", mail.Text);
+        Assert.Contains("contact your Glazion Lab admin", mail.Text);
         // No address, no email.
         Notify.AccountDeletedByAdmin(null, "Ada Potter");
         Assert.Empty(Sent());
@@ -173,7 +173,7 @@ public sealed class EmailTests
             [EmailTemplates.P("Name: <script>alert(1)</script>"), EmailTemplates.Rows([("Code", "A1-B1-1")])], ("Open", "https://capture.test/x?a=1&b=2"), "Footer");
 
         Assert.Contains("https://main.test/mark.png", html);
-        Assert.Contains("Glazion", html);
+        Assert.Contains("Glazion Lab", html);
         Assert.Contains("#0c2f7a", html); // the brand navy
         Assert.DoesNotContain("<script>", html);
         Assert.Contains("&lt;script&gt;", html);
@@ -196,7 +196,7 @@ public sealed class EmailTests
         Assert.Equal("Bearer test-key", handler.Authorization);
         using var json = System.Text.Json.JsonDocument.Parse(handler.Body!);
         var root = json.RootElement;
-        Assert.Equal("Glazion <no-reply@glazion.potterybytolu.com>", root.GetProperty("from").GetString());
+        Assert.Equal("Glazion Lab <no-reply@glazion.potterybytolu.com>", root.GetProperty("from").GetString());
         Assert.Equal("ada@example.com", root.GetProperty("to")[0].GetString());
         Assert.Equal("studio@example.com", root.GetProperty("reply_to").GetString());
         Assert.Equal("password_reset", root.GetProperty("tags")[0].GetProperty("value").GetString());

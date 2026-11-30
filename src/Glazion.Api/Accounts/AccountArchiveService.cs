@@ -224,7 +224,7 @@ public sealed class AccountArchiveService(GlazionDbContext db, IPasswordService 
         {
             ["export"] = new JsonObject
             {
-                ["about"] = "Everything Glazion holds about this account at the time of export.",
+                ["about"] = "Everything Glazion Lab holds about this account at the time of export.",
                 ["exportedAt"] = now,
                 ["exportedBy"] = Name(adminId),
             },
