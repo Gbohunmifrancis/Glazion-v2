@@ -14,7 +14,7 @@ public sealed class WorkEmailTests : IAsyncDisposable
 {
     private readonly GlazionDbContext _db = new(new DbContextOptionsBuilder<GlazionDbContext>().UseInMemoryDatabase("work-email-" + Guid.NewGuid()).Options);
     private readonly EmailOutbox _outbox = new();
-    private readonly IOptions<EmailOptions> _options = Options.Create(new EmailOptions { DigestHourUtc = DateTime.UtcNow.Hour });
+    private readonly IOptions<EmailOptions> _options = Options.Create(new EmailOptions { DigestHourUtc = DateTime.UtcNow.Hour, WorkEmails = true });
     private readonly AppUser _admin = new() { Id = Guid.NewGuid(), Username = "boss", DisplayName = "Tolu", Email = "boss@example.com", Role = UserRole.Admin, Status = AccountStatus.Active };
     private readonly AppUser _ada = new() { Id = Guid.NewGuid(), Username = "ada", DisplayName = "Ada Potter", Email = "ada@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A1" };
     private readonly AppUser _ben = new() { Id = Guid.NewGuid(), Username = "ben", DisplayName = "Ben", Email = "ben@example.com", Role = UserRole.User, Status = AccountStatus.Active, ParticipantCode = "A2" };

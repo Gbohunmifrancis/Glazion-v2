@@ -140,7 +140,10 @@ public sealed class AdminController(GlazionDbContext db, IPasswordService passwo
     [HttpPost("users/{userId:guid}/delete")]
     public async Task<IActionResult> DeleteUser(Guid userId, AdminDeleteUserRequest request, CancellationToken cancellationToken)
     {
+        // Who to tell, read before the deletion removes the email from the account.
+        var before = await db.Users.AsNoTracking().Where(x => x.Id == userId).Select(x => new { x.Email, x.DisplayName }).SingleOrDefaultAsync(cancellationToken);
         await auth.DeleteByAdminAsync(userId, User.GetUserId(), request.ConfirmUsername, cancellationToken);
+        if (before is not null) this.Notify()?.AccountDeletedByAdmin(before.Email, before.DisplayName);
         return NoContent();
     }
 
